@@ -1,0 +1,30 @@
+import Foundation
+
+/// MCP 工具名称、描述与输入 schema 的单一事实源：Adapter 用它注册工具，Settings 用它展示只读说明。
+public enum MCPToolContracts {
+    /// 列出调用方可见的 Agent 列表的工具名。
+    public static let listAgentsName = "polygate_list_agents"
+    /// 列出调用方可见的 Agent 列表的工具描述。
+    public static let listAgentsDescription = "List enabled PolyGate agents available to this caller. Excludes the calling agent itself. Returns a JSON array of {id, name, model, models} objects sorted by name then id. model is the last observed current model id for the agent (nullable; null when unknown); models lists model ids accepted by polygate_call_agent.model (empty array when unknown)."
+    /// 列出 Agent 工具的输入 schema（JSON 文本）。
+    public static let listAgentsInputSchemaJSON = #"{"type":"object","properties":{},"additionalProperties":false}"#
+
+    /// 调用目标 Agent 的工具名。
+    public static let callAgentName = "polygate_call_agent"
+    /// 调用目标 Agent 的工具描述。
+    public static let callAgentDescription = "Call another registered PolyGate agent with a text prompt and return its final response."
+    /// 调用 Agent 工具的输入 schema（JSON 文本）。
+    public static let callAgentInputSchemaJSON = """
+    {
+      "type": "object",
+      "properties": {
+        "agent": { "type": "string", "description": "Agent id returned by polygate_list_agents" },
+        "prompt": { "type": "string", "minLength": 1, "description": "Task for the target agent" },
+        "cwd": { "type": "string", "description": "Optional absolute directory; defaults to caller cwd" },
+        "model": { "type": "string", "description": "Optional model id advertised by the target agent; defaults to the target agent default model" }
+      },
+      "required": ["agent", "prompt"],
+      "additionalProperties": false
+    }
+    """
+}

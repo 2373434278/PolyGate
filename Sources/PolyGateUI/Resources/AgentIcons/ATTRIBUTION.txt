@@ -1,0 +1,5 @@
+Agent icons are from Lobe Icons (https://github.com/lobehub/lobe-icons),
+package @lobehub/icons-static-png version 2.13.0, licensed under MIT.
+
+Files under light/ and dark/ are unmodified copies of the package's
+light/ and dark/ PNG assets.

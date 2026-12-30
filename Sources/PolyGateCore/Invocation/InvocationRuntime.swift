@@ -1,0 +1,161 @@
+import Foundation
+import PolyGateDomain
+
+/// 调用创建请求（Chain 的 Execute 阶段组装）。
+struct InvocationRequest: Sendable {
+    let caller: CallerContext
+    let target: AgentConfig
+    let path: [String]
+    let cwd: String
+    let prompt: String
+    let model: String?
+    let ticket: ReservationTicket?
+}
+
+/// 取消原因分类，决定终态与错误码；首个原因一旦记录即固定。
+enum InvocationCancelReason: Sendable, Equatable {
+    case userCancelled
+    case timeout
+    case permissionTimeout
+    case parentCancelled
+    case shutdown
+}
+
+/// 单个活动调用的可变状态；所有字段仅在 `InvocationCoordinator` actor 内访问，通过整体写回 `active` 提交变更。
+struct ActiveInvocation {
+    let id: String
+    let rootID: String
+    let parentID: String?
+    let target: AgentConfig
+    let path: [String]
+    let callerAgentID: String?
+    var machine: InvocationStateMachine
+    var snapshot: InvocationSnapshot
+    var output: OutputBuffer
+    /// 调用方是否显式指定了模型（覆盖自动观察到的默认模型）。
+    var modelExplicit = false
+    /// 默认模型生命周期时间线是否已发布，保证每次调用最多发布一次。
+    var defaultModelTimelinePublished = false
+    /// 文本增量时间线是否已发布，避免每个流式分片都占用时间线容量。
+    var textDeltaTimelinePublished = false
+    var session: (any AgentSession)?
+    var sessionID: String?
+    var timeoutTask: Task<Void, Never>?
+    var eventsTask: Task<Void, Never>?
+    var permissionTasks: [String: Task<Void, Never>] = [:]
+    var pendingPermissionIDs: Set<String> = []
+    var pendingPermissionRequests: [String: PermissionRequest] = [:]
+    /// 首次取消原因；一旦写入不再被后续原因覆盖，并决定最终终态。
+    var cancelReason: InvocationCancelReason?
+    /// 取消流程已开始，用于防止重入并阻止后续状态迁移。
+    var cancelling = false
+    /// 正在写入终态，防止并发 finalize 与晚到事件覆盖终态。
+    var finalizing = false
+    // 会话流条目的增量缓冲（按调用隔离，复用 OutputBuffer 的计数缓存与截断逻辑）
+    var sessionBuffers: [String: OutputBuffer] = [:]
+    var currentMessageItemID: String?
+    var currentMessageThread: String?
+    var currentThoughtItemID: String?
+    var currentThoughtThread: String?
+    var toolItems: [String: ToolCallDetail] = [:]
+    var observedInfo: AgentObservedInfo?
+
+    /// 追加文本增量；先释放快照中共享的旧字符串，避免每次追加都整段复制。
+    mutating func appendOutputText(_ delta: String) -> Bool {
+        guard !output.isTruncated, !delta.isEmpty else { return false }
+        snapshot.output = ""
+        output.append(delta)
+        snapshot.output = output.text
+        return true
+    }
+
+    /// 确保指定会话条目的缓冲已创建。
+    mutating func ensureSessionBuffer(_ itemID: String, limit: Int) {
+        if sessionBuffers[itemID] == nil {
+            sessionBuffers[itemID] = OutputBuffer(limit: limit)
+        }
+    }
+
+    /// 追加会话条目片段并返回累积文本；已截断或空片段返回 `nil`。
+    mutating func appendSessionPiece(_ itemID: String, _ piece: String) -> String? {
+        guard sessionBuffers[itemID]?.append(piece) == true else { return nil }
+        return sessionBuffers[itemID]?.text
+    }
+}
+
+/// 关闭倒计数：跟踪尚未完成取消请求的根调用数量，供 `shutdown` 轮询等待。
+actor ShutdownCountdown {
+    private var remaining: Int
+
+    /// 以需要等待的根调用数量初始化，计数不会低于 0。
+    init(count: Int) {
+        self.remaining = count
+    }
+
+    /// 完成一个根调用，递减剩余计数。
+    func finish() {
+        remaining = max(0, remaining - 1)
+    }
+
+    /// 所有根调用是否都已进入收尾。
+    var isFinished: Bool { remaining == 0 }
+}
+
+/// 单调用的模型切换锁：保证同一调用的 `session/set_config_option` 发送顺序，等待者按 FIFO 唤醒。
+/// actor 隔离使并发切换与取消清理无法竞争锁状态；被取消的等待者会移出队列并返回 `false`。
+actor ModelSwitchLock {
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
+    private var locked: Set<String> = []
+    private var waiters: [String: [Waiter]] = [:]
+
+    /// 获取某调用的锁；若已被占用则挂起，直到轮到自己。取消时返回 `false`。
+    func acquire(_ invocationID: String) async -> Bool {
+        if Task.isCancelled { return false }
+        if locked.insert(invocationID).inserted { return true }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await self.enqueueWaiter(invocationID: invocationID, waiterID: waiterID)
+        } onCancel: {
+            Task { await self.cancelWaiter(invocationID: invocationID, waiterID: waiterID) }
+        }
+    }
+
+    /// 在 actor 隔离内入队；若取消在入队前已发生则直接返回 `false`。
+    private func enqueueWaiter(invocationID: String, waiterID: UUID) async -> Bool {
+        if Task.isCancelled { return false }
+        return await withCheckedContinuation { continuation in
+            waiters[invocationID, default: []].append(
+                Waiter(id: waiterID, continuation: continuation)
+            )
+        }
+    }
+
+    /// 移除被取消的等待者并唤醒为未获得锁；不改变当前持有者。
+    private func cancelWaiter(invocationID: String, waiterID: UUID) {
+        guard var pending = waiters[invocationID],
+              let index = pending.firstIndex(where: { $0.id == waiterID }) else { return }
+        let waiter = pending.remove(at: index)
+        waiters[invocationID] = pending.isEmpty ? nil : pending
+        waiter.continuation.resume(returning: false)
+    }
+
+    /// 释放某调用的锁；有等待者时按 FIFO 移交给下一个，否则清除锁标记。
+    func release(_ invocationID: String) {
+        guard var pending = waiters[invocationID], !pending.isEmpty else {
+            locked.remove(invocationID)
+            waiters[invocationID] = nil
+            return
+        }
+        let next = pending.removeFirst()
+        if pending.isEmpty {
+            waiters[invocationID] = nil
+        } else {
+            waiters[invocationID] = pending
+        }
+        next.continuation.resume(returning: true)
+    }
+}

@@ -1,0 +1,234 @@
+import AppKit
+import PolyGateDomain
+import SwiftUI
+
+/// Agent 卡片：展示观测到的能力、命令与运行统计，并支持调用、编辑、删除及乐观式启用切换。
+struct AgentCardView: View {
+    /// 共享应用模型。
+    @Bindable var model: AppModel
+    /// 渲染时使用的 Agent 快照；实时状态优先从 `model.agents` 重新读取。
+    let agent: AgentConfig
+    /// 卡片图标的主题强调色。
+    let accent: Color
+    /// 点击编辑按钮时的回调，由父视图打开编辑器 sheet。
+    let onEdit: () -> Void
+
+    /// 启用切换请求进行中，防止重复提交。
+    @State private var toggleBusy = false
+    /// 删除请求进行中，防止重复触发并保持删除按钮禁用。
+    @State private var deleting = false
+    /// 乐观展示的启用状态；请求完成后清除，失败时回退到模型中的真实值。
+    @State private var pendingEnabled: Bool?
+
+    /// 从模型读取该 Agent 的最新配置；若已被移除则回退到渲染快照。
+    private var liveAgent: AgentConfig {
+        model.agents.first(where: { $0.id == agent.id }) ?? agent
+    }
+
+    /// 界面实际显示的启用状态：切换请求期间优先显示乐观值。
+    private var displayedEnabled: Bool {
+        pendingEnabled ?? liveAgent.enabled
+    }
+
+    /// 该 Agent 最近一次探测到的能力信息；尚未观测到时为 `nil`。
+    private var observed: AgentObservedInfo? { model.observedInfo(for: agent.id) }
+    /// 当前正在执行且目标为该 Agent 的调用数量，用于禁用删除与提示锁定。
+    private var activeCount: Int {
+        model.snapshots.values.filter { $0.targetAgentID == agent.id && $0.state.isActive }.count
+    }
+    /// 该 Agent 的汇总运行统计（调用次数、成功率、平均耗时与最近错误）。
+    private var stats: AgentRunStats { model.stats(for: agent.id) }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 13) {
+            AgentIconTile(icon: agent.icon, accent: accent, size: 42)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(agent.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(PGTheme.ink)
+                    if activeCount > 0 {
+                        PGBadge(text: PGI18n.t("活动中 \(activeCount)"), tone: .accent)
+                    }
+                    if !displayedEnabled {
+                        PGBadge(text: PGI18n.t("disabled"), tone: .gray)
+                    }
+                    if let observed {
+                        if observed.supportsHTTPMCP == true {
+                            PGBadge(text: PGI18n.t("mcp_http_nested_subcalls"), tone: .violet)
+                        } else {
+                            PGBadge(text: PGI18n.t("leaf_agent_mcpservers"), tone: .cyan)
+                        }
+                    } else {
+                        PGBadge(text: PGI18n.t("http_mcp_pending_observation"), tone: .gray)
+                    }
+                }
+
+                HStack(spacing: 5) {
+                    Text(agent.id)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(PGTheme.faint)
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                    Button {
+                        copyToPasteboard(agent.id)
+                        model.showToast(PGI18n.t("agent_id_copied"), kind: .success)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .buttonStyle(PGIconButtonStyle())
+                    if model.isLoadingModels(forAgentID: agent.id) {
+                        HStack(spacing: 4) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text(PGI18n.t("models_loading"))
+                        }
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(PGTheme.softCaption)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(PGTheme.neutralSoft))
+                        .transition(.opacity)
+                    } else {
+                        Text(modelLabel)
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(PGTheme.softCaption)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(PGTheme.neutralSoft))
+                            .transition(.opacity)
+                    }
+                }
+                .animation(PGMotion.quick, value: model.isLoadingModels(forAgentID: agent.id))
+
+                Text(commandLine)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(PGTheme.softCaption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+
+                HStack(spacing: 5) {
+                    PGKeyValuePill(text: "ACP v1")
+                    if observed?.promptImage == true { PGKeyValuePill(text: "image") }
+                    if observed?.embeddedContext == true { PGKeyValuePill(text: "embeddedContext") }
+                    if observed?.loadSession == true { PGKeyValuePill(text: "loadSession") }
+                    if let modes = observed?.modes, !modes.isEmpty {
+                        PGKeyValuePill(text: "modes: \(modes.prefix(2).joined(separator: ", "))\(modes.count > 2 ? "…" : "")")
+                    }
+                }
+                HStack(spacing: 8) {
+                    Text(PGI18n.t("调用 \(stats.calls) 次 · 成功率 \(String(format: "%.1f", stats.successRate))% · 均时 \(String(format: "%.1f", stats.averageSeconds))s"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(PGTheme.faint)
+                    if let lastError = stats.lastError {
+                        Text(PGI18n.t("最近失败: \(lastError)"))
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(PGTheme.danger.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            VStack(alignment: .trailing, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(displayedEnabled ? PGI18n.t("on") : PGI18n.t("off"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(displayedEnabled ? PGTheme.accent : PGTheme.muted)
+                    Toggle("", isOn: Binding(
+                        get: { displayedEnabled },
+                        set: { newValue in
+                            guard !toggleBusy, newValue != displayedEnabled else { return }
+                            toggleBusy = true
+                            pendingEnabled = newValue
+                            let agentID = agent.id
+                            Task {
+                                defer {
+                                    toggleBusy = false
+                                    pendingEnabled = nil
+                                }
+                                do {
+                                    let updated = try await model.setAgentEnabled(id: agentID, enabled: newValue)
+                                    model.showToast(PGI18n.t("\(updated.name) 已\(newValue ? "启用" : "停用")"), kind: .success)
+                                } catch {
+                                    model.errorBanner = error.localizedDescription
+                                }
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(toggleBusy || deleting)
+                    .help(PGI18n.t("this_switch_only_affects_new_calls_and_can_be_changed_anyt"))
+                }
+
+                HStack(spacing: 5) {
+                    Button {
+                        model.openInvokeDraft(targetAgentID: agent.id)
+                    } label: {
+                        Label(PGI18n.t("call"), systemImage: "play.fill")
+                    }
+                    .buttonStyle(PGSoftButtonStyle(compact: true))
+                    .disabled(model.fatalBanner != nil || deleting)
+
+                    Button(PGI18n.t("edit")) {
+                        onEdit()
+                    }
+                    .buttonStyle(PGSoftButtonStyle(compact: true))
+                    .disabled(deleting)
+
+                    Button {
+                        guard !deleting else { return }
+                        deleting = true
+                        let agentID = agent.id
+                        let agentName = agent.name
+                        Task {
+                            defer { deleting = false }
+                            do {
+                                try await model.deleteAgent(id: agentID)
+                                model.showToast(PGI18n.t("已删除 Agent：\(agentName)"), kind: .success)
+                            } catch {
+                                model.errorBanner = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(PGDangerButtonStyle(compact: true))
+                    .disabled(activeCount > 0 || deleting)
+                    .help(activeCount > 0 ? PGI18n.t("this_agent_has_active_calls_and_cannot_be_deleted_yet") : PGI18n.t("delete_agent"))
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(PGTheme.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(PGTheme.border, lineWidth: 1)
+        )
+        .opacity(displayedEnabled ? 1 : 0.72)
+        .animation(PGMotion.standard, value: displayedEnabled)
+        .pgHoverLift(radius: 12)
+        .task(id: agent.id) {
+            await model.loadModels(forAgentID: agent.id)
+        }
+    }
+
+    /// 当前模型名；未上报时显示本地化占位文案。
+    private var modelLabel: String {
+        let current = model.currentModel(forAgentID: agent.id)
+        return current.isEmpty ? PGI18n.t("model_not_reported") : current
+    }
+
+    /// 由可执行命令与参数拼接而成的单行命令行展示文本。
+    private var commandLine: String {
+        ([agent.command] + agent.arguments).joined(separator: " ")
+    }
+}
