@@ -159,10 +159,13 @@ func testSnapshot(
     callerAgentID: String? = nil,
     targetAgentID: String = "agent-a",
     path: [String]? = nil,
+    model: String? = nil,
+    modelExplicit: Bool = false,
     state: InvocationState,
     output: String = "",
     stopReason: String? = nil,
-    error: GatewayError? = nil
+    error: GatewayError? = nil,
+    createdAt: Date = Date()
 ) -> InvocationSnapshot {
     InvocationSnapshot(
         id: id,
@@ -173,10 +176,13 @@ func testSnapshot(
         path: path ?? [targetAgentID],
         cwd: "/tmp",
         prompt: "ping",
+        model: model,
+        modelExplicit: modelExplicit,
         state: state,
         output: output,
         stopReason: stopReason,
-        error: error
+        error: error,
+        createdAt: createdAt
     )
 }
 

@@ -69,7 +69,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 - **调用安全链**：`TargetValidation → RecursionGuard → ConcurrencyGate → Execute`。拒绝调用自身、循环递归与超过 `maxDepth` 的调用；达到 `maxConcurrent` 时返回 `BUSY`（不排队）。
 - **凭证隔离**：`TokenVault` 管理短期调用凭证；每次调用生成 32 字节随机 token 并注入该会话的 `mcpServers` 配置，使子 Agent 能回调 PolyGate 发起嵌套调用，终态自动撤销；设置页提供审计记录与验票。
 - **可观测流水线**：拓扑图/调用列表、调用会话、时间线、工具调用卡片、ACP 协议帧检查器、上下文与权限请求进度。
-- **菜单栏拓扑状态栏**：macOS 系统菜单栏常驻应用图标；有调用时图标旁实时显示当前主路由链 `调用方 → PolyGate → 目标 Agent`（多条路由追加 `+N`）。点击状态项弹出居中于状态项下方、无标题栏的拓扑面板，展示网关状态、当前调用计数摘要（总调用数、运行中、待授权）与紧凑路由拓扑链；点击路线或「打开拓扑」一键进入完整拓扑，选中对应调用或关闭检查器并定位到完整拓扑画布。
+- **菜单栏拓扑面板**：macOS 系统菜单栏常驻应用图标，仅显示图标不显示文字，当前主路由链 `调用方 → PolyGate → 目标 Agent` 写入图标无障碍标签。悬停或点击图标弹出居中于状态项下方、无标题栏的拓扑面板（悬停预览不抢焦点，点击固定后可键盘操作，Escape 关闭），展示网关状态、当前调用计数摘要（总调用数、运行中、待授权）、缩略拓扑、调用者图例与可定位调用列表；点击路线或「在实时管道中查看」一键进入完整拓扑，选中对应调用并展开检查器，或关闭检查器定位到完整拓扑画布。
 - **配置热重载与可调限额**：`ConfigDirectoryWatcher` 300 ms 防抖同步 `config.json` 与 `agents.json`；前 6 项 GatewayLimits 可在设置页「可调限额」修改，保存后重建运行时生效；调用进行中时配置文件变更延迟应用，非法外部修改被拒绝，损坏文件重命名备份后回退默认值。
 - **ACP 协议层**：ACP JSON-RPC 类型与 Codable 语义来自 vendored `ACPModel`（[`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5，Apache-2.0）；严格 stdio 传输、进程监管、权限审批、发送帧脱敏与顺序保证仍由 PolyGate 自有实现保留。
 - **子代理可观测性**：支持 ACP v1 Subagent Sessions opt-in，展示子代理层级、标题/描述/状态、能力与上下文用量、子会话时间线与 `session_message` 会话消息；支持子代理权限审批与定向取消。
@@ -227,7 +227,7 @@ swift run -c release PolyGate
    ```
 3. 打开 **Agents**，确认已登记的本机 Agent 命令可用（例如 `/opt/homebrew/bin/claude-agent-acp`），或点击「添加 Agent」；模型探测和调用前预检会校验命令与工作目录。
 4. 将上面的 MCP 配置加入外部 MCP 客户端（如 Claude Code、Codex、Cursor 等支持 Streamable HTTP 的客户端），随后即可调用 `polygate_list_agents` 与 `polygate_call_agent`。
-5. 在工作台 **实时管道** 观察拓扑、会话、时间线与权限卡片；macOS 菜单栏状态项旁实时显示主路由链，点击状态项在拓扑面板中查看网关状态、当前调用计数与紧凑路由拓扑，点击路线或「打开拓扑」可一键进入完整拓扑并定位调用。在 **设置** 中可启停网关、改端口、验票、查看短期 Token 审计，并查看当前版本、切换自动更新或点击「检查更新」。
+5. 在工作台 **实时管道** 观察拓扑、会话、时间线与权限卡片；macOS 菜单栏常驻仅图标状态项（无障碍标签反映主路由链），悬停或点击图标在拓扑面板中查看网关状态、当前调用计数摘要、缩略拓扑、调用者图例与可定位调用列表，点击路线或「在实时管道中查看」可一键进入完整拓扑并定位调用（或关闭检查器）。在 **设置** 中可启停网关、改端口、验票、查看短期 Token 审计，并查看当前版本、切换自动更新或点击「检查更新」。
 
 ### 数据目录与便携运行
 
@@ -381,7 +381,7 @@ PolyGate/
 │   ├── PolyGateApp/               # 可执行入口与组合根
 │   │   ├── PolyGateApp.swift      # @main、窗口配置（1180×760，最小 1040×680）、AppDelegate
 │   │   ├── AppContainer.swift     # 配置→注册表→服务→协调器→MCP→网关→AppModel 装配
-│   │   └── MenuBarController.swift # 菜单栏状态项标题、居中无标题栏拓扑面板与主窗口置前
+│   │   └── MenuBarController.swift # 菜单栏仅图标状态项、悬停/点击居中无标题栏拓扑面板与主窗口置前
 │   ├── PolyGateDomain/            # 纯领域层，无外部依赖
 │   │   ├── Agent/                 # AgentConfig、AgentCommandIdentity、AgentObservedInfo、AgentProtocol、AgentVersion、SubagentProtocol
 │   │   ├── Gateway/               # GatewayError、GatewayConfig、GatewayLimits、CallerContext、MCPToolContracts、ProtocolFrame
@@ -413,7 +413,7 @@ PolyGate/
 │   │   ├── Pipeline/
 │   │   │   ├── Inspector/         # InvocationInspector、TimelinePane、SessionDerivation、ToolCallCard、ProtocolPane、ContextPane
 │   │   │   ├── Screen/            # PipelineScreen、InvokeSheet、SessionFlowView
-│   │   │   └── Topology/          # PipelineTopologyView、TopologyGraph/Layout/Nodes/Edges、TopologyGraphCache、CompactTopologyStrip
+│   │   │   └── Topology/          # PipelineTopologyView、TopologyGraph/Layout/Nodes/Edges、TopologyGraphCache、TopologyPipModel/Popover/PanelMap/Geometry/Palette/Icons/CanvasSupport
 │   │   ├── Settings/              # SettingsScreen
 │   │   └── Resources/
 │   │       ├── AgentIcons/        # light/ 与 dark/ PNG；ATTRIBUTION.txt（Lobe Icons，MIT）
@@ -423,7 +423,7 @@ PolyGate/
     ├── PolyGateDomainTests/       # InvocationStateMachineTests（错误码与状态机）、AppVersionTests（版本解析与比较）
     ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests、InvokeAgentChainTests、ModelSelectionTests、PermissionBrokerTests、PermissionFlowTests、PermissionModeTests、RichInvocationTests、SubagentSessionTests
     ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests、ACPWireCodecTests、ACPSubagentTransportTests、ACPTransportTests、MCPServerTests、MCPProtocolFrameTests、ConfigAndRegistryTests、ConfigDirectoryWatcherTests、GitHubReleaseClientTests、UpdateInstallerTests、UpdatePackageVerifierTests
-    ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、SubagentPresentationTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests、UpdateControllerTests、TopStatusTopologyTests
+    ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、SubagentPresentationTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests、UpdateControllerTests、TopStatusTopologyTests、TopologyPipModelTests
     ├── PolyGateE2ETests/          # GatewayE2ETests
     └── PolyGateTestSupport/       # SharedTestSupport（假会话、假网关等）
 ```

@@ -53,7 +53,7 @@ extension AppModel {
         topologyGraphCache.graph(rows: rows, model: self)
     }
 
-    /// 菜单栏紧凑拓扑摘要：排序最靠前的主路由链路，多路由时追加剩余数量；无调用时为 nil。
+    /// 菜单栏状态项的无障碍摘要：排序最靠前的主路由链路，多路由时追加剩余数量；无调用时为 nil。
     public var menuBarTopologyText: String? {
         let routes = topologyGraph().routes
         guard let primary = routes.first else { return nil }
