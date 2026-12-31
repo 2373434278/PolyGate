@@ -79,7 +79,7 @@ jobs:
             --version "${{ steps.version.outputs.version }}" \
             --build "${{ steps.version.outputs.build }}"
 
-      - name: Verify packaged app
+      - name: Verify packaged app and installer
         run: |
           set -euo pipefail
           APP="dist/PolyGate.app"
@@ -94,12 +94,33 @@ jobs:
           test -f dist/SHA256SUMS.txt
           (cd dist && shasum -a 256 -c SHA256SUMS.txt)
 
+          PKG="$(ls dist/PolyGate-*-macos-universal.pkg | head -n 1)"
+          test -f "$PKG"
+          EXPAND_DIR="$(mktemp -d)"
+          trap 'rm -rf "$EXPAND_DIR"' EXIT
+          pkgutil --expand-full "$PKG" "$EXPAND_DIR/expanded"
+          PKG_APP="$(find "$EXPAND_DIR/expanded" -type d -name 'PolyGate.app' -print -quit)"
+          test -n "$PKG_APP"
+          test -x "$PKG_APP/Contents/MacOS/PolyGate"
+          PKG_ARCHS="$(lipo -archs "$PKG_APP/Contents/MacOS/PolyGate")"
+          echo "Installer payload architectures: $PKG_ARCHS"
+          case "$PKG_ARCHS" in *arm64*) ;; *) echo "installer payload missing arm64"; exit 1 ;; esac
+          case "$PKG_ARCHS" in *x86_64*) ;; *) echo "installer payload missing x86_64"; exit 1 ;; esac
+          codesign --verify --deep --strict "$PKG_APP"
+          test "$(plutil -extract CFBundleShortVersionString raw "$PKG_APP/Contents/Info.plist")" = "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+          grep -q '<installer-gui-script' "$EXPAND_DIR/expanded/Distribution"
+          test -f "$EXPAND_DIR/expanded/Resources/welcome.html"
+          cmp "$EXPAND_DIR/expanded/Resources/LICENSE.txt" LICENSE
+          PKG_INFO="$(find "$EXPAND_DIR/expanded" -name PackageInfo -print -quit)"
+          grep -q 'install-location="/Applications"' "$PKG_INFO"
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: PolyGate-release-${{ steps.version.outputs.tag }}
           path: |
             dist/PolyGate-*-macos-universal.zip
+            dist/PolyGate-*-macos-universal.pkg
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
@@ -113,23 +134,25 @@ jobs:
         run: |
           set -euo pipefail
           ASSET="dist/PolyGate-${VERSION}-macos-universal.zip"
+          PKG="dist/PolyGate-${VERSION}-macos-universal.pkg"
           CHECKSUMS="dist/SHA256SUMS.txt"
           test -f "$ASSET"
+          test -f "$PKG"
           test -f "$CHECKSUMS"
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; uploading assets with --clobber"
-            gh release upload "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --clobber
           elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
             if [[ "$TAG" == *-* ]]; then
-              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag --prerelease
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag --prerelease
             else
-              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag
             fi
           else
             if [[ "$TAG" == *-* ]]; then
-              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA" --prerelease
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA" --prerelease
             else
-              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA"
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA"
             fi
           fi

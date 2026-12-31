@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a universal (arm64 + x86_64) PolyGate.app and its distributable zip.
+# Build a universal (arm64 + x86_64) PolyGate.app, zip archive, and macOS installer package.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,7 +19,7 @@ info() {
 
 usage() {
   cat <<EOF
-Build a universal PolyGate.app and zip archive for macOS 14+.
+Build a universal PolyGate.app, zip archive, and installer package (.pkg) for macOS 14+.
 
 Usage: $(basename "$0") [options]
 
@@ -33,6 +33,7 @@ Options:
 Outputs:
   <output>/PolyGate.app
   <output>/PolyGate-<version>-macos-universal.zip
+  <output>/PolyGate-<version>-macos-universal.pkg
   <output>/SHA256SUMS.txt
 EOF
 }
@@ -75,15 +76,19 @@ done
 
 [[ "$(uname -s)" == "Darwin" ]] || die "packaging requires macOS (needs lipo, ditto and codesign)"
 
-for tool in swift lipo ditto codesign shasum plutil; do
+for tool in swift lipo ditto codesign pkgbuild productbuild pkgutil shasum plutil; do
   command -v "$tool" >/dev/null 2>&1 || die "missing required command: $tool"
 done
 
 PLIST="$ROOT/Support/Info.plist"
 [[ -f "$PLIST" ]] || die "missing Info.plist: $PLIST"
+LICENSE="$ROOT/LICENSE"
+[[ -f "$LICENSE" ]] || die "missing license file: $LICENSE"
 
 DEFAULT_VERSION="$(plutil -extract CFBundleShortVersionString raw "$PLIST")"
 DEFAULT_BUILD="$(plutil -extract CFBundleVersion raw "$PLIST")"
+BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "$PLIST")"
+[[ -n "$BUNDLE_ID" ]] || die "missing CFBundleIdentifier in $PLIST"
 VERSION="${VERSION:-$DEFAULT_VERSION}"
 BUILD_NUMBER="${BUILD_NUMBER:-$DEFAULT_BUILD}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist}"
@@ -158,18 +163,117 @@ ZIP_NAME="${APP_NAME}-${VERSION}-macos-universal.zip"
 ZIP_PATH="$STAGE/$ZIP_NAME"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_PATH"
 
-rm -rf "$OUTPUT_DIR/$APP_NAME.app" "$OUTPUT_DIR/$ZIP_NAME" "$OUTPUT_DIR/SHA256SUMS.txt"
+info "Building installer package"
+PKG_NAME="${APP_NAME}-${VERSION}-macos-universal.pkg"
+PKG_PATH="$STAGE/$PKG_NAME"
+COMPONENT_NAME="${APP_NAME}-component.pkg"
+COMPONENT_PKG="$STAGE/$COMPONENT_NAME"
+
+pkgbuild --component "$APP" \
+  --install-location "/Applications" \
+  --identifier "$BUNDLE_ID" \
+  --version "$VERSION" \
+  "$COMPONENT_PKG"
+
+PKG_RESOURCES="$STAGE/pkg-resources"
+mkdir -p "$PKG_RESOURCES"
+cp "$LICENSE" "$PKG_RESOURCES/LICENSE.txt"
+
+cat > "$PKG_RESOURCES/welcome.html" <<EOF
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+body { font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.6; color: #1d1d1f; margin: 0; }
+h1 { font-size: 22px; margin: 0 0 12px; }
+h2 { font-size: 14px; margin: 18px 0 6px; color: #555; }
+p, li { margin: 6px 0; }
+ul { margin: 6px 0 6px 18px; padding: 0; }
+.en { color: #4a5568; border-top: 1px solid #d8dee6; margin-top: 16px; padding-top: 12px; }
+</style>
+</head>
+<body>
+<h1>安装 ${APP_NAME} ${VERSION}</h1>
+<p>此安装程序会将 <strong>${APP_NAME}.app</strong> 安装到 <strong>/Applications</strong>（通用二进制：Apple Silicon 与 Intel）。</p>
+<p>PolyGate 是本机 MCP 网关与多 Agent 工作台：外部 MCP 客户端通过受 Bearer Token 保护的 <code>/mcp</code> 入口调用已登记的 ACP Agent，权限审批在桌面端逐次确认。</p>
+<h2>安装前</h2>
+<ul>
+  <li>需要 macOS 14.0 或更高版本。</li>
+  <li>至少准备一个本机 ACP Agent（可在应用内「联网资源库」查看安装方式）。</li>
+</ul>
+<p class="en"><strong>English:</strong> This installer places PolyGate.app in /Applications. It requires macOS 14.0 or later on Apple Silicon or Intel.</p>
+</body>
+</html>
+EOF
+
+cat > "$PKG_RESOURCES/conclusion.html" <<EOF
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+body { font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.6; color: #1d1d1f; margin: 0; }
+h1 { font-size: 22px; margin: 0 0 12px; }
+p { margin: 6px 0; }
+.en { color: #4a5568; border-top: 1px solid #d8dee6; margin-top: 16px; padding-top: 12px; }
+</style>
+</head>
+<body>
+<h1>安装完成</h1>
+<p>${APP_NAME} ${VERSION} 已安装到 <strong>/Applications/${APP_NAME}.app</strong>。</p>
+<p>首次启动后，在「设置」中查看本机网关（默认 <code>127.0.0.1:7432</code>）与 MCP 配置；在「Agents」中添加或确认 ACP Agent 命令。</p>
+<p class="en"><strong>English:</strong> PolyGate ${VERSION} has been installed in /Applications. Launch it to configure the gateway and your local ACP Agents.</p>
+</body>
+</html>
+EOF
+
+DIST_XML="$STAGE/Distribution.xml"
+cat > "$DIST_XML" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>${APP_NAME} ${VERSION}</title>
+    <organization>${BUNDLE_ID}</organization>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="LICENSE.txt" mime-type="text/plain"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="${BUNDLE_ID}"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="${BUNDLE_ID}" visible="false">
+        <pkg-ref id="${BUNDLE_ID}"/>
+    </choice>
+    <pkg-ref id="${BUNDLE_ID}" version="${VERSION}" onConclusion="none">${COMPONENT_NAME}</pkg-ref>
+</installer-gui-script>
+EOF
+
+productbuild \
+  --distribution "$DIST_XML" \
+  --resources "$PKG_RESOURCES" \
+  --package-path "$STAGE" \
+  "$PKG_PATH"
+
+rm -rf "$OUTPUT_DIR/$APP_NAME.app" "$OUTPUT_DIR/$ZIP_NAME" "$OUTPUT_DIR/$PKG_NAME" "$OUTPUT_DIR/SHA256SUMS.txt"
 ditto "$APP" "$OUTPUT_DIR/$APP_NAME.app"
 mv "$ZIP_PATH" "$OUTPUT_DIR/$ZIP_NAME"
+mv "$PKG_PATH" "$OUTPUT_DIR/$PKG_NAME"
 (
   cd "$OUTPUT_DIR"
-  shasum -a 256 "$ZIP_NAME" > SHA256SUMS.txt
+  shasum -a 256 "$ZIP_NAME" "$PKG_NAME" > SHA256SUMS.txt
 )
 
-DIGEST="$(shasum -a 256 "$OUTPUT_DIR/$ZIP_NAME" | awk '{print $1}')"
+ZIP_DIGEST="$(shasum -a 256 "$OUTPUT_DIR/$ZIP_NAME" | awk '{print $1}')"
+PKG_DIGEST="$(shasum -a 256 "$OUTPUT_DIR/$PKG_NAME" | awk '{print $1}')"
 printf '\n'
 printf 'PolyGate %s (build %s) packaged successfully\n' "$VERSION" "$BUILD_NUMBER"
 printf '  App:    %s/%s.app\n' "$OUTPUT_DIR" "$APP_NAME"
 printf '  Zip:    %s/%s\n' "$OUTPUT_DIR" "$ZIP_NAME"
-printf '  SHA256: %s\n' "$DIGEST"
+printf '  Pkg:    %s/%s\n' "$OUTPUT_DIR" "$PKG_NAME"
+printf '  Zip SHA256: %s\n' "$ZIP_DIGEST"
+printf '  Pkg SHA256: %s\n' "$PKG_DIGEST"
 printf '  Archs:  %s\n' "$ARCHS"

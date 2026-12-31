@@ -145,7 +145,9 @@ fi
 
 if curl -fsSL --connect-timeout 15 --max-time 30 --retry 2 \
   -o "$TMP_DIR/SHA256SUMS.txt" "$CHECKSUMS_URL" 2>/dev/null; then
-  if (cd "$TMP_DIR" && shasum -a 256 -c SHA256SUMS.txt >/dev/null 2>&1); then
+  ASSET_SUMS="$TMP_DIR/SHA256SUMS.asset.txt"
+  awk -v name="$ASSET_NAME" '$2 == name' "$TMP_DIR/SHA256SUMS.txt" > "$ASSET_SUMS"
+  if [[ -s "$ASSET_SUMS" ]] && (cd "$TMP_DIR" && shasum -a 256 -c "$ASSET_SUMS" >/dev/null 2>&1); then
     info "SHA-256 checksum verified."
   else
     die "SHA-256 checksum verification failed; aborting installation."

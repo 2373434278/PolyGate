@@ -13,7 +13,7 @@
 
 简体中文 | [English](README.en.md)
 
-[功能特性](#功能特性) · [界面截图](#界面截图) · [架构与流程](#架构与流程) · [快速开始](#快速开始) · [一键安装](#一键安装推荐) · [CI 与发布](#ci-与发布) · [包结构与项目结构](#包结构与项目结构) · [测试](#测试) · [贡献](#贡献)
+[功能特性](#功能特性) · [界面截图](#界面截图) · [架构与流程](#架构与流程) · [快速开始](#快速开始) · [安装包](#安装包推荐) · [一键安装](#一键安装curl) · [CI 与发布](#ci-与发布) · [包结构与项目结构](#包结构与项目结构) · [测试](#测试) · [贡献](#贡献)
 
 </div>
 
@@ -123,7 +123,14 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 - 首次构建需联网解析 SwiftPM 依赖；精确版本已在 `Package.resolved` 锁定。
 - 至少一个本机 ACP Agent，例如 Claude Agent ACP。仓库内置「联网资源库」列有各 Agent 的安装提示与命令，例如 Claude Agent 对应上游分发包 `@agentclientprotocol/claude-agent-acp`（可用 `npx -y @agentclientprotocol/claude-agent-acp@0.120.1` 启动）。
 
-### 一键安装（推荐）
+### 安装包（推荐）
+
+从 [GitHub Releases](https://github.com/2373434278/PolyGate/releases/latest) 下载 `PolyGate-<version>-macos-universal.pkg` 并双击打开，按系统「安装程序」向导依次点击「继续」→「同意」→「安装」，即可将 `PolyGate.app` 安装到 `/Applications`（Apple Silicon 与 Intel 通用）。安装完成后从「应用程序」启动 PolyGate。
+
+- Release 同时提供 `PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`；`.zip` 供下方 curl 脚本使用，`SHA256SUMS.txt` 同时校验 `.zip` 与 `.pkg`。
+- `.pkg` 内含欢迎页、MIT 许可协议与完成页。应用与安装包均为 ad-hoc 签名，未经 Apple Developer ID 签名与公证；从浏览器下载首次打开 `.pkg` 若被 Gatekeeper 拦截，请右键选择「打开」，或在「系统设置 → 隐私与安全性」中允许打开。安装时如提示管理员密码，请输入当前登录账户的密码。
+
+### 一键安装（curl）
 
 从 GitHub Release 安装最新版本（脚本自动解析 latest release 并下载 `PolyGate-<version>-macos-universal.zip`）：
 
@@ -158,18 +165,19 @@ swift run PolyGate
 swift run -c release PolyGate
 ```
 
-打包通用 `.app`（arm64 + x86_64）：
+打包通用 `.app`、zip 与 `.pkg` 安装包（arm64 + x86_64）：
 
 ```bash
 ./scripts/package-app.sh
 # 可选参数：--version 0.1.0 --build 1 --output dist --skip-build
 ```
 
-脚本会分别以 `arm64-apple-macosx14.0` / `x86_64-apple-macosx14.0` 构建 release，用 `lipo` 合并为通用二进制，收集 SwiftPM 生成的 `*.bundle`，写入 `Support/Info.plist` 的版本信息并做 ad-hoc 签名，输出：
+脚本会分别以 `arm64-apple-macosx14.0` / `x86_64-apple-macosx14.0` 构建 release，用 `lipo` 合并为通用二进制，收集 SwiftPM 生成的 `*.bundle`，写入 `Support/Info.plist` 的版本信息并做 ad-hoc 签名；随后用 `pkgbuild` 生成组件包、用 `productbuild` 组装带欢迎页/许可协议/完成页的 `.pkg`（默认安装到 `/Applications`），输出：
 
 - `dist/PolyGate.app`
 - `dist/PolyGate-0.1.0-macos-universal.zip`
-- `dist/SHA256SUMS.txt`
+- `dist/PolyGate-0.1.0-macos-universal.pkg`
+- `dist/SHA256SUMS.txt`（同时包含 zip 与 pkg 的校验和）
 
 `dist/` 已被 `.gitignore` 忽略。应用元信息在 `Support/Info.plist`（Bundle ID `dev.polygate.app`，版本 `0.1.0`，最低系统 `14.0`）。本地源码构建的 `PolyGate` 可执行文件旁必须保留 SwiftPM 生成的 `*.bundle` 资源包；`package-app.sh` 会自动把它们放入 `Contents/Resources`。
 
@@ -205,8 +213,8 @@ swift run -c release PolyGate
 
 ## CI 与发布
 
-- **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15-intel` runner，切换到 Xcode 26.3（Swift 6.2.4）执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`，校验双架构、ad-hoc 签名与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
-- **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 默认安装最新正式 Release。
+- **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15-intel` runner，切换到 Xcode 26.3（Swift 6.2.4）执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`、zip 与 `.pkg`，校验双架构、ad-hoc 签名、`.pkg` 载荷（应用架构、版本、`/Applications` 安装位置、许可协议）与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
+- **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.pkg`、`PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 默认安装最新正式 Release。
 - **发布新版本**：
 
   ```bash
@@ -262,7 +270,7 @@ swift run -c release PolyGate
 - 仅提供 macOS 桌面应用与 SwiftPM 工程；不提供 Windows / Linux 版本。
 - 网关为明文 HTTP 且仅监听回环地址，不适用于跨主机访问。
 - 策略标记为不支持的 ACP Agent 不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现。
-- Release 构建使用 ad-hoc 签名，未进行 Apple Developer ID 签名与公证；如遇 Gatekeeper 提示，需在「隐私与安全性」中允许或移除隔离属性。
+- Release 提供的 `.pkg` 与 `.app` 使用 ad-hoc 签名，未进行 Apple Developer ID 签名与公证；如遇 Gatekeeper 提示，需右键「打开」、在「隐私与安全性」中允许，或移除隔离属性。
 - 真实 `claude-agent-acp` 集成测试默认跳过，需显式设置环境变量并安装可执行文件后运行（见[测试](#测试)）。
 
 ## 包结构与项目结构
@@ -302,13 +310,13 @@ PolyGate/
 ├── README.en.md                   # English documentation
 ├── LICENSE                        # MIT
 ├── .gitignore
-├── install.sh                     # curl 一键安装脚本（从 GitHub Release 安装）
+├── install.sh                     # curl 一键安装脚本（从 GitHub Release 下载 zip 安装）
 ├── .github/
 │   └── workflows/
-│       ├── ci.yml                 # 构建、测试、通用打包与构建产物上传
+│       ├── ci.yml                 # 构建、测试、通用 app/pkg 打包与构建产物上传
 │       └── release.yml            # 推送 v* tag 自动打包并发布 GitHub Release
 ├── scripts/
-│   └── package-app.sh             # arm64 + x86_64 通用 PolyGate.app 打包脚本
+│   └── package-app.sh             # arm64 + x86_64 通用 .app、zip 与 .pkg 安装包打包脚本
 ├── Support/
 │   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.0 / macOS 14+）
 ├── docs/
