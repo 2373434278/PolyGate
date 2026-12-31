@@ -359,6 +359,28 @@ final class PipelineModelTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testSaveGatewayLimitsPortInUseKeepsBannerAndSkipsToast() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        await harness.gateway.setPortInUse([7432])
+        model.errorBanner = "existing"
+        model.limitsApplyHandler = {
+            await model.startGateway()
+            return nil
+        }
+        model.limitsDraft.maxConcurrent = "32"
+
+        await model.saveGatewayLimits()
+
+        XCTAssertEqual(harness.configProvider.saves(), 1)
+        XCTAssertEqual(harness.configProvider.saved().limits.maxConcurrent, 32)
+        XCTAssertNotNil(model.gatewayFailureReason)
+        XCTAssertEqual(model.errorBanner, "existing")
+        XCTAssertNil(model.toast)
+        XCTAssertFalse(model.isApplyingLimits)
+        await model.shutdown()
+    }
+
     func testSaveGatewayLimitsRejectsInvalidInputAndActiveCalls() async {
         let harness = await makeUIHarness()
         let model = harness.model
@@ -764,6 +786,38 @@ final class PipelineModelTests: XCTestCase {
         XCTAssertTrue(model.agents.isEmpty)
         XCTAssertTrue(model.errorBanner?.hasPrefix(PGI18n.t("agents_sync_failed")) == true)
         XCTAssertNil(model.toast)
+        await model.shutdown()
+    }
+
+    func testSyncAgentsFromDiskSuccessClearsStaleAgentsErrorBanner() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        await harness.registry.queueReload(.success([]))
+        model.errorBanner = PGI18n.t("agents_sync_failed") + "old"
+
+        await model.syncAgentsFromDisk()
+
+        XCTAssertNil(model.errorBanner)
+        XCTAssertNil(model.toast)
+        await model.shutdown()
+    }
+
+    func testSyncAgentsFromDiskSuccessPreservesUnrelatedErrorBanner() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        let external = AgentConfig(
+            id: AgentConfig.newID(),
+            name: "External",
+            command: "/bin/true"
+        )
+        await harness.registry.queueReload(.success([external]))
+        model.errorBanner = "existing"
+
+        await model.syncAgentsFromDisk()
+
+        XCTAssertEqual(model.errorBanner, "existing")
+        XCTAssertEqual(model.agents.map(\.id), [external.id])
+        XCTAssertEqual(model.toast?.text, PGI18n.t("agents_sync_applied"))
         await model.shutdown()
     }
 }

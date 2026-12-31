@@ -149,6 +149,7 @@ extension AppModel {
             errorBanner = PGI18n.t("gateway_limits_saved_but_apply_failed") + failure
             return
         }
+        guard gatewayFailureReason == nil else { return }
         errorBanner = nil
         showToast(PGI18n.t("gateway_limits_saved"), kind: .success)
     }

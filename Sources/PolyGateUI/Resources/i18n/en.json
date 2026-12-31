@@ -151,7 +151,7 @@
   "copy_mcp_config_2": "Copy MCP config",
   "copy_mcp_config_3": "Copy MCP config",
   "copy_mcp_url": "Copy MCP URL",
-  "counted_from_subprocess_launch_timeout_failed_timeout": "Counted from subprocess launch; timeout after this long with no progress → failed(TIMEOUT)",
+  "counted_from_subprocess_launch_timeout_failed_timeout": "Longest idle time with no observable progress during a single call; session events, protocol frames, and permission handling reset the timer → failed(TIMEOUT)",
   "create_snapshot_and_launch_the_acp_subprocess": "Create snapshot and launch the ACP subprocess",
   "creating_session": "Creating session",
   "current_language": "Current language",

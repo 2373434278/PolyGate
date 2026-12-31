@@ -141,6 +141,19 @@ final class SystemAgentProbeTests: XCTestCase {
         XCTAssertTrue(paths.contains("/usr/local/bin"))
     }
 
+    func testSearchPathsUsesInjectedAgentsDirectory() {
+        let custom = URL(fileURLWithPath: "/tmp/polygate-custom-agents", isDirectory: true)
+        let paths = SystemAgentProbe.searchPaths(
+            loginPath: "/usr/bin:/bin",
+            agentsDirectory: custom
+        )
+        XCTAssertTrue(paths.contains(custom.standardizedFileURL.path))
+        let defaultManaged = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".polygate/agents", isDirectory: true)
+            .standardizedFileURL.path
+        XCTAssertFalse(paths.contains(defaultManaged))
+    }
+
     func testLoginShellPathDoesNotHangWhenBackgroundJobInheritsStdout() throws {
         let startupDir = try makeDirectory()
         try Data("sleep 2 &\n".utf8).write(to: startupDir.appendingPathComponent(".zprofile"))

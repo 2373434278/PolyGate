@@ -35,12 +35,15 @@ extension AppModel {
         do {
             let changed = try await runtime.registry.reloadFromDisk()
             guard !Task.isCancelled, runtimeGeneration == generation else { return }
+            if let banner = errorBanner, banner.hasPrefix(PGI18n.t("agents_sync_failed")) {
+                errorBanner = nil
+            }
             guard changed else { return }
             await refreshAgents()
             guard !Task.isCancelled, runtimeGeneration == generation else { return }
             showToast(PGI18n.t("agents_sync_applied"), kind: .success)
         } catch {
-            guard runtimeGeneration == generation else { return }
+            guard !Task.isCancelled, runtimeGeneration == generation else { return }
             errorBanner = PGI18n.t("agents_sync_failed") + error.localizedDescription
         }
     }

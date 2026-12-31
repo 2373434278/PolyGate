@@ -16,6 +16,18 @@ private enum RuntimeInstallError: LocalizedError {
     }
 }
 
+/// 运行时切换被进行中的调用/预占名额延后。
+private enum RuntimeSwitchError: LocalizedError {
+    case deferredByActiveInvocations
+
+    var errorDescription: String? {
+        switch self {
+        case .deferredByActiveInvocations:
+            return PGI18n.t("gateway_limits_active_calls_block")
+        }
+    }
+}
+
 /// 唯一 Composition Root：读取配置 → 构造 Registry/ConfigStore → 构造 TokenVault、EventBus、
 /// PermissionBroker、AgentSessionFactory、InvocationCoordinator、InvokeAgent → MCPServerHost →
 /// AppModel（先订阅 EventBus）→ GatewayHost.start。
@@ -38,17 +50,23 @@ final class AppContainer {
     private var syncCheckTask: Task<Void, Never>?
     /// 存在进行中调用时排队等待应用的配置变更任务。
     private var pendingConfigDrainTask: Task<Void, Never>?
+    /// 配置变化处理的串行工作任务；新变化只排队，不取消正在进行的应用/切换。
+    private var configProcessTask: Task<Void, Never>?
+    /// 串行工作任务完成后是否需要再处理一轮目录变化。
+    private var configProcessPending = false
 
     /// 同步构造 `ConfigStore`、`AppModel` 并连接恢复回调，随后在独立 `Task` 中启动异步
     /// bootstrap。构造本身不抛出；所有启动失败都通过 `appModel.fatalBanner` 呈现。
     /// 仅需在 `@MainActor` 上调用，且必须保持存活直至 bootstrap 完成。
     init() {
-        let store = ConfigStore(dataDirectory: AppPaths.prepareDataDirectory())
+        let dataDirectory = AppPaths.prepareDataDirectory()
+        let store = ConfigStore(dataDirectory: dataDirectory)
         self.configStore = store
+        let agentsDirectory = dataDirectory.appendingPathComponent("agents", isDirectory: true)
         let libraryStore = LibraryStore(
             onlineFetcher: LibraryOnlineFetcher(),
-            sourceBuilder: SourceBuildInstaller(),
-            systemProbe: SystemAgentDetector()
+            sourceBuilder: SourceBuildInstaller(managedDirectory: agentsDirectory),
+            systemProbe: SystemAgentDetector(agentsDirectory: agentsDirectory)
         )
         let model = AppModel(
             configProvider: store,
@@ -136,16 +154,20 @@ final class AppContainer {
     /// 若有进行中的调用、运行时未就绪或正在切换运行时则拒绝；建新运行时会保持网关原有运行状态。
     private func reloadRuntimeForLimits() async -> String? {
         guard !isSwitchingRuntime, let runtime else { return PGI18n.t("runtime_not_ready_yet") }
-        if await runtime.coordinator.activeInvocationCount() > 0 {
+        isSwitchingRuntime = true
+        defer {
+            isSwitchingRuntime = false
+            scheduleConfigSyncCheck()
+        }
+        let usage = await runtime.coordinator.concurrencyUsage()
+        if usage.active > 0 || usage.reserved > 0 {
             return PGI18n.t("gateway_limits_active_calls_block")
         }
-        isSwitchingRuntime = true
-        defer { isSwitchingRuntime = false }
         do {
             let loginPath = await Self.resolveLoginPath()
             let config = try configStore.loadExistingConfiguration()
             try await switchRuntime(to: config, loginPath: loginPath, autoStartGateway: nil)
-            scheduleConfigSyncCheck()
+            clearConfigSyncFailureBanner()
             return nil
         } catch {
             return error.localizedDescription
@@ -168,13 +190,30 @@ final class AppContainer {
         }
     }
 
-    /// 防抖 300ms 后检查配置目录变化；新事件会取消前一个待执行检查。
+    /// 防抖 300ms 后再请求处理配置目录变化；新事件只重置防抖，不取消正在进行的应用/切换。
     private func scheduleConfigSyncCheck() {
         syncCheckTask?.cancel()
         syncCheckTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let self else { return }
-            await self.processConfigDirectoryChange()
+            self.requestConfigProcessing()
+        }
+    }
+
+    /// 请求一轮配置目录变化处理；已有串行任务运行时只标记需要再跑一轮。
+    private func requestConfigProcessing() {
+        if configProcessTask != nil {
+            configProcessPending = true
+            return
+        }
+        configProcessPending = true
+        configProcessTask = Task { @MainActor [weak self] in
+            while let self {
+                guard self.configProcessPending, !Task.isCancelled else { break }
+                self.configProcessPending = false
+                await self.processConfigDirectoryChange()
+            }
+            self?.configProcessTask = nil
         }
     }
 
@@ -186,27 +225,49 @@ final class AppContainer {
         do {
             latest = try configStore.loadExistingConfiguration()
         } catch {
-            pendingConfigDrainTask?.cancel()
-            pendingConfigDrainTask = nil
-            await appModel.syncAgentsFromDisk()
-            appModel.errorBanner = PGI18n.t("config_sync_failed") + error.localizedDescription
+            await handleConfigLoadFailure(error)
             return
         }
         if latest == appModel.config {
+            clearConfigSyncFailureBanner()
             pendingConfigDrainTask?.cancel()
             pendingConfigDrainTask = nil
         } else {
             let activeCount = await runtime?.coordinator.activeInvocationCount() ?? 0
             guard !isSwitchingRuntime, appModel.fatalBanner == nil else { return }
-            if latest != appModel.config {
-                if activeCount > 0 {
-                    queuePendingConfig()
-                } else {
-                    await applyExternalConfig(latest)
-                }
+            let refreshed: GatewayConfig
+            do {
+                refreshed = try configStore.loadExistingConfiguration()
+            } catch {
+                await handleConfigLoadFailure(error)
+                return
+            }
+            if refreshed == appModel.config {
+                clearConfigSyncFailureBanner()
+                pendingConfigDrainTask?.cancel()
+                pendingConfigDrainTask = nil
+            } else if activeCount > 0 {
+                queuePendingConfig()
+            } else {
+                await applyExternalConfig(refreshed)
             }
         }
         await appModel.syncAgentsFromDisk()
+    }
+
+    /// 配置文件读取/校验失败的统一处理：取消排队、同步 Agent 后再显示配置错误横幅。
+    private func handleConfigLoadFailure(_ error: Error) async {
+        pendingConfigDrainTask?.cancel()
+        pendingConfigDrainTask = nil
+        await appModel.syncAgentsFromDisk()
+        appModel.errorBanner = PGI18n.t("config_sync_failed") + error.localizedDescription
+    }
+
+    /// 仅在当前横幅属于配置同步错误时清除，保留无关错误。
+    private func clearConfigSyncFailureBanner() {
+        guard let banner = appModel.errorBanner,
+              banner.hasPrefix(PGI18n.t("config_sync_failed")) else { return }
+        appModel.errorBanner = nil
     }
 
     /// 排队等待所有进行中调用结束后应用最新配置；提示一次并保持事件流订阅。
@@ -250,12 +311,16 @@ final class AppContainer {
                 latest = try self.configStore.loadExistingConfiguration()
             } catch {
                 guard !Task.isCancelled else { return }
+                await self.appModel.syncAgentsFromDisk()
+                guard !Task.isCancelled else { return }
                 self.appModel.errorBanner = PGI18n.t("config_sync_failed") + error.localizedDescription
                 return
             }
             guard !Task.isCancelled else { return }
             if latest != self.appModel.config {
                 await self.applyExternalConfig(latest)
+            } else {
+                self.clearConfigSyncFailureBanner()
             }
         }
     }
@@ -270,10 +335,13 @@ final class AppContainer {
         do {
             let loginPath = await Self.resolveLoginPath()
             try await switchRuntime(to: config, loginPath: loginPath, autoStartGateway: nil)
+            clearConfigSyncFailureBanner()
             if appModel.gatewayFailureReason == nil {
                 appModel.showToast(PGI18n.t("config_sync_applied"), kind: .success)
             }
             scheduleConfigSyncCheck()
+        } catch is RuntimeSwitchError {
+            queuePendingConfig()
         } catch {
             appModel.errorBanner = PGI18n.t("config_sync_failed") + error.localizedDescription
         }
@@ -285,17 +353,32 @@ final class AppContainer {
         loginPath: String,
         autoStartGateway: Bool? = nil
     ) async throws {
+        let oldRuntime = runtime
+        let oldCoordinator = oldRuntime?.coordinator
+        if let oldCoordinator {
+            let usage = await oldCoordinator.beginRuntimeSwitch()
+            if usage.active > 0 || usage.reserved > 0 {
+                await oldCoordinator.endRuntimeSwitch()
+                throw RuntimeSwitchError.deferredByActiveInvocations
+            }
+        }
         pendingConfigDrainTask?.cancel()
         pendingConfigDrainTask = nil
-        let wasRunning: Bool
-        if let old = runtime {
-            wasRunning = await old.gateway.currentPort() != nil
-        } else {
-            wasRunning = false
+        do {
+            let wasRunning: Bool
+            if let oldRuntime {
+                wasRunning = await oldRuntime.gateway.currentPort() != nil
+            } else {
+                wasRunning = false
+            }
+            let newRuntime = try await makeRuntime(loginPath: loginPath, config: config)
+            try await install(newRuntime)
+            await oldCoordinator?.endRuntimeSwitch()
+            await appModel.start(autoStartGateway: autoStartGateway ?? wasRunning)
+        } catch {
+            await oldCoordinator?.endRuntimeSwitch()
+            throw error
         }
-        let newRuntime = try await makeRuntime(loginPath: loginPath, config: config)
-        try await install(newRuntime)
-        await appModel.start(autoStartGateway: autoStartGateway ?? wasRunning)
     }
 
     /// 安装新的运行时依赖图：先并行停止旧运行时的网关与调用协调器（3 秒超时），确认旧监听

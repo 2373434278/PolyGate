@@ -151,7 +151,7 @@
   "copy_mcp_config_2": "复制 MCP 接入配置",
   "copy_mcp_config_3": "复制 MCP 配置",
   "copy_mcp_url": "复制 MCP 地址",
-  "counted_from_subprocess_launch_timeout_failed_timeout": "从子进程启动起算，连续无进展达到该时长则超时 failed(TIMEOUT)",
+  "counted_from_subprocess_launch_timeout_failed_timeout": "单次调用连续无任何可观察进展的最长空闲时间；会话事件、协议帧与权限处理会重置计时，超时 → failed(TIMEOUT)",
   "create_snapshot_and_launch_the_acp_subprocess": "创建快照并启动 ACP 子进程",
   "creating_session": "创建会话",
   "current_language": "当前语言",

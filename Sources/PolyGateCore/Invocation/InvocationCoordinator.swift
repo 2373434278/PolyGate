@@ -24,6 +24,8 @@ public actor InvocationCoordinator {
 
     var active: [String: ActiveInvocation] = [:]
     private var reservations: Set<UUID> = []
+    /// 运行时切换期间阻止新的并发名额预占/启动，避免旧运行时被替换后仍有调用写入。
+    private var runtimeSwitchInProgress = false
     var retained: [String: InvocationSnapshot] = [:]
     var retainedRootOrder: [String] = []
     var results: [String: Result<AgentCallResult, GatewayError>] = [:]
@@ -66,8 +68,22 @@ public actor InvocationCoordinator {
 
     // MARK: - 并发名额
 
-    /// 原子预占一个并发名额；全局活动调用 + 预占已达上限时立即抛 `BUSY`，不排队。
+    /// 标记运行时切换开始并阻止新的并发名额预占/启动；返回当前已占用的名额数量。
+    public func beginRuntimeSwitch() -> (active: Int, reserved: Int) {
+        runtimeSwitchInProgress = true
+        return (active.count, reservations.count)
+    }
+
+    /// 结束运行时切换限制，让旧协调器在切换失败时继续接受调用。
+    public func endRuntimeSwitch() {
+        runtimeSwitchInProgress = false
+    }
+
+    /// 原子预占一个并发名额；运行时切换中或全局活动调用 + 预占已达上限时立即抛 `BUSY`，不排队。
     public func reserveSlot() throws -> ReservationTicket {
+        if runtimeSwitchInProgress {
+            throw GatewayError(code: .busy, message: "运行时正在切换，请稍后重试")
+        }
         try ConcurrencyPolicy.validate(
             active: active.count,
             reserved: reservations.count,
@@ -198,6 +214,9 @@ public actor InvocationCoordinator {
         }
         guard reservations.remove(ticket.id) != nil else {
             throw GatewayError(code: .busy, message: "并发预留票据无效或已被消费")
+        }
+        if runtimeSwitchInProgress {
+            throw GatewayError(code: .busy, message: "运行时正在切换，请稍后重试")
         }
         let id = UUID().uuidString.lowercased()
         let parent = request.caller.parentInvocationID.flatMap { parentID -> ActiveInvocation? in

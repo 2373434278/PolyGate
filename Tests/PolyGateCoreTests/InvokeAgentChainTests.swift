@@ -284,6 +284,49 @@ final class InvokeAgentChainTests: XCTestCase {
         XCTAssertEqual(finalReserved, 0)
     }
 
+    func testRuntimeSwitchGateBlocksReservationsAndConsumesStartTicket() async throws {
+        let agentA = makeTestAgent(name: "Agent A")
+        let harness = await CoreHarness(agents: [agentA], behaviors: [agentA.id: .echo(prefix: "")])
+
+        let duringSwitch = await harness.coordinator.beginRuntimeSwitch()
+        XCTAssertEqual(duringSwitch.active, 0)
+        XCTAssertEqual(duringSwitch.reserved, 0)
+        do {
+            _ = try await harness.coordinator.reserveSlot()
+            XCTFail("运行时切换期间应拒绝预占名额")
+        } catch let error as GatewayError {
+            XCTAssertEqual(error.code, .busy)
+        }
+        await harness.coordinator.endRuntimeSwitch()
+
+        let ticket = try await harness.coordinator.reserveSlot()
+        let gated = await harness.coordinator.beginRuntimeSwitch()
+        XCTAssertEqual(gated.reserved, 1)
+        let request = InvocationRequest(
+            caller: .external,
+            target: agentA,
+            path: [agentA.id],
+            cwd: FileManager.default.homeDirectoryForCurrentUser.path,
+            prompt: "ping",
+            model: nil,
+            ticket: ticket
+        )
+        do {
+            _ = try await harness.coordinator.start(request)
+            XCTFail("运行时切换期间应拒绝启动")
+        } catch let error as GatewayError {
+            XCTAssertEqual(error.code, .busy)
+        }
+        let reserved = await harness.coordinator.reservedSlotCount()
+        XCTAssertEqual(reserved, 0, "被拒绝的 start 已消费票据，不应残留预占")
+        await harness.coordinator.endRuntimeSwitch()
+
+        let result = try await harness.invokeAgent.call(
+            InvokeAgentCommand(caller: .external, targetAgentID: agentA.id, prompt: "ping")
+        )
+        XCTAssertEqual(result.text, "ping")
+    }
+
     // MARK: - 嵌套调用、token、级联取消
 
     private func delegateBehavior(

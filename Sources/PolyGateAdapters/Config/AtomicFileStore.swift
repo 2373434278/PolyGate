@@ -39,7 +39,7 @@ enum AtomicFileStore {
         removeStaleTempFiles(in: directory, for: url.lastPathComponent)
         let tempURL = directory
             .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        let fd = tempURL.path.withCString { open($0, O_WRONLY | O_CREAT | O_EXCL, 0o600) }
+        let fd = tempURL.path.withCString { open($0, O_RDWR | O_CREAT | O_EXCL, 0o600) }
         guard fd >= 0 else {
             let code = errno
             throw ConfigStoreError.io(
@@ -51,6 +51,7 @@ enum AtomicFileStore {
             try writeAll(data, to: fd, file: url.lastPathComponent)
             _ = fchmod(fd, 0o600)
             try synchronize(fd, file: url.lastPathComponent)
+            try verifyReadBack(data, fd: fd, file: url.lastPathComponent)
         } catch let error as ConfigStoreError {
             close(fd)
             try? fileManager.removeItem(at: tempURL)
@@ -91,20 +92,37 @@ enum AtomicFileStore {
                 reason: String(cString: strerror(dirErrno))
             )
         }
-        let written: Data
-        do {
-            written = try Data(contentsOf: url)
-        } catch {
+    }
+
+    /// 从写入临时文件的同一描述符回读并逐字节比对，在 rename 前确认内容完整。
+    private static func verifyReadBack(_ data: Data, fd: Int32, file: String) throws {
+        guard lseek(fd, 0, SEEK_SET) >= 0 else {
             throw ConfigStoreError.io(
-                file: url.lastPathComponent,
-                reason: "写入后回读失败：\(error.localizedDescription)"
+                file: file,
+                reason: "写入后回读失败：\(String(cString: strerror(errno)))"
             )
         }
-        guard written == data else {
-            throw ConfigStoreError.io(
-                file: url.lastPathComponent,
-                reason: "写入后回读内容不一致"
-            )
+        var bytes = [UInt8](repeating: 0, count: data.count)
+        var offset = 0
+        if data.count > 0 {
+            try bytes.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                while offset < data.count {
+                    let readCount = read(fd, base.advanced(by: offset), data.count - offset)
+                    if readCount < 0 {
+                        if errno == EINTR { continue }
+                        throw ConfigStoreError.io(
+                            file: file,
+                            reason: "写入后回读失败：\(String(cString: strerror(errno)))"
+                        )
+                    }
+                    if readCount == 0 { break }
+                    offset += readCount
+                }
+            }
+        }
+        guard offset == data.count, Data(bytes) == data else {
+            throw ConfigStoreError.io(file: file, reason: "写入后回读内容不一致")
         }
     }
 

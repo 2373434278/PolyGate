@@ -22,10 +22,12 @@ public enum SystemAgentProbe {
 
     /// 完整的可执行文件搜索目录（去重并标准化）。
     ///
-    /// `loginPath` 为 `nil` 时实时调用 `loginShellPath()`；先按冒号拆分登录 PATH 并忽略空段，再追加 `~/.local/bin`、`~/.npm-global/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/bin` 及 `~/.polygate/agents`。目录会展开 `~` 并标准化，按首次出现去重，保持优先级顺序。
-    public static func searchPaths(loginPath: String? = nil) -> [String] {
+    /// `loginPath` 为 `nil` 时实时调用 `loginShellPath()`；先按冒号拆分登录 PATH 并忽略空段，再追加 `~/.local/bin`、`~/.npm-global/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/bin` 及托管 Agents 目录（默认为 `~/.polygate/agents`，可由 `agentsDirectory` 覆盖）。目录会展开 `~` 并标准化，按首次出现去重，保持优先级顺序。
+    public static func searchPaths(loginPath: String? = nil, agentsDirectory: URL? = nil) -> [String] {
         let resolvedLogin = loginPath ?? loginShellPath()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let managedAgents = (agentsDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".polygate/agents", isDirectory: true)).path
         var raw: [String] = resolvedLogin
             .split(separator: ":", omittingEmptySubsequences: true)
             .map(String.init)
@@ -36,7 +38,7 @@ public enum SystemAgentProbe {
             "/usr/local/bin",
             "/usr/bin",
             "/bin",
-            "\(home)/.polygate/agents"
+            managedAgents
         ])
         var seen = Set<String>()
         var result: [String] = []
@@ -117,15 +119,15 @@ public enum SystemAgentProbe {
 
     /// 在后台线程读取登录 shell PATH 并扫描本机可执行文件。
     ///
-    /// 在全局 `userInitiated` 队列执行同步探测，避免阻塞调用线程；`searchPaths()` 内部已处理登录 shell 失败回退。探测规则与返回值同 `detect(catalog:searchPaths:)`。等待期间任务取消会立即返回空字典，后台结果被丢弃；调用方应保留上一次结果，避免把空字典误判为“全部未安装”。
-    public static func detectInSystem(catalog: [SystemAgentCatalogEntry]) async -> [String: SystemAgentInstallation] {
+    /// 在全局 `userInitiated` 队列执行同步探测，避免阻塞调用线程；`searchPaths(agentsDirectory:)` 内部已处理登录 shell 失败回退。探测规则与返回值同 `detect(catalog:searchPaths:)`。等待期间任务取消会立即返回空字典，后台结果被丢弃；调用方应保留上一次结果，避免把空字典误判为“全部未安装”。
+    public static func detectInSystem(catalog: [SystemAgentCatalogEntry], agentsDirectory: URL? = nil) async -> [String: SystemAgentInstallation] {
         if Task.isCancelled { return [:] }
         let gate = SystemDetectionGate()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { continuation in
                 guard gate.attach(continuation) else { return }
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let paths = searchPaths()
+                    let paths = searchPaths(agentsDirectory: agentsDirectory)
                     gate.finish(detect(catalog: catalog, searchPaths: paths))
                 }
             }
@@ -187,8 +189,13 @@ private final class SystemDetectionGate: @unchecked Sendable {
 
 /// 将静态检测入口适配为依赖端口，供组合根注入。
 public struct SystemAgentDetector: SystemAgentDetecting {
+    private let agentsDirectory: URL?
+
     /// 创建探测器。
-    public init() {}
+    /// - Parameter agentsDirectory: 托管 Agents 目录；省略时使用 `~/.polygate/agents`。
+    public init(agentsDirectory: URL? = nil) {
+        self.agentsDirectory = agentsDirectory
+    }
 
     /// 同步探测给定条目在指定搜索目录中的安装状态。
     public func detect(
@@ -200,6 +207,6 @@ public struct SystemAgentDetector: SystemAgentDetecting {
 
     /// 在后台读取登录 shell PATH 并探测给定条目。
     public func detectInSystem(catalog: [SystemAgentCatalogEntry]) async -> [String: SystemAgentInstallation] {
-        await SystemAgentProbe.detectInSystem(catalog: catalog)
+        await SystemAgentProbe.detectInSystem(catalog: catalog, agentsDirectory: agentsDirectory)
     }
 }
