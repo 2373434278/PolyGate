@@ -93,7 +93,7 @@ def main():
         if method == "initialize":
             if (params.get("protocolVersion") != 1
                     or params.get("clientCapabilities") != {"subagents": {}}
-                    or params.get("clientInfo") != {"name": "PolyGate", "version": "0.1.1"}):
+                    or params.get("clientInfo") != {"name": "PolyGate", "version": "0.1.2"}):
                 reply_error(msg_id, -32602, "Invalid initialize params")
             else:
                 reply(msg_id, {

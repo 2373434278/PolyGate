@@ -161,7 +161,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 
 # 指定版本 / 安装目录
-curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.1
+curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.2
 POLYGATE_INSTALL_DIR="$HOME/Applications" curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 ```
 
@@ -192,17 +192,17 @@ swift run -c release PolyGate
 
 ```bash
 ./scripts/package-app.sh
-# 可选参数：--version 0.1.1 --build 1 --output dist --skip-build
+# 可选参数：--version 0.1.2 --build 1 --output dist --skip-build
 ```
 
 脚本会分别以 `arm64-apple-macosx14.0` / `x86_64-apple-macosx14.0` 构建 release，用 `lipo` 合并为通用二进制，收集 SwiftPM 生成的 `*.bundle`，写入 `Support/Info.plist` 的版本信息并做 ad-hoc 签名；随后用 `pkgbuild` 生成组件包、用 `productbuild` 组装带欢迎页/许可协议/完成页的 `.pkg`（默认安装到 `/Applications`），输出：
 
 - `dist/PolyGate.app`
-- `dist/PolyGate-0.1.1-macos-universal.zip`
-- `dist/PolyGate-0.1.1-macos-universal.pkg`
+- `dist/PolyGate-0.1.2-macos-universal.zip`
+- `dist/PolyGate-0.1.2-macos-universal.pkg`
 - `dist/SHA256SUMS.txt`（同时包含 zip 与 pkg 的校验和）
 
-`dist/` 已被 `.gitignore` 忽略。应用元信息在 `Support/Info.plist`（Bundle ID `dev.polygate.app`，版本 `0.1.1`，最低系统 `14.0`）。本地源码构建的 `PolyGate` 可执行文件旁必须保留 SwiftPM 生成的 `*.bundle` 资源包；`package-app.sh` 会自动把它们放入 `Contents/Resources`。
+`dist/` 已被 `.gitignore` 忽略。应用元信息在 `Support/Info.plist`（Bundle ID `dev.polygate.app`，版本 `0.1.2`，最低系统 `14.0`）。本地源码构建的 `PolyGate` 可执行文件旁必须保留 SwiftPM 生成的 `*.bundle` 资源包；`package-app.sh` 会自动把它们放入 `Contents/Resources`。
 
 ### 首次使用
 
@@ -244,7 +244,7 @@ swift run -c release PolyGate
 - 校验通过后，仅当没有进行中的调用时启动辅助脚本：等待旧进程退出（最长 60 秒），在目标 `.app` 同目录备份原应用、复制新应用并再次验签、原位替换并自动重启；失败时回滚并保留原应用，重启后设置页显示失败原因。结果记录在数据目录 `updates/install-result.txt`，成功结果由新版本读取后删除，失败结果保留以抑制同一版本的自动重试。
 - 更新包保留数据目录（包括 `POLYGATE_DATA_DIR` 覆盖值）。应用必须位于当前用户可写目录（如 `/Applications` 或 `~/Applications`），且不能是开发构建；只读位置或开发构建会禁用自动更新并显示原因，不会请求管理员权限或提权安装。
 - 设置页「检查更新」会立即执行同一流程，无论自动更新开关是否开启，发现新版本都会下载、校验、安装并重启；自动检查发现安装失败过的同一版本会跳过，手动检查会清除失败标记后重试。
-- 当前 `v0.1.1` 及更早版本不包含更新器，需先通过 `.pkg`/`.zip` 手动安装一次带更新器的版本，之后才能自动更新。更新完整性依赖 HTTPS、Release 同源 `SHA256SUMS.txt` 与本地签名校验，不引入 Sparkle 与 Apple Developer ID；发布者身份依赖 GitHub 仓库权限与 TLS。
+- 当前 `v0.1.2` 起内置自动更新器；`v0.1.1` 及更早版本不包含更新器，需先通过 `.pkg`/`.zip` 手动安装一次带更新器的版本（例如 `v0.1.2`），之后才能自动更新。更新完整性依赖 HTTPS、Release 同源 `SHA256SUMS.txt` 与本地签名校验，不引入 Sparkle 与 Apple Developer ID；发布者身份依赖 GitHub 仓库权限与 TLS。
 
 ## CI 与发布
 
@@ -253,7 +253,7 @@ swift run -c release PolyGate
 - **发布新版本**：
 
   ```bash
-  # 1. 更新 Support/Info.plist 的 CFBundleShortVersionString（例如 0.1.1 → 0.2.0）
+  # 1. 更新 Support/Info.plist 的 CFBundleShortVersionString（例如 0.1.2 → 0.2.0）
   # 2. 提交并推送
   git commit -am "release: v0.2.0"
   git push origin main
@@ -267,7 +267,7 @@ swift run -c release PolyGate
 ## MCP 接口
 
 - **端点**：`http://127.0.0.1:7432/mcp`（端口可改，范围 `1024...65535`，默认 `7432`）。
-- **协议**：MCP Streamable HTTP，Server 名称 `PolyGate`，版本 `0.1.1`。
+- **协议**：MCP Streamable HTTP，Server 名称 `PolyGate`，版本 `0.1.2`。
 - **鉴权**：每个请求必须带 `Authorization: Bearer <ingressToken>`；缺失或无效返回 `401 {"error":"unauthorized"}`，不发送 `WWW-Authenticate`（避免客户端误入 OAuth 发现流程）。其他路径返回 404。
 - **暴露工具**：
 
@@ -306,7 +306,7 @@ swift run -c release PolyGate
 - 网关为明文 HTTP 且仅监听回环地址，不适用于跨主机访问。
 - 策略标记为不支持的 ACP Agent 在 `manual` 下不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现；选择 `agent-default` 时所有 Agent 都不切换，权限行为完全由 Agent 自身默认配置决定。选择 `mode:<id>` 时模式 id 必须由目标会话公布，否则调用在 prompt 前以 `PERMISSION_MODE_UNAVAILABLE` 失败。
 - Release 提供的 `.pkg` 与 `.app` 使用 ad-hoc 签名，未进行 Apple Developer ID 签名与公证；如遇 Gatekeeper 提示，需右键「打开」、在「隐私与安全性」中允许，或移除隔离属性。
-- 内置自动更新仅支持 GitHub 正式 Release，要求应用为带更新器的打包构建并位于当前用户可写目录；`v0.1.1` 及更早版本需手动安装首个带更新器的版本。ad-hoc 签名下更新包完整性由 HTTPS、`SHA256SUMS.txt` 与本地 `codesign --verify` 保证，不代表 Apple Developer ID 身份认证。
+- 内置自动更新仅支持 GitHub 正式 Release，要求应用为带更新器的打包构建并位于当前用户可写目录；`v0.1.1` 及更早版本需手动安装首个带更新器的版本（例如 `v0.1.2`）。ad-hoc 签名下更新包完整性由 HTTPS、`SHA256SUMS.txt` 与本地 `codesign --verify` 保证，不代表 Apple Developer ID 身份认证。
 - 真实 `claude-agent-acp` 集成测试默认跳过，需显式设置环境变量并安装可执行文件后运行（见[测试](#测试)）。
 
 ## 包结构与项目结构
@@ -357,7 +357,7 @@ PolyGate/
 ├── scripts/
 │   └── package-app.sh             # arm64 + x86_64 通用 .app、zip 与 .pkg 安装包打包脚本
 ├── Support/
-│   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.1 / macOS 14+）
+│   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.2 / macOS 14+）
 ├── Vendor/
 │   └── ACPModel/                  # vendored aptove/swift-sdk v0.2.5 ACPModel（Apache-2.0，含 UPSTREAM.md 与 LICENSE）
 ├── docs/

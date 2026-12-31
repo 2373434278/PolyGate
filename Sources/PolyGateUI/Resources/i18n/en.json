@@ -539,7 +539,7 @@
   "send_ingresstoken_to_mcp_and_verify_200_401": "Send ingressToken to /mcp and verify 200/401",
   "sentry_s_mcp_service_lets_ai_assistants_read_error_monitor": "Sentry’s MCP service lets AI assistants read error monitoring, issues, and debugging context.",
   "serverinfo_is_fixed_to": "serverInfo is fixed to ",
-  "serverinfo_is_fixed_to_name_polygate_version_0_1_1_only_mc": "serverInfo is fixed to {\\\"name\\\":\\\"PolyGate\\\",\\\"version\\\":\\\"0.1.1\\\"}; only /mcp is mounted and only the two English-described tools below are exposed:",
+  "serverinfo_is_fixed_to_name_polygate_version_0_1_2_only_mc": "serverInfo is fixed to {\\\"name\\\":\\\"PolyGate\\\",\\\"version\\\":\\\"0.1.2\\\"}; only /mcp is mounted and only the two English-described tools below are exposed:",
   "session": "Session",
   "session_not_created_yet_model_switching_is_unavailable": "Session not created yet; model switching is unavailable",
   "session_plain_text_copied": "Session plain text copied",
