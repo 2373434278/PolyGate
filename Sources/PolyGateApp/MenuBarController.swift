@@ -54,7 +54,18 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             )
         }
         statusItem = item
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationDidResignActive(_:)),
+            name: NSApplication.didResignActiveNotification,
+            object: nil
+        )
         observeModel()
+    }
+
+    /// 应用失去激活状态时收起面板；覆盖不会收到 resign key 的非 key 悬停预览面板。
+    @objc private func applicationDidResignActive(_ notification: Notification) {
+        hidePanel()
     }
 
     /// 展示或收起居中的拓扑面板。
@@ -235,7 +246,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
                 return event
             }
             if event.type == .keyDown {
-                guard event.keyCode == Self.escapeKeyCode else { return event }
+                guard panel.isKeyWindow, event.keyCode == Self.escapeKeyCode else { return event }
                 self.hidePanel()
                 return nil
             }
@@ -281,6 +292,10 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     /// 面板失去键盘焦点时收起，避免遮挡主窗口。
     func windowDidResignKey(_ notification: Notification) {
         hidePanel()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     /// 面板顶部相对菜单栏下沿的间距。

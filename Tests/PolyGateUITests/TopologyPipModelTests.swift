@@ -174,10 +174,56 @@ final class TopologyPipModelTests: XCTestCase {
             englishPip.tooltip(for: restEdge.representative),
             "Call #6 · Agent B → Agent C · model gpt-5 (switched by caller)"
         )
-        XCTAssertEqual(englishPip.items[3].phaseLabel, "Awaiting permission")
+        XCTAssertEqual(englishPip.items[3].phaseLabel, "Waiting approval")
         XCTAssertEqual(PGI18n.t("还有 2 次调用，在实时管道中查看全部"), "2 more calls — open the live pipeline to see all")
         XCTAssertEqual(PGI18n.t("还有 1 次调用，在实时管道中查看全部"), "1 more call — open the live pipeline to see all")
         XCTAssertEqual(PGI18n.t("topology_pip_empty"), "Once a call starts, the live caller → PolyGate → Agent topology appears here.")
+
+        await model.shutdown()
+    }
+
+    func testCachedPipModelUpdatesWhenSnapshotsAgentsAndLanguageChange() async {
+        let harness = await makeUIHarness(agents: [
+            makeTestAgent(name: "Agent A", id: "a")
+        ])
+        let model = harness.model
+        let previousLanguage = PGI18n.language
+        defer { PGI18n.language = previousLanguage }
+        PGI18n.language = .zhCN
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+        XCTAssertTrue(model.topologyPipModel().isEmpty)
+
+        model.ingest(event(1, .invocationUpdated(testSnapshot(
+            id: "inv-1",
+            targetAgentID: "a",
+            state: .prompting,
+            createdAt: base
+        ))))
+        let first = model.topologyPipModel()
+        XCTAssertEqual(first.total, 1)
+        XCTAssertEqual(first.items.first?.callerName, "你的 Agent")
+
+        PGI18n.language = .en
+        let english = model.topologyPipModel()
+        XCTAssertEqual(english.items.first?.callerName, "Your Agent")
+
+        model.agents[0].name = "Renamed Agent"
+        let renamed = model.topologyPipModel()
+        XCTAssertEqual(renamed.agents.first?.name, "Renamed Agent")
+
+        model.ingest(event(2, .invocationUpdated(testSnapshot(
+            id: "inv-1",
+            targetAgentID: "a",
+            model: "gpt-5",
+            modelExplicit: true,
+            state: .completed,
+            createdAt: base
+        ))))
+        let updated = model.topologyPipModel()
+        XCTAssertEqual(updated.items.first?.category, .completed)
+        XCTAssertEqual(updated.items.first?.model, "gpt-5")
+        XCTAssertTrue(updated.items.first?.modelExplicit ?? false)
 
         await model.shutdown()
     }

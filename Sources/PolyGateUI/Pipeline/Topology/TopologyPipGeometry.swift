@@ -230,7 +230,7 @@ enum TopologyPipGeometryBuilder {
                 dotRadius: 3.6,
                 callerColorIndex: caller.colorIndex,
                 statusClass: nil,
-                labelPoint: TopologyPipPoint(xCaller - 10, y + 3.6),
+                labelPoint: TopologyPipPoint(xCaller - 10, y),
                 labelIsTrailing: true
             )
         }
@@ -243,7 +243,7 @@ enum TopologyPipGeometryBuilder {
                 dotRadius: 3.8,
                 callerColorIndex: nil,
                 statusClass: agent.edgeClass,
-                labelPoint: TopologyPipPoint(xAgent + 10, y + 3.6),
+                labelPoint: TopologyPipPoint(xAgent + 10, y),
                 labelIsTrailing: false
             )
         }

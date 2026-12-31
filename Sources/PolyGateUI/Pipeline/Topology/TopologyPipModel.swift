@@ -124,9 +124,17 @@ struct TopologyPipModel: Equatable {
             }
         }
 
-        /// 状态文案（中英文随目录切换）。
+        /// 状态文案（中英文随目录切换）；复用通用状态词条，避免重复翻译键破坏中文反查。
         var phaseLabel: String {
-            PGI18n.t("topology_pip_status_\(category.rawValue)")
+            let key: String
+            switch category {
+            case .running: key = "running_2"
+            case .waiting: key = "waiting_approval"
+            case .completed: key = "completed"
+            case .cancelled: key = "cancelled"
+            case .failed: key = "failed"
+            }
+            return PGI18n.t(key)
         }
     }
 

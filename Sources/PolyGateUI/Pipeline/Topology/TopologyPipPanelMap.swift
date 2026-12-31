@@ -102,6 +102,6 @@ struct TopologyPipPanelMap: View {
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(width: frameWidth, alignment: node.labelIsTrailing ? .trailing : .leading)
-            .position(x: centerX, y: node.dotCenter.y)
+            .position(x: centerX, y: node.labelPoint.y)
     }
 }

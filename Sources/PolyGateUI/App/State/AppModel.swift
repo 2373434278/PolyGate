@@ -154,6 +154,8 @@ public final class AppModel {
     @ObservationIgnored var store = PipelineProjection()
     /// 拓扑聚合缓存：顶部状态栏与完整拓扑画布共享同一实例，避免重复聚合。
     @ObservationIgnored let topologyGraphCache = TopologyGraphCache()
+    /// 菜单栏拓扑小窗缓存：悬停/点击面板与状态项共享同一实例，避免每次渲染重复聚合。
+    @ObservationIgnored let topologyPipModelCache = TopologyPipModelCache()
     /// 模型探测、加载状态与观测缓存控制器。
     @ObservationIgnored let modelCatalog: ModelCatalogController
     /// 发起调用弹窗流程控制器（草稿、命令构建、预检与拦截记录）。

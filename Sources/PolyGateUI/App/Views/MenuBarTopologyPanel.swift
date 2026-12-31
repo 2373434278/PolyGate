@@ -24,7 +24,7 @@ public struct MenuBarTopologyPanel: View {
 
     public var body: some View {
         TopologyPipPopover(
-            pipModel: TopologyPipModel(model: model),
+            pipModel: model.topologyPipModel(),
             isOff: !model.isGatewayRunning,
             selectedInvocationID: model.selectedInvocationID,
             onSelectInvocation: { invocationID in
