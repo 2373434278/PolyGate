@@ -303,6 +303,18 @@ final class EnglishCatalog: @unchecked Sendable {
         if let m = captures(#"^(\d+) 个待授权$"#, trimmed) {
             return m[1] + (m[1] == "1" ? " pending approval" : " pending approvals")
         }
+        if let m = captures(#"^(\d+) 个调用$"#, trimmed) {
+            return m[1] + (m[1] == "1" ? " call" : " calls")
+        }
+        if let m = captures(#"^(\d+) 个进行中$"#, trimmed) {
+            return m[1] + " in progress"
+        }
+        if let m = captures(#"^(\d+) 个调用 · (\d+) 个进行中$"#, trimmed) {
+            return m[1] + (m[1] == "1" ? " call" : " calls") + " · " + m[2] + " in progress"
+        }
+        if let m = captures(#"^还有 (\d+) 次调用，在实时管道中查看全部$"#, trimmed) {
+            return m[1] + (m[1] == "1" ? " more call — " : " more calls — ") + "open the live pipeline to see all"
+        }
         if let m = captures(#"^(.+) 等 (\d+) 家$"#, trimmed) {
             let n = Int(m[2]) ?? 1
             return m[1] + " and " + String(max(0, n - 1)) + " more"
