@@ -131,7 +131,7 @@ struct TimelinePane: View {
                                     .foregroundStyle(PGTheme.faint)
                                     .frame(width: 56, alignment: .leading)
                                 PGKeyValuePill(text: timelineKindTitle(entry.kind))
-                                Text(entry.text)
+                                Text(PGI18n.t(entry.text))
                                     .font(.system(size: 12))
                                     .foregroundStyle(timelineTextColor(entry.kind))
                                     .textSelection(.enabled)

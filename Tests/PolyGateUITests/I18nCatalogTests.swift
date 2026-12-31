@@ -76,4 +76,24 @@ final class I18nCatalogTests: XCTestCase {
         XCTAssertEqual(PGI18n.t("expand_sidebar"), "展开侧栏")
         XCTAssertEqual(PGI18n.t("retry"), "重试")
     }
+
+    @MainActor
+    func testApprovalModeTimelineTextTranslatesInEnglish() {
+        let previous = PGI18n.language
+        defer { PGI18n.language = previous }
+
+        PGI18n.language = .en
+        XCTAssertEqual(
+            PGI18n.t("权限模式：mode = default（手动审批）"),
+            "Approval mode: mode = default (manual approval)"
+        )
+        XCTAssertEqual(
+            PGI18n.t("权限模式：沿用 Agent 默认（未切换）"),
+            "Approval mode: inherit Agent default (no switch)"
+        )
+        XCTAssertEqual(
+            PGI18n.t("权限模式：mode = acceptEdits（自定义）"),
+            "Approval mode: mode = acceptEdits (custom)"
+        )
+    }
 }
