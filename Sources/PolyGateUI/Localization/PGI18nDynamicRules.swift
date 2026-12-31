@@ -15,7 +15,6 @@ enum PGI18nDynamicRules {
         ("^「(.+)」已启用 · 模型 (.+) · prompt (.+) B$", "“$1” is enabled · model $2 · prompt $3 B"),
         ("^目标「(.+)」未上报模型：(.+)（可用模型：(.+)）$", "Target “$1” did not report model: $2 (available models: $3)"),
         ("^上下文 ([\\d,]+)$", "Context $1"),
-        ("^session\\/new：携带模型配置 model = (.+)（(.+) 切换）$", "session/new: model config model = $1 (switched by $2)"),
         ("^session\\/new：Agent 默认模型 model = (.+)$", "session/new: Agent default model = $1"),
         ("^session\\/new 完成：sessionId = (.+) · 模型 = (.+)$", "session/new done: sessionId = $1 · model = $2"),
         ("^(.+) · 官方文档$", "$1 · Official Docs"),

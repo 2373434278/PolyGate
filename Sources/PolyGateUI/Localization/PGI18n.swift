@@ -282,6 +282,11 @@ final class EnglishCatalog: @unchecked Sendable {
         return groups
     }
 
+    /// 时间线条目里的调用方名称：只翻译 PolyGate 生成的默认标签，用户配置的 Agent 名称原样保留。
+    private func callerLabel(_ name: String) -> String {
+        name == "外部调用方" ? "External caller" : name
+    }
+
     /// 原型 `PG_I18N_RULES` 中以函数实现的动态规则。
     private func translateFunctionRule(_ trimmed: String) -> String? {
         if let m = captures(#"^已复制 (.+)$"#, trimmed) {
@@ -309,19 +314,22 @@ final class EnglishCatalog: @unchecked Sendable {
             return "Call #" + m[1] + " · " + translated(m[2]) + " → " + translated(m[3])
         }
         if let m = captures(#"^由调用方 (.+) 切换本次调用的模型（ACP session config option: model）$"#, trimmed) {
-            return "Switched by caller " + translated(m[1]) + " for this invocation (ACP session config option: model)"
+            return "Switched by caller " + callerLabel(m[1]) + " for this invocation (ACP session config option: model)"
         }
         if let m = captures(#"^session/new：携带模型配置 model = (.+)（调用方「(.+)」切换）$"#, trimmed) {
-            return "session/new: initial model config model = " + m[1] + " (switched by caller “" + translated(m[2]) + "”)"
+            return "session/new: initial model config model = " + m[1] + " (switched by caller “" + callerLabel(m[2]) + "”)"
+        }
+        if let m = captures(#"^session/new：携带模型配置 model = (.+)（(.+) 切换）$"#, trimmed) {
+            return "session/new: model config model = " + m[1] + " (switched by " + callerLabel(m[2]) + ")"
         }
         if let m = captures(#"^调用方「(.+)」切换模型：(.+) → (.+)（session/set_config_option · 仅本次调用生效）$"#, trimmed) {
-            return "Caller “" + translated(m[1]) + "” switched model: " + m[2] + " → " + m[3] + " (session/set_config_option · applies to this call only)"
+            return "Caller “" + callerLabel(m[1]) + "” switched model: " + m[2] + " → " + m[3] + " (session/set_config_option · applies to this call only)"
         }
         if let m = captures(#"^调用方「(.+)」切换模型 → (.+)（session config option: model，仅本次调用生效）$"#, trimmed) {
-            return "Caller “" + translated(m[1]) + "” switched model → " + m[2] + " (session config option: model, applies to this call only)"
+            return "Caller “" + callerLabel(m[1]) + "” switched model → " + m[2] + " (session config option: model, applies to this call only)"
         }
         if let m = captures(#"^已为「(.+)」切换模型：(.+) → (.+)$"#, trimmed) {
-            return "Switched model for “" + translated(m[1]) + "”: " + m[2] + " → " + m[3]
+            return "Switched model for “" + callerLabel(m[1]) + "”: " + m[2] + " → " + m[3]
         }
         if let m = captures(#"^模型列表加载失败：(.+)$"#, trimmed) {
             return "Failed to load models: " + translated(m[1])
@@ -353,6 +361,29 @@ final class EnglishCatalog: @unchecked Sendable {
         }
         if let m = captures(#"^权限模式：mode = (.+)（自定义）$"#, trimmed) {
             return "Approval mode: mode = " + m[1] + " (custom)"
+        }
+        if trimmed == "ACP initialize：protocolVersion 1，clientCapabilities {}" {
+            return "ACP initialize: protocolVersion 1, clientCapabilities {}"
+        }
+        if let m = captures(#"^session/update：文本块 \+(\d+) 字符$"#, trimmed) {
+            return "session/update: text block +" + m[1] + (m[1] == "1" ? " character" : " characters")
+        }
+        if trimmed == "调用完成" {
+            return "Call completed"
+        }
+        if let m = captures(#"^调用取消：(.+)$"#, trimmed) {
+            return "Call cancelled: " + m[1]
+        }
+        if trimmed == "权限结果：cancelled" {
+            return "Permission result: cancelled"
+        }
+        if let m = captures(#"^权限结果：cancelled（(.+)）$"#, trimmed) {
+            switch m[1] {
+            case "调用已取消": return "Permission result: cancelled (invocation cancelled)"
+            case "调用结束": return "Permission result: cancelled (invocation ended)"
+            case "子代理取消": return "Permission result: cancelled (subagent cancelled)"
+            default: return nil
+            }
         }
         if let m = captures(#"^tool_call (.+?)（([^（）]+)）$"#, trimmed) {
             return "tool_call " + m[1] + " (" + m[2] + ")"

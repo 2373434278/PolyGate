@@ -109,8 +109,33 @@ final class I18nCatalogTests: XCTestCase {
         )
         XCTAssertEqual(
             PGI18n.timelineText(switchedModel),
-            "session/new: model config model = m2 (switched by 外部调用方)"
+            "session/new: model config model = m2 (switched by External caller)"
         )
+        let customCallerSwitch = TimelineEntry(
+            invocationID: "call",
+            kind: .model,
+            text: "调用方「重试」切换模型：m1 → m2（session/set_config_option · 仅本次调用生效）",
+            isLocalizable: true
+        )
+        XCTAssertEqual(
+            PGI18n.timelineText(customCallerSwitch),
+            "Caller “重试” switched model: m1 → m2 (session/set_config_option · applies to this call only)"
+        )
+        for (text, expected) in [
+            ("调用完成", "Call completed"),
+            ("调用取消：CANCELLED", "Call cancelled: CANCELLED"),
+            ("调用失败：AGENT_ERROR", "Invocation failed: AGENT_ERROR"),
+            ("权限结果：cancelled", "Permission result: cancelled"),
+            ("权限结果：cancelled（调用已取消）", "Permission result: cancelled (invocation cancelled)"),
+            ("权限结果：cancelled（调用结束）", "Permission result: cancelled (invocation ended)"),
+            ("权限结果：cancelled（子代理取消）", "Permission result: cancelled (subagent cancelled)"),
+            ("ACP initialize：protocolVersion 1，clientCapabilities {}", "ACP initialize: protocolVersion 1, clientCapabilities {}"),
+            ("session/update：文本块 +12 字符", "session/update: text block +12 characters"),
+            ("session/update：文本块 +1 字符", "session/update: text block +1 character"),
+        ] {
+            let entry = TimelineEntry(invocationID: "call", kind: .lifecycle, text: text, isLocalizable: true)
+            XCTAssertEqual(PGI18n.timelineText(entry), expected, "timeline text: \(text)")
+        }
 
         let toolCall = TimelineEntry(
             invocationID: "call",
