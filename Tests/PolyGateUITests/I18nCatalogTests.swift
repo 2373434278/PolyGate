@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import PolyGateDomain
 @testable import PolyGateUI
 
 final class I18nCatalogTests: XCTestCase {
@@ -78,22 +79,68 @@ final class I18nCatalogTests: XCTestCase {
     }
 
     @MainActor
-    func testApprovalModeTimelineTextTranslatesInEnglish() {
+    func testTimelineLocalizationHonorsEntryOrigin() {
         let previous = PGI18n.language
         defer { PGI18n.language = previous }
 
         PGI18n.language = .en
-        XCTAssertEqual(
-            PGI18n.t("权限模式：mode = default（手动审批）"),
-            "Approval mode: mode = default (manual approval)"
+        let approval = TimelineEntry(
+            invocationID: "call",
+            kind: .lifecycle,
+            text: "权限模式：mode = default（手动审批）"
+        )
+        XCTAssertTrue(approval.isLocalizable)
+        XCTAssertEqual(PGI18n.timelineText(approval), "Approval mode: mode = default (manual approval)")
+
+        let defaultModel = TimelineEntry(
+            invocationID: "call",
+            kind: .lifecycle,
+            text: "session/new：Agent 默认模型 model = m1"
+        )
+        XCTAssertEqual(PGI18n.timelineText(defaultModel), "session/new: Agent default model = m1")
+
+        let switchedModel = TimelineEntry(
+            invocationID: "call",
+            kind: .lifecycle,
+            text: "session/new：携带模型配置 model = m2（外部调用方 切换）"
         )
         XCTAssertEqual(
-            PGI18n.t("权限模式：沿用 Agent 默认（未切换）"),
-            "Approval mode: inherit Agent default (no switch)"
+            PGI18n.timelineText(switchedModel),
+            "session/new: model config model = m2 (switched by 外部调用方)"
+        )
+
+        let toolCall = TimelineEntry(
+            invocationID: "call",
+            kind: .toolCall,
+            text: "tool_call Bash（completed）"
+        )
+        XCTAssertEqual(PGI18n.timelineText(toolCall), "tool_call Bash (completed)")
+
+        let permission = TimelineEntry(
+            invocationID: "call",
+            kind: .permission,
+            text: "session/request_permission：运行命令（2 个选项）"
         )
         XCTAssertEqual(
-            PGI18n.t("权限模式：mode = acceptEdits（自定义）"),
-            "Approval mode: mode = acceptEdits (custom)"
+            PGI18n.timelineText(permission),
+            "session/request_permission: 运行命令 (2 options)"
         )
+
+        let plan = TimelineEntry(
+            invocationID: "call",
+            kind: .plan,
+            text: "plan：步骤内容（默认）",
+            isLocalizable: false
+        )
+        XCTAssertFalse(plan.isLocalizable)
+        XCTAssertEqual(PGI18n.timelineText(plan), "plan：步骤内容（默认）")
+
+        let notice = TimelineEntry(
+            invocationID: "call",
+            kind: .update,
+            text: "notice（warning）：第三方通知（默认）",
+            isLocalizable: false
+        )
+        XCTAssertEqual(PGI18n.timelineText(notice), "notice（warning）：第三方通知（默认）")
     }
 }

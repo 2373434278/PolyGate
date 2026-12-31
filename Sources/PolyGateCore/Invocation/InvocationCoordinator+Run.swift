@@ -296,7 +296,12 @@ extension InvocationCoordinator {
 
         // 5. ACP session/prompt
         guard await transition(id, to: .prompting) else { return }
-        await publishTimeline(id, kind: .lifecycle, text: "session/prompt：文本块 \(InvocationFormatting.promptSummary(prompt))")
+        await publishTimeline(
+            id,
+            kind: .lifecycle,
+            text: "session/prompt：文本块 \(InvocationFormatting.promptSummary(prompt))",
+            isLocalizable: false
+        )
         // 发布生命周期事件期间可能已取消/收尾；此后再发 session/prompt 会让取消失效。
         guard isActiveInvocation(id) else { return }
         do {
@@ -574,7 +579,12 @@ extension InvocationCoordinator {
                 sessionID: childSessionID(owner)
             )))
             let summary = plan.map(\.content).filter { !$0.isEmpty }.joined(separator: "；")
-            await publishTimeline(id, kind: .plan, text: "plan：\(summary.isEmpty ? "计划更新" : summary)")
+            await publishTimeline(
+                id,
+                kind: .plan,
+                text: "plan：\(summary.isEmpty ? "计划更新" : summary)",
+                isLocalizable: false
+            )
         case .contextUsage(let used, let size, let model, let costAmount, let currency):
             guard case .root = owner else { return }
             await events.publish(.contextUsage(
@@ -613,7 +623,7 @@ extension InvocationCoordinator {
                 noticeDetail: detail,
                 sessionID: childSessionID(owner)
             )))
-            await publishTimeline(id, kind: .update, text: "notice（\(severity)）：\(title)")
+            await publishTimeline(id, kind: .update, text: "notice（\(severity)）：\(title)", isLocalizable: false)
         case .sessionMessage(let update):
             await applySessionMessage(update, owner: owner, invocationID: id)
         case .unknown(let kind, let summary):
@@ -623,7 +633,12 @@ extension InvocationCoordinator {
             } else {
                 prefix = ""
             }
-            await publishTimeline(id, kind: .update, text: "\(prefix)未知 session/update（\(kind)）：\(summary)")
+            await publishTimeline(
+                id,
+                kind: .update,
+                text: "\(prefix)未知 session/update（\(kind)）：\(summary)",
+                isLocalizable: false
+            )
         }
     }
 
@@ -737,9 +752,14 @@ extension InvocationCoordinator {
 
     // MARK: - 辅助
 
-    /// 发布一条带调用 ID 的时间线条目。
-    func publishTimeline(_ id: String, kind: TimelineKind, text: String) async {
-        await events.publish(.timeline(TimelineEntry(invocationID: id, kind: kind, text: text)))
+    /// 发布一条带调用 ID 的时间线条目；`isLocalizable` 为 `false` 时 UI 原样展示文本。
+    func publishTimeline(_ id: String, kind: TimelineKind, text: String, isLocalizable: Bool = true) async {
+        await events.publish(.timeline(TimelineEntry(
+            invocationID: id,
+            kind: kind,
+            text: text,
+            isLocalizable: isLocalizable
+        )))
     }
 }
 

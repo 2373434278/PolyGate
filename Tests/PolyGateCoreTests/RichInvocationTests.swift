@@ -210,6 +210,14 @@ final class RichInvocationTests: XCTestCase {
         XCTAssertEqual(latestItems.values.first(where: { $0.kind == .plan })?.planSteps?.first?.content, "步骤一")
         XCTAssertEqual(latestItems.values.first(where: { $0.kind == .notice })?.noticeSeverity, "warning")
 
+        let timelineEntries = events.compactMap { event -> TimelineEntry? in
+            if case .timeline(let entry) = event.payload { return entry }
+            return nil
+        }
+        XCTAssertEqual(timelineEntries.first(where: { $0.kind == .plan })?.isLocalizable, false)
+        XCTAssertEqual(timelineEntries.first(where: { $0.kind == .update && $0.text.hasPrefix("notice（") })?.isLocalizable, false)
+        XCTAssertEqual(timelineEntries.first(where: { $0.kind == .toolCall })?.isLocalizable, true)
+
         let contextEvent = events.compactMap { event -> ContextUsageSnapshot? in
             if case .contextUsage(_, let usage) = event.payload { return usage }
             return nil

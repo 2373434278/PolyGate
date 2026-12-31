@@ -53,10 +53,18 @@ final class PermissionModeTests: XCTestCase {
         let calls = await wrapper.enableApprovalModeCalls
         XCTAssertTrue(calls.isEmpty, "agent-default 不应发送模式切换请求")
 
-        let timelines = timelineTexts(await harness.events())
+        let events = await harness.events()
+        let timelines = timelineTexts(events)
         let modeIndex = try XCTUnwrap(timelines.firstIndex(of: "权限模式：沿用 Agent 默认（未切换）"), "\(timelines)")
         let promptIndex = try XCTUnwrap(timelines.firstIndex { $0.hasPrefix("session/prompt：") }, "\(timelines)")
         XCTAssertLessThan(modeIndex, promptIndex)
+
+        let entries = events.compactMap { event -> TimelineEntry? in
+            if case .timeline(let entry) = event.payload { return entry }
+            return nil
+        }
+        XCTAssertEqual(entries.first(where: { $0.text == "权限模式：沿用 Agent 默认（未切换）" })?.isLocalizable, true)
+        XCTAssertEqual(entries.first(where: { $0.text.hasPrefix("session/prompt：") })?.isLocalizable, false)
     }
 
     func testCustomApprovalModeSwitchesBeforePromptAndReportsCurrentMode() async throws {
