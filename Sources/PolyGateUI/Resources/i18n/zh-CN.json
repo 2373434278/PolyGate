@@ -512,7 +512,7 @@
   "send_ingresstoken_to_mcp_and_verify_200_401": "携带 ingressToken 请求 /mcp，验证 200/401",
   "sentry_s_mcp_service_lets_ai_assistants_read_error_monitor": "Sentry 的 MCP 服务，让 AI 助手读取错误监控、Issue 与调试上下文。",
   "serverinfo_is_fixed_to": "serverInfo 固定为 ",
-  "serverinfo_is_fixed_to_name_polygate_version_0_1_0_only_mc": "serverInfo 固定为 {\\\"name\\\":\\\"PolyGate\\\",\\\"version\\\":\\\"0.1.0\\\"}，只挂载 /mcp，只暴露以下两个英文描述工具：",
+  "serverinfo_is_fixed_to_name_polygate_version_0_1_1_only_mc": "serverInfo 固定为 {\\\"name\\\":\\\"PolyGate\\\",\\\"version\\\":\\\"0.1.1\\\"}，只挂载 /mcp，只暴露以下两个英文描述工具：",
   "session": "会话",
   "session_not_created_yet_model_switching_is_unavailable": "会话尚未创建，暂不可切换模型",
   "session_plain_text_copied": "已复制会话纯文本",

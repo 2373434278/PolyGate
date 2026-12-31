@@ -69,6 +69,8 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 - **Invocation safety chain**: `TargetValidation → RecursionGuard → ConcurrencyGate → Execute`. Rejects self-calls, recursion cycles, and calls beyond `maxDepth`; returns `BUSY` when `maxConcurrent` is reached (no queueing).
 - **Credential isolation**: `TokenVault` manages short-lived invocation credentials. Every invocation gets a random 32-byte token injected into that session's `mcpServers` config so the child Agent can call back into PolyGate for nested invocations; the token is revoked on terminal state. Settings exposes audit records and token verification.
 - **Observable pipeline**: Topology graph/invocation list, invocation sessions, timeline, tool-call cards, ACP protocol-frame inspector, context usage, and permission-request progress.
+- **ACP protocol layer**: ACP JSON-RPC types and Codable semantics come from vendored `ACPModel` ([`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5, Apache-2.0); strict stdio transport, process supervision, permission approval, outgoing-frame redaction, and ordering guarantees remain PolyGate-owned.
+- **Subagent observability**: Supports the ACP v1 Subagent Sessions opt-in, showing subagent hierarchy, title/description/state, capabilities and context usage, child-session timelines, and `session_message` cards; supports subagent permission requests and targeted cancellation.
 - **Agents management**: Add, edit, and delete local Agents; probe versions, capabilities, and model lists; run `发起调用测试`; lock command editing and deletion while invocations are active.
 - **Online library**: Built-in catalog of 9 ACP Agents, 8 MCP Servers, and 5 documents with online sync, online configuration, and source-build installation flows.
 - **Desktop experience**: Single-window SwiftUI workbench, Simplified Chinese / English UI, auto / light / dark appearance, collapsible sidebar.
@@ -91,6 +93,14 @@ The composition root for ingress wiring lives in `Sources/PolyGateApp/AppContain
 - Permission requests are accepted only in `prompting` / `waitingForPermission` states. Duplicate IDs, terminal states, cancelling invocations, or mismatched states are rejected or answered with cancellation.
 - If the user clicks cancel or `permissionTimeout` elapses while waiting, PolyGate answers `cancelled` to the Agent and cancels the invocation; it **never automatically selects allow**.
 - Active invocations, pending permissions, event history, and short-lived token changes are all projected to the workbench through `EventBus`.
+
+### ACP subagent sessions (v1)
+
+- `initialize` explicitly declares `protocolVersion: 1`, the `clientCapabilities.subagents: {}` opt-in, and `clientInfo`; it does not declare `fs` / `terminal` capabilities.
+- `session/update` ownership is validated against the outer `params.sessionId`; `subagent_update` declares a child session and applies field patches (`title`, `description`, `capabilities`, `state`, `cwd`, `additionalDirectories`). A child can only be declared once and cannot be moved or form a cycle.
+- Child updates cover message/thought chunks, tool calls, plans, context usage, notices, `state_update`, and `session_message` / `session_message_chunk`. Root and child stream state, tool-call merging, and session messages are isolated; child item IDs use the `subagent:<sessionId>:` prefix.
+- Subagent permission requests keep their own scope. Cancellation is available only while the root invocation is active and the child declares `capabilities.cancel`; PolyGate cancels that child's pending permissions first, then sends `session/cancel` for that child session only, without ending the root invocation.
+- Lifecycle boundary: the child shares the root's ACP subprocess. When the root `session/prompt` response arrives, the event stream completes and cleanup `shutdown`s the process; the process is not extended and no background connection is kept. Child events arriving after terminal state are dropped, and the UI shows "Disconnected / Status unconfirmed".
 
 ### Permission approval modes
 
@@ -138,7 +148,7 @@ Install the latest GitHub Release (the script resolves the latest release automa
 curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 
 # Pin a version / choose an install directory
-curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.1
 POLYGATE_INSTALL_DIR="$HOME/Applications" curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 ```
 
@@ -169,17 +179,17 @@ Package a universal `.app`, zip archive, and `.pkg` installer (arm64 + x86_64):
 
 ```bash
 ./scripts/package-app.sh
-# Optional: --version 0.1.0 --build 1 --output dist --skip-build
+# Optional: --version 0.1.1 --build 1 --output dist --skip-build
 ```
 
 The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-apple-macosx14.0`, merges them into a universal binary with `lipo`, collects SwiftPM resource bundles, writes version metadata from `Support/Info.plist`, and ad-hoc signs the app. It then uses `pkgbuild` to create a component package and `productbuild` to assemble a `.pkg` with welcome, license, and conclusion pages (installing to `/Applications` by default). Outputs:
 
 - `dist/PolyGate.app`
-- `dist/PolyGate-0.1.0-macos-universal.zip`
-- `dist/PolyGate-0.1.0-macos-universal.pkg`
+- `dist/PolyGate-0.1.1-macos-universal.zip`
+- `dist/PolyGate-0.1.1-macos-universal.pkg`
 - `dist/SHA256SUMS.txt` (checksums for both zip and pkg)
 
-`dist/` is ignored by `.gitignore`. App metadata lives in `Support/Info.plist` (Bundle ID `dev.polygate.app`, version `0.1.0`, minimum system `14.0`). When running a local source build, the `*.bundle` resource bundles generated by SwiftPM must remain next to the `PolyGate` executable; `package-app.sh` places them under `Contents/Resources` automatically.
+`dist/` is ignored by `.gitignore`. App metadata lives in `Support/Info.plist` (Bundle ID `dev.polygate.app`, version `0.1.1`, minimum system `14.0`). When running a local source build, the `*.bundle` resource bundles generated by SwiftPM must remain next to the `PolyGate` executable; `package-app.sh` places them under `Contents/Resources` automatically.
 
 ### First use
 
@@ -218,7 +228,7 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
 - **Publishing a new version**:
 
   ```bash
-  # 1. Update CFBundleShortVersionString in Support/Info.plist (for example, 0.1.0 -> 0.2.0)
+  # 1. Update CFBundleShortVersionString in Support/Info.plist (for example, 0.1.1 -> 0.2.0)
   # 2. Commit and push
   git commit -am "release: v0.2.0"
   git push origin main
@@ -232,7 +242,7 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
 ## MCP Interface
 
 - **Endpoint**: `http://127.0.0.1:7432/mcp` (port configurable, range `1024...65535`, default `7432`).
-- **Protocol**: MCP Streamable HTTP; Server name `PolyGate`, version `0.1.0`.
+- **Protocol**: MCP Streamable HTTP; Server name `PolyGate`, version `0.1.1`.
 - **Authentication**: Every request must include `Authorization: Bearer <ingressToken>`; missing or invalid credentials return `401 {"error":"unauthorized"}` without `WWW-Authenticate` (to avoid clients entering OAuth discovery). Other paths return 404.
 - **Exposed tools**:
 
@@ -283,12 +293,15 @@ The project is a single Swift Package (`Package.swift`, `swift-tools-version: 6.
 | --- | --- | --- |
 | `modelcontextprotocol/swift-sdk` | `0.12.0` | MCP protocol models and Streamable HTTP server |
 | `hummingbird-project/hummingbird` | `2.30.0` | Local HTTP gateway (`GatewayHost`) |
+| `aptove/swift-sdk` `ACPModel` | `v0.2.5` (vendored, Apache-2.0) | ACP JSON-RPC and ACPModel protocol types (copies only `Sources/ACPModel` into `Vendor/ACPModel`) |
+| `apple/swift-collections` | `1.7.8` | `Collections` module used by the vendored `ACPModel` |
 
 | Target | Type | Dependencies | Responsibility |
 | --- | --- | --- | --- |
 | `PolyGateDomain` | Library | — | Pure domain models and contracts: `GatewayError`, `GatewayConfig`, `GatewayLimits`, `ProtocolFrame`, `InvocationState`, `AgentConfig`, `AgentObservedInfo`, `Permission`, `PermissionModePolicy`, `MCPToolContracts`, etc. |
 | `PolyGateCore` | Library | `PolyGateDomain` | Use-case orchestration and ports: `InvocationCoordinator` (lifecycle, run, model switch, permissions), `InvokeAgent` chain, `AgentObservationProbeRunner`, `PermissionBroker`, `TokenVault`, `EventBus`, `AgentFileStore`, and `Ports` protocols (`AgentSession`, `ModelConfigurableSession`, `PermissionApprovalModeConfigurable`, etc.) |
-| `PolyGateAdapters` | Library | `PolyGateDomain`, `PolyGateCore`, MCP, Hummingbird | External adapters: ACP session/protocol-frame parsing, JSON config and Agent registry, MCP server/tools/ingress auth, gateway host and probes, online library fetching and source-build installation, system Agent probing |
+| `ACPModel` | Library (vendored, `Vendor/ACPModel/Sources`) | `Collections` (`swift-collections`) | ACP v1 JSON-RPC and session-update DTO types and Codable semantics; excludes the SDK's `Protocol`/`ClientConnection`/`StdioTransport` |
+| `PolyGateAdapters` | Library | `PolyGateDomain`, `PolyGateCore`, `ACPModel`, MCP, Hummingbird | External adapters: ACP session/protocol-frame parsing, JSON config and Agent registry, MCP server/tools/ingress auth, gateway host and probes, online library fetching and source-build installation, system Agent probing |
 | `PolyGateUI` | Library | `PolyGateDomain`, `PolyGateCore` | SwiftUI interface and state: `AppModel`, `RootView`, live pipeline, Agents, online library, settings, bilingual localization, theme, and resource bundles `AgentIcons` and `i18n` |
 | `PolyGate` | Executable (`Sources/PolyGateApp`) | `PolyGateDomain`, `PolyGateCore`, `PolyGateAdapters`, `PolyGateUI` | `@main` app entry, `AppDelegate`, `AppContainer` composition root and runtime wiring |
 | `PolyGateTestSupport` | Library | `PolyGateDomain`, `PolyGateCore` | Shared test doubles and utilities |
@@ -318,7 +331,9 @@ PolyGate/
 ├── scripts/
 │   └── package-app.sh             # Universal arm64 + x86_64 .app, zip, and .pkg installer packager
 ├── Support/
-│   └── Info.plist                 # App bundle metadata (dev.polygate.app / 0.1.0 / macOS 14+)
+│   └── Info.plist                 # App bundle metadata (dev.polygate.app / 0.1.1 / macOS 14+)
+├── Vendor/
+│   └── ACPModel/                  # vendored aptove/swift-sdk v0.2.5 ACPModel (Apache-2.0, with UPSTREAM.md and LICENSE)
 ├── docs/
 │   ├── diagrams/                  # README architecture and sequence diagrams (rendered PNGs and src/*.mmd sources)
 │   └── screenshots/               # README screenshots (1600×1003 PNG)
@@ -327,7 +342,7 @@ PolyGate/
 │   │   ├── PolyGateApp.swift      # @main, window config (1180×760, min 1040×680), AppDelegate
 │   │   └── AppContainer.swift     # Config -> registry -> services -> coordinator -> MCP -> gateway -> AppModel wiring
 │   ├── PolyGateDomain/            # Pure domain layer, no external dependencies
-│   │   ├── Agent/                 # AgentConfig, AgentCommandIdentity, AgentObservedInfo, AgentProtocol, AgentVersion
+│   │   ├── Agent/                 # AgentConfig, AgentCommandIdentity, AgentObservedInfo, AgentProtocol, AgentVersion, SubagentProtocol
 │   │   ├── Gateway/               # GatewayError, GatewayConfig, GatewayLimits, CallerContext, MCPToolContracts, ProtocolFrame
 │   │   ├── Invocation/            # InvocationSnapshot, InvocationState, PipelineEvent, PrecheckReport, OutputBuffer, SessionItem
 │   │   ├── Permission/            # Permission, PermissionModePolicy
@@ -339,7 +354,7 @@ PolyGate/
 │   │   └── Services/              # AgentFileStore, EventBus, PermissionBroker, TokenVault
 │   ├── PolyGateAdapters/          # External system adapters and infrastructure
 │   │   ├── ACP/
-│   │   │   ├── Protocol/          # ACPFramingBuffer, ACPModeConfigurationParser, ACPMessageContentParser, ACPProtocolFrameFormatter/Spool, JSONRPCID
+│   │   │   ├── Protocol/          # ACPFramingBuffer, ACPModeConfigurationParser, ACPPayloadMapper, ACPSubagentOwnership, ACPWireCodec, ACPProtocolFrameFormatter/Spool
 │   │   │   └── Session/           # ACPAgentSession(+Messaging/+Protocol/+Transport), ACPAgentSessionFactory
 │   │   ├── Config/                # AppPaths, AtomicFileStore, ConfigStore, JSONAgentRegistry
 │   │   ├── Infrastructure/        # SystemAgentProbe, SourceBuildInstaller, LibraryOnlineFetcher, LoginShellPath
@@ -362,9 +377,9 @@ PolyGate/
 │   └── ...
 └── Tests/
     ├── PolyGateDomainTests/       # InvocationStateMachineTests (error codes and state machine)
-    ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests, InvokeAgentChainTests, ModelSelectionTests, PermissionBrokerTests, PermissionFlowTests, PermissionModeTests, RichInvocationTests
-    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests, ACPTransportTests, MCPServerTests, MCPProtocolFrameTests, ConfigAndRegistryTests
-    ├── PolyGateUITests/           # I18nCatalogTests, LibraryCatalogTests, LibraryOnlineSyncTests, PipelineModelTests, PrototypeFeatureModelTests, SourceBuildInstallerTests, SystemAgentProbeTests
+    ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests, InvokeAgentChainTests, ModelSelectionTests, PermissionBrokerTests, PermissionFlowTests, PermissionModeTests, RichInvocationTests, SubagentSessionTests
+    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests, ACPWireCodecTests, ACPSubagentTransportTests, ACPTransportTests, MCPServerTests, MCPProtocolFrameTests, ConfigAndRegistryTests
+    ├── PolyGateUITests/           # I18nCatalogTests, LibraryCatalogTests, LibraryOnlineSyncTests, PipelineModelTests, SubagentPresentationTests, PrototypeFeatureModelTests, SourceBuildInstallerTests, SystemAgentProbeTests
     ├── PolyGateE2ETests/          # GatewayE2ETests
     └── PolyGateTestSupport/       # SharedTestSupport (fake sessions, fake gateways, etc.)
 ```
@@ -391,6 +406,10 @@ swift test --filter PermissionModeTests
 swift test --filter ModelSelectionTests
 swift test --filter PermissionFlowTests
 swift test --filter I18nCatalogTests
+swift test --filter ACPWireCodecTests
+swift test --filter ACPSubagentTransportTests
+swift test --filter SubagentSessionTests
+swift test --filter SubagentPresentationTests
 
 # Real claude-agent-acp integration test (requires claude-agent-acp installed locally)
 POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAgentManualApprovalModeSelection
@@ -415,6 +434,7 @@ Issues and Pull Requests are welcome:
 
 - [Model Context Protocol Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
 - [Hummingbird](https://github.com/hummingbird-project/hummingbird)
+- [Aptove Swift SDK](https://github.com/aptove/swift-sdk) (`ACPModel` protocol types, Apache-2.0, vendored under `Vendor/ACPModel`)
 - [Lobe Icons](https://github.com/lobehub/lobe-icons) (Agent icons)
 - The upstream maintainers of all ACP Agents and MCP Servers
 

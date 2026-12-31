@@ -69,6 +69,8 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 - **调用安全链**：`TargetValidation → RecursionGuard → ConcurrencyGate → Execute`。拒绝调用自身、循环递归与超过 `maxDepth` 的调用；达到 `maxConcurrent` 时返回 `BUSY`（不排队）。
 - **凭证隔离**：`TokenVault` 管理短期调用凭证；每次调用生成 32 字节随机 token 并注入该会话的 `mcpServers` 配置，使子 Agent 能回调 PolyGate 发起嵌套调用，终态自动撤销；设置页提供审计记录与验票。
 - **可观测流水线**：拓扑图/调用列表、调用会话、时间线、工具调用卡片、ACP 协议帧检查器、上下文与权限请求进度。
+- **ACP 协议层**：ACP JSON-RPC 类型与 Codable 语义来自 vendored `ACPModel`（[`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5，Apache-2.0）；严格 stdio 传输、进程监管、权限审批、发送帧脱敏与顺序保证仍由 PolyGate 自有实现保留。
+- **子代理可观测性**：支持 ACP v1 Subagent Sessions opt-in，展示子代理层级、标题/描述/状态、能力与上下文用量、子会话时间线与 `session_message` 会话消息；支持子代理权限审批与定向取消。
 - **Agents 管理**：添加/编辑/删除本机 Agent，探测版本、能力与模型列表，提供 `发起调用测试`；活动调用期间锁定命令编辑与删除。
 - **联网资源库**：内置 9 个 ACP Agent、8 个 MCP Server、5 篇文档目录，支持在线同步、在线配置与源码构建安装流程。
 - **桌面体验**：SwiftUI 单窗口工作台，简体中文 / English 双语，自动 / 浅色 / 深色外观，可折叠侧栏。
@@ -91,6 +93,14 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 - 请求权限只在 `prompting` / `waitingForPermission` 状态下被接受；重复 ID、终态、取消中或状态不符的请求直接被拒绝/回以取消。
 - 权限等待期间用户点击「取消调用」或超过 `permissionTimeout` 时，PolyGate 向 Agent 回 `cancelled` 并取消调用；**不会自动选择允许**。
 - 活动调用、待处理权限、事件历史与短期 Token 的变更都会经 `EventBus` 投影到工作台。
+
+### ACP 子代理会话（v1）
+
+- `initialize` 显式声明 `protocolVersion: 1`、`clientCapabilities.subagents: {}` opt-in 与 `clientInfo`，不声明 `fs` / `terminal` 能力。
+- `session/update` 按外层 `params.sessionId` 校验归属；`subagent_update` 声明子会话并应用字段 patch（`title`、`description`、`capabilities`、`state`、`cwd`、`additionalDirectories`），子会话只能声明一次且不可移动或成环。
+- 子代理更新支持消息/思考/工具调用/计划/上下文用量/通知/`state_update`，以及 `session_message` / `session_message_chunk` 会话消息；根与各子代理的流状态、工具调用合并与会话消息相互隔离，子代理条目前缀为 `subagent:<sessionId>:`。
+- 子代理权限请求保留各自作用域；仅当根调用活跃且子代理声明 `capabilities.cancel` 时可取消，PolyGate 先取消该子代理待决权限，再向 Agent 发送仅针对该子会话的 `session/cancel`，不结束根调用。
+- 生命周期边界：子代理与根共用同一个 ACP 子进程；根 `session/prompt` 响应到达即完成事件流并在清理时 `shutdown` 进程，不延长进程或保留后台连接。终态后到达的子代理事件被丢弃，UI 显示「连接已断开 / 状态未确认」。
 
 ### 权限审批模式
 
@@ -138,7 +148,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 
 # 指定版本 / 安装目录
-curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.1
 POLYGATE_INSTALL_DIR="$HOME/Applications" curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 ```
 
@@ -169,17 +179,17 @@ swift run -c release PolyGate
 
 ```bash
 ./scripts/package-app.sh
-# 可选参数：--version 0.1.0 --build 1 --output dist --skip-build
+# 可选参数：--version 0.1.1 --build 1 --output dist --skip-build
 ```
 
 脚本会分别以 `arm64-apple-macosx14.0` / `x86_64-apple-macosx14.0` 构建 release，用 `lipo` 合并为通用二进制，收集 SwiftPM 生成的 `*.bundle`，写入 `Support/Info.plist` 的版本信息并做 ad-hoc 签名；随后用 `pkgbuild` 生成组件包、用 `productbuild` 组装带欢迎页/许可协议/完成页的 `.pkg`（默认安装到 `/Applications`），输出：
 
 - `dist/PolyGate.app`
-- `dist/PolyGate-0.1.0-macos-universal.zip`
-- `dist/PolyGate-0.1.0-macos-universal.pkg`
+- `dist/PolyGate-0.1.1-macos-universal.zip`
+- `dist/PolyGate-0.1.1-macos-universal.pkg`
 - `dist/SHA256SUMS.txt`（同时包含 zip 与 pkg 的校验和）
 
-`dist/` 已被 `.gitignore` 忽略。应用元信息在 `Support/Info.plist`（Bundle ID `dev.polygate.app`，版本 `0.1.0`，最低系统 `14.0`）。本地源码构建的 `PolyGate` 可执行文件旁必须保留 SwiftPM 生成的 `*.bundle` 资源包；`package-app.sh` 会自动把它们放入 `Contents/Resources`。
+`dist/` 已被 `.gitignore` 忽略。应用元信息在 `Support/Info.plist`（Bundle ID `dev.polygate.app`，版本 `0.1.1`，最低系统 `14.0`）。本地源码构建的 `PolyGate` 可执行文件旁必须保留 SwiftPM 生成的 `*.bundle` 资源包；`package-app.sh` 会自动把它们放入 `Contents/Resources`。
 
 ### 首次使用
 
@@ -218,7 +228,7 @@ swift run -c release PolyGate
 - **发布新版本**：
 
   ```bash
-  # 1. 更新 Support/Info.plist 的 CFBundleShortVersionString（例如 0.1.0 → 0.2.0）
+  # 1. 更新 Support/Info.plist 的 CFBundleShortVersionString（例如 0.1.1 → 0.2.0）
   # 2. 提交并推送
   git commit -am "release: v0.2.0"
   git push origin main
@@ -232,7 +242,7 @@ swift run -c release PolyGate
 ## MCP 接口
 
 - **端点**：`http://127.0.0.1:7432/mcp`（端口可改，范围 `1024...65535`，默认 `7432`）。
-- **协议**：MCP Streamable HTTP，Server 名称 `PolyGate`，版本 `0.1.0`。
+- **协议**：MCP Streamable HTTP，Server 名称 `PolyGate`，版本 `0.1.1`。
 - **鉴权**：每个请求必须带 `Authorization: Bearer <ingressToken>`；缺失或无效返回 `401 {"error":"unauthorized"}`，不发送 `WWW-Authenticate`（避免客户端误入 OAuth 发现流程）。其他路径返回 404。
 - **暴露工具**：
 
@@ -283,12 +293,15 @@ swift run -c release PolyGate
 | --- | --- | --- |
 | `modelcontextprotocol/swift-sdk` | `0.12.0` | MCP 协议模型与 Streamable HTTP Server |
 | `hummingbird-project/hummingbird` | `2.30.0` | 本地 HTTP 网关（`GatewayHost`） |
+| `aptove/swift-sdk` `ACPModel` | `v0.2.5`（vendored，Apache-2.0） | ACP JSON-RPC 与 ACPModel 协议类型（仅复制 `Sources/ACPModel` 到 `Vendor/ACPModel`） |
+| `apple/swift-collections` | `1.7.8` | vendored `ACPModel` 使用的 `Collections` 模块 |
 
 | Target | 类型 | 依赖 | 职责 |
 | --- | --- | --- | --- |
 | `PolyGateDomain` | Library | — | 纯领域模型与契约：`GatewayError`、`GatewayConfig`、`GatewayLimits`、`ProtocolFrame`、`InvocationState`、`AgentConfig`、`AgentObservedInfo`、`Permission`、`PermissionModePolicy`、`MCPToolContracts` 等 |
 | `PolyGateCore` | Library | `PolyGateDomain` | 用例编排与端口：`InvocationCoordinator`（生命周期、运行、模型切换、权限）、`InvokeAgent` 调用链、`AgentObservationProbeRunner`、`PermissionBroker`、`TokenVault`、`EventBus`、`AgentFileStore`、`Ports` 协议（`AgentSession`、`ModelConfigurableSession`、`PermissionApprovalModeConfigurable` 等） |
-| `PolyGateAdapters` | Library | `PolyGateDomain`、`PolyGateCore`、MCP、Hummingbird | 外部适配：ACP 会话与协议帧解析、JSON 配置与 Agent 注册表、MCP Server/工具/入口鉴权、网关宿主与探测、资源库在线抓取与源码构建、系统 Agent 探测 |
+| `ACPModel` | Library（vendored，`Vendor/ACPModel/Sources`） | `Collections`（`swift-collections`） | ACP v1 JSON-RPC 与 session 更新 DTO 类型及 Codable 语义；不包含 SDK 的 `Protocol`/`ClientConnection`/`StdioTransport` |
+| `PolyGateAdapters` | Library | `PolyGateDomain`、`PolyGateCore`、`ACPModel`、MCP、Hummingbird | 外部适配：ACP 会话与协议帧解析、JSON 配置与 Agent 注册表、MCP Server/工具/入口鉴权、网关宿主与探测、资源库在线抓取与源码构建、系统 Agent 探测 |
 | `PolyGateUI` | Library | `PolyGateDomain`、`PolyGateCore` | SwiftUI 界面与状态：`AppModel`、`RootView`、实时管道、Agents、联网资源库、设置、双语本地化、主题、资源包 `AgentIcons` 与 `i18n` |
 | `PolyGate` | Executable（`Sources/PolyGateApp`） | `PolyGateDomain`、`PolyGateCore`、`PolyGateAdapters`、`PolyGateUI` | `@main` 应用入口、`AppDelegate`、`AppContainer` 组合根与运行期装配 |
 | `PolyGateTestSupport` | Library | `PolyGateDomain`、`PolyGateCore` | 共享测试替身与工具 |
@@ -318,7 +331,9 @@ PolyGate/
 ├── scripts/
 │   └── package-app.sh             # arm64 + x86_64 通用 .app、zip 与 .pkg 安装包打包脚本
 ├── Support/
-│   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.0 / macOS 14+）
+│   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.1 / macOS 14+）
+├── Vendor/
+│   └── ACPModel/                  # vendored aptove/swift-sdk v0.2.5 ACPModel（Apache-2.0，含 UPSTREAM.md 与 LICENSE）
 ├── docs/
 │   ├── diagrams/                  # README 架构图与时序图（PNG 截图与 src/*.mmd 源码）
 │   └── screenshots/               # README 页面截图（1600×1003 PNG）
@@ -327,7 +342,7 @@ PolyGate/
 │   │   ├── PolyGateApp.swift      # @main、窗口配置（1180×760，最小 1040×680）、AppDelegate
 │   │   └── AppContainer.swift     # 配置→注册表→服务→协调器→MCP→网关→AppModel 装配
 │   ├── PolyGateDomain/            # 纯领域层，无外部依赖
-│   │   ├── Agent/                 # AgentConfig、AgentCommandIdentity、AgentObservedInfo、AgentProtocol、AgentVersion
+│   │   ├── Agent/                 # AgentConfig、AgentCommandIdentity、AgentObservedInfo、AgentProtocol、AgentVersion、SubagentProtocol
 │   │   ├── Gateway/               # GatewayError、GatewayConfig、GatewayLimits、CallerContext、MCPToolContracts、ProtocolFrame
 │   │   ├── Invocation/            # InvocationSnapshot、InvocationState、PipelineEvent、PrecheckReport、OutputBuffer、SessionItem
 │   │   ├── Permission/            # Permission、PermissionModePolicy
@@ -339,7 +354,7 @@ PolyGate/
 │   │   └── Services/              # AgentFileStore、EventBus、PermissionBroker、TokenVault
 │   ├── PolyGateAdapters/          # 外部系统适配与基础设施
 │   │   ├── ACP/
-│   │   │   ├── Protocol/          # ACPFramingBuffer、ACPModeConfigurationParser、ACPMessageContentParser、ACPProtocolFrameFormatter/Spool、JSONRPCID
+│   │   │   ├── Protocol/          # ACPFramingBuffer、ACPModeConfigurationParser、ACPPayloadMapper、ACPSubagentOwnership、ACPWireCodec、ACPProtocolFrameFormatter/Spool
 │   │   │   └── Session/           # ACPAgentSession(+Messaging/+Protocol/+Transport)、ACPAgentSessionFactory
 │   │   ├── Config/                # AppPaths、AtomicFileStore、ConfigStore、JSONAgentRegistry
 │   │   ├── Infrastructure/        # SystemAgentProbe、SourceBuildInstaller、LibraryOnlineFetcher、LoginShellPath
@@ -362,9 +377,9 @@ PolyGate/
 │   └── ...
 └── Tests/
     ├── PolyGateDomainTests/       # InvocationStateMachineTests（错误码与状态机）
-    ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests、InvokeAgentChainTests、ModelSelectionTests、PermissionBrokerTests、PermissionFlowTests、PermissionModeTests、RichInvocationTests
-    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests、ACPTransportTests、MCPServerTests、MCPProtocolFrameTests、ConfigAndRegistryTests
-    ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests
+    ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests、InvokeAgentChainTests、ModelSelectionTests、PermissionBrokerTests、PermissionFlowTests、PermissionModeTests、RichInvocationTests、SubagentSessionTests
+    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests、ACPWireCodecTests、ACPSubagentTransportTests、ACPTransportTests、MCPServerTests、MCPProtocolFrameTests、ConfigAndRegistryTests
+    ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、SubagentPresentationTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests
     ├── PolyGateE2ETests/          # GatewayE2ETests
     └── PolyGateTestSupport/       # SharedTestSupport（假会话、假网关等）
 ```
@@ -391,6 +406,10 @@ swift test --filter PermissionModeTests
 swift test --filter ModelSelectionTests
 swift test --filter PermissionFlowTests
 swift test --filter I18nCatalogTests
+swift test --filter ACPWireCodecTests
+swift test --filter ACPSubagentTransportTests
+swift test --filter SubagentSessionTests
+swift test --filter SubagentPresentationTests
 
 # 真实 claude-agent-acp 集成测试（需本机已安装 claude-agent-acp）
 POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAgentManualApprovalModeSelection
@@ -400,6 +419,8 @@ POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAg
 - `PermissionModeTests` 验证：Claude Agent 调用在 `session/prompt` 前先切换手动审批模式并记录时间线；缺少能力或切换失败时以 `PERMISSION_MODE_UNAVAILABLE` 在 prompt 前失败；非策略 Agent 不触发切换。
 - `PermissionFlowTests` 验证权限请求/响应、超时、取消与并发等待不回退。
 - `ACPTransportTests/testRealAgentManualApprovalModeSelection` 验证真实协议帧包含 `session/set_config_option`、`configId == "mode"`、`value == "default"`，并观测 `currentMode == "default"`。
+- `ACPWireCodecTests` 与 `ACPSubagentTransportTests`（配合 `Fixtures/acp_subagent_fixture.py`）验证 ACPModel 出站编码、严格入站错误映射、`subagent_update` / `session_message` patch 语义与子代理定向取消。
+- `SubagentSessionTests` 验证根/子代理流隔离、子代理记录更新、子代理权限定向取消与终态清理；`SubagentPresentationTests` 覆盖子代理树、终态断开/状态未确认展示与取消可用条件。
 
 ## 贡献
 
@@ -415,6 +436,7 @@ POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAg
 
 - [Model Context Protocol Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
 - [Hummingbird](https://github.com/hummingbird-project/hummingbird)
+- [Aptove Swift SDK](https://github.com/aptove/swift-sdk)（`ACPModel` 协议类型，Apache-2.0，vendored 于 `Vendor/ACPModel`）
 - [Lobe Icons](https://github.com/lobehub/lobe-icons)（Agent 图标）
 - 各 ACP Agent 与 MCP Server 的上游维护者
 
