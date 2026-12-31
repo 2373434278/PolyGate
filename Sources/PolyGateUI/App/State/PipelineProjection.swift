@@ -211,7 +211,20 @@ public struct PipelineProjection: Sendable {
             } else {
                 list.append(subagent)
                 if list.count > subagentLimit {
-                    list.removeFirst(list.count - subagentLimit)
+                    let overflow = list.count - subagentLimit
+                    // 优先淘汰非活动记录，避免丢弃仍在运行、仍可能发送更新或需要取消的子代理。
+                    var evictable = list.indices.filter { index in
+                        switch list[index].state {
+                        case .running, .requiresAction: return false
+                        default: return true
+                        }
+                    }
+                    if evictable.count < overflow {
+                        evictable = Array(list.indices)
+                    }
+                    for index in evictable.prefix(overflow).reversed() {
+                        list.remove(at: index)
+                    }
                 }
             }
             subagents[invocationID] = list

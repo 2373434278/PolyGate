@@ -561,6 +561,65 @@ final class PipelineModelTests: XCTestCase {
         XCTAssertEqual(store.revisions.subagents, 4)
     }
 
+    func testSubagentLimitEvictsInactiveBeforeActive() {
+        var store = PipelineProjection(subagentLimit: 3)
+        func record(_ id: String, state: SubagentState?) -> SubagentSessionRecord {
+            SubagentSessionRecord(
+                id: id,
+                invocationID: "inv",
+                parentSessionID: "root",
+                state: state
+            )
+        }
+        store.apply(event(1, .subagentUpdated(
+            invocationID: "inv",
+            subagent: record("active-a", state: .running)
+        )))
+        store.apply(event(2, .subagentUpdated(
+            invocationID: "inv",
+            subagent: record("idle-b", state: .idle(stopReason: "end_turn", error: nil))
+        )))
+        store.apply(event(3, .subagentUpdated(
+            invocationID: "inv",
+            subagent: record("active-c", state: .requiresAction)
+        )))
+        XCTAssertEqual(
+            store.subagents["inv"]?.map(\.id),
+            ["active-a", "idle-b", "active-c"]
+        )
+
+        store.apply(event(4, .subagentUpdated(
+            invocationID: "inv",
+            subagent: record("active-d", state: .running)
+        )))
+        XCTAssertEqual(
+            store.subagents["inv"]?.map(\.id),
+            ["active-a", "active-c", "active-d"],
+            "超出上限时应先淘汰非活动的 idle 记录，保留仍在运行的子代理"
+        )
+
+        store.apply(event(5, .subagentUpdated(
+            invocationID: "inv",
+            subagent: record("idle-e", state: nil)
+        )))
+        XCTAssertEqual(
+            store.subagents["inv"]?.map(\.id),
+            ["active-a", "active-c", "active-d"],
+            "没有其他非活动记录时，新加入的非活动记录自身被淘汰，活动记录不受影响"
+        )
+
+        store.apply(event(6, .subagentUpdated(
+            invocationID: "inv",
+            subagent: record("active-f", state: .requiresAction)
+        )))
+        XCTAssertEqual(
+            store.subagents["inv"]?.map(\.id),
+            ["active-c", "active-d", "active-f"],
+            "全部为活动记录时仍需按最旧顺序强制满足上限"
+        )
+        XCTAssertEqual(store.revisions.subagents, 6)
+    }
+
     func testRootSessionItemsExcludeChildItems() async {
         let harness = await makeUIHarness(textFlushInterval: .milliseconds(20))
         let model = harness.model
