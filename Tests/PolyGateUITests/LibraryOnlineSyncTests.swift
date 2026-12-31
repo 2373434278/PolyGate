@@ -99,7 +99,11 @@ final class LibraryOnlineSyncTests: XCTestCase {
 
         let amp = LibraryOnlineFetcher.acpRelease(for: try item("acp-amp"), registryData: data)
         XCTAssertEqual(amp?.version, "0.15.0")
+        #if arch(arm64)
         XCTAssertEqual(amp?.installCommand, "./amp-acp --acp")
+        #else
+        XCTAssertEqual(amp?.installCommand, "./amp-acp-x64")
+        #endif
         XCTAssertNil(amp?.agentArgs, "binary 安装不应改写 npx agentArgs")
     }
 
