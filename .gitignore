@@ -11,6 +11,7 @@ Thumbs.db
 .swiftpm/
 build/
 dist/
+PolyGateWeb/
 *.app
 DerivedData/
 xcuserdata/
