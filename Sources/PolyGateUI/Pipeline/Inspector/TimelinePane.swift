@@ -73,6 +73,14 @@ struct TimelinePane: View {
         return (counts, visible)
     }
 
+    /// 仅本地化 PolyGate 自身生成的审批模式时间线模板，避免改写嵌入的第三方或用户内容。
+    private func timelineDisplayText(_ text: String) -> String {
+        if text.hasPrefix("权限模式：") {
+            return PGI18n.t(text)
+        }
+        return text
+    }
+
     var body: some View {
         let all = model.timeline(for: snapshot.id)
         let summary = filteredTimeline(all)
@@ -131,7 +139,7 @@ struct TimelinePane: View {
                                     .foregroundStyle(PGTheme.faint)
                                     .frame(width: 56, alignment: .leading)
                                 PGKeyValuePill(text: timelineKindTitle(entry.kind))
-                                Text(PGI18n.t(entry.text))
+                                Text(timelineDisplayText(entry.text))
                                     .font(.system(size: 12))
                                     .foregroundStyle(timelineTextColor(entry.kind))
                                     .textSelection(.enabled)
