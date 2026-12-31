@@ -48,6 +48,11 @@ extension AppModel {
         return snapshots[id]
     }
 
+    /// 返回按当前可见输入缓存的拓扑图；顶部状态栏与完整拓扑画布共享同一缓存实例。
+    func topologyGraph() -> TopologyGraph {
+        topologyGraphCache.graph(rows: rows, model: self)
+    }
+
     /// 状态栏网关胶囊文案（运行中端口 / 已停止 / 失败原因）。
     public var gatewayPillText: String {
         switch gatewayStatus {

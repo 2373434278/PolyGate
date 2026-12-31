@@ -8,8 +8,6 @@ import SwiftUI
 struct PipelineTopologyView: View {
     /// 驱动拓扑聚合与导航的应用模型。
     @Bindable var model: AppModel
-    /// 缓存上次聚合结果，避免 SwiftUI 重绘时重复构建整个拓扑图。
-    @State private var graphCache = TopologyGraphCache()
 
     /// 画布左右留白。
     static let horizontalPadding: CGFloat = 22
@@ -27,8 +25,7 @@ struct PipelineTopologyView: View {
     }
 
     var body: some View {
-        let rows = model.rows
-        let graph = graphCache.graph(rows: rows, model: model)
+        let graph = model.topologyGraph()
         GeometryReader { proxy in
             let canvasWidth = max(proxy.size.width - Self.horizontalPadding * 2, Self.minCanvasWidth)
             let canvasHeight = Self.canvasHeight(for: graph)

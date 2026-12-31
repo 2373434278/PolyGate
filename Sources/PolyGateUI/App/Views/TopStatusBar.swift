@@ -3,13 +3,11 @@ import SwiftUI
 
 /// 跨页常驻的顶部状态栏：上行展示网关状态与当前调用计数摘要及“打开拓扑”，下行展示紧凑路由拓扑链。
 struct TopStatusBar: View {
-    /// 驱动摘要、拓扑缓存与导航的应用模型。
+    /// 驱动摘要、拓扑与导航的应用模型。
     @Bindable var model: AppModel
-    /// 缓存拓扑聚合结果，避免状态栏重绘时重复构建。
-    @State private var graphCache = TopologyGraphCache()
 
     var body: some View {
-        let graph = graphCache.graph(rows: model.rows, model: model)
+        let graph = model.topologyGraph()
         VStack(spacing: 8) {
             HStack(spacing: 6) {
                 Circle()

@@ -336,16 +336,18 @@ struct TopologyGraph: Equatable {
             }
         }
 
-        func routePriority(_ route: TopologyGraph.Route) -> Int {
-            if route.running > 0 { return 0 }
-            if route.waiting > 0 { return 1 }
-            if route.failed > 0 { return 2 }
-            return 3
+        func routePriority(_ tone: TopologyGraph.Tone) -> Int {
+            switch tone {
+            case .running: return 0
+            case .waiting: return 1
+            case .failed: return 2
+            case .idle: return 3
+            }
         }
 
         let routeList = routeAccs.values.map(\.route).sorted { lhs, rhs in
-            let lhsPriority = routePriority(lhs)
-            let rhsPriority = routePriority(rhs)
+            let lhsPriority = routePriority(lhs.tone)
+            let rhsPriority = routePriority(rhs.tone)
             if lhsPriority != rhsPriority { return lhsPriority < rhsPriority }
             let callerOrder = lhs.callerName.localizedStandardCompare(rhs.callerName)
             if callerOrder != .orderedSame { return callerOrder == .orderedAscending }

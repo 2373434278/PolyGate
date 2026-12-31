@@ -152,6 +152,8 @@ public final class AppModel {
     @ObservationIgnored var runtime: AppRuntime?
     /// 事件归约内部存储，持有快照、行、时间线等原始集合与修订号。
     @ObservationIgnored var store = PipelineProjection()
+    /// 拓扑聚合缓存：顶部状态栏与完整拓扑画布共享同一实例，避免重复聚合。
+    @ObservationIgnored let topologyGraphCache = TopologyGraphCache()
     /// 模型探测、加载状态与观测缓存控制器。
     @ObservationIgnored let modelCatalog: ModelCatalogController
     /// 发起调用弹窗流程控制器（草稿、命令构建、预检与拦截记录）。

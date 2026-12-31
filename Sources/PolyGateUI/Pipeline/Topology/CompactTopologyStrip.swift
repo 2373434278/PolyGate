@@ -119,7 +119,22 @@ struct CompactTopologyStrip: View {
         .buttonStyle(.plain)
         .disabled(route.invocationID == nil)
         .help(PGI18n.t("status_bar_route_help"))
-        .accessibilityLabel("\(route.callerName) → PolyGate → \(route.agentName)")
+        .accessibilityLabel(accessibilityLabel(for: route))
+    }
+
+    /// 组装按钮的无障碍标签：包含调用端链路、多调用计数与当前状态语义。
+    private func accessibilityLabel(for route: TopologyGraph.Route) -> String {
+        var parts = ["\(route.callerName) → PolyGate → \(route.agentName)"]
+        if route.total > 1 {
+            parts.append("×\(route.total)")
+        }
+        switch route.tone {
+        case .running: parts.append(PGI18n.t("running_2"))
+        case .waiting: parts.append(PGI18n.t("waiting"))
+        case .failed: parts.append(PGI18n.t("failed"))
+        case .idle: break
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// 将路由色调映射为界面语义色。
