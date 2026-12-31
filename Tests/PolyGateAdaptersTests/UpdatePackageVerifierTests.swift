@@ -81,10 +81,10 @@ final class UpdatePackageVerifierTests: XCTestCase {
         _ matches: @escaping (AppUpdateError) -> Bool,
         file: StaticString = #filePath,
         line: UInt = #line,
-        _ body: () throws -> URL
-    ) {
+        _ body: () async throws -> URL
+    ) async {
         do {
-            _ = try body()
+            _ = try await body()
             XCTFail("预期校验失败", file: file, line: line)
         } catch let error as AppUpdateError {
             XCTAssertTrue(matches(error), "错误类型不符: \(error)", file: file, line: line)
@@ -93,7 +93,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         }
     }
 
-    func testVerifierAcceptsValidPackage() throws {
+    func testVerifierAcceptsValidPackage() async throws {
         guard let targetVersion = AppVersion("0.2.0") else {
             XCTFail("版本解析失败")
             return
@@ -104,7 +104,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         let hash = try UpdateChecksums.sha256Hex(of: zipURL)
         let extraction = temp.appendingPathComponent("extracted", isDirectory: true)
 
-        let appURL = try UpdatePackageVerifier().verify(
+        let appURL = try await UpdatePackageVerifier().verify(
             zipURL: zipURL,
             expectedHash: hash,
             extractionDirectory: extraction,
@@ -116,7 +116,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         XCTAssertTrue(appURL.path.hasPrefix(extraction.path))
     }
 
-    func testVerifierRejectsTamperedZipChecksum() throws {
+    func testVerifierRejectsTamperedZipChecksum() async throws {
         guard let targetVersion = AppVersion("0.2.0") else {
             XCTFail("版本解析失败")
             return
@@ -133,11 +133,11 @@ final class UpdatePackageVerifierTests: XCTestCase {
         try handle.close()
         let extraction = temp.appendingPathComponent("extracted", isDirectory: true)
 
-        assertVerifyThrows({ error in
+        await assertVerifyThrows({ error in
             if case .checksumMismatch = error { return true }
             return false
         }, {
-            try UpdatePackageVerifier().verify(
+            try await UpdatePackageVerifier().verify(
                 zipURL: tampered,
                 expectedHash: originalHash,
                 extractionDirectory: extraction,
@@ -146,7 +146,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         })
     }
 
-    func testVerifierRejectsVersionMismatchInInfoPlist() throws {
+    func testVerifierRejectsVersionMismatchInInfoPlist() async throws {
         guard let expectedVersion = AppVersion("0.3.0") else {
             XCTFail("版本解析失败")
             return
@@ -157,11 +157,11 @@ final class UpdatePackageVerifierTests: XCTestCase {
         let hash = try UpdateChecksums.sha256Hex(of: zipURL)
         let extraction = temp.appendingPathComponent("extracted", isDirectory: true)
 
-        assertVerifyThrows({ error in
+        await assertVerifyThrows({ error in
             if case .invalidPackage = error { return true }
             return false
         }, {
-            try UpdatePackageVerifier().verify(
+            try await UpdatePackageVerifier().verify(
                 zipURL: zipURL,
                 expectedHash: hash,
                 extractionDirectory: extraction,
@@ -213,11 +213,11 @@ final class UpdatePackageVerifierTests: XCTestCase {
         }
     }
 
-    func testRunProcessTimeoutTerminatesChild() throws {
+    func testRunProcessTimeoutTerminatesChild() async throws {
         let verifier = UpdatePackageVerifier()
         let start = ContinuousClock.now
         do {
-            _ = try verifier.runProcess(
+            _ = try await verifier.runProcess(
                 executable: "/bin/sleep",
                 arguments: ["5"],
                 captureOutput: false,
@@ -237,7 +237,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
     func testRunProcessCancellationTerminatesChild() async {
         let verifier = UpdatePackageVerifier()
         let task = Task {
-            try verifier.runProcess(
+            try await verifier.runProcess(
                 executable: "/bin/sleep",
                 arguments: ["5"],
                 captureOutput: false,

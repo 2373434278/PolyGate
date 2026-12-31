@@ -31,6 +31,16 @@ public enum UpdateState: Equatable, Sendable {
     case unsupported(UpdateInstallSupport)
 }
 
+/// 安装闸门查询结果：可立即安装、暂时忙或当前启动状态无法安装。
+public enum UpdateInstallAvailability: Sendable, Equatable {
+    /// 可安全退出并安装（无引导、无运行时切换、无活动/预占调用）。
+    case available
+    /// 暂时不可安装（引导中、运行时切换或存在活动/预占调用），稍后可重试。
+    case busy
+    /// 当前启动配置异常等状态导致本次运行无法安装更新。
+    case blocked
+}
+
 /// 自动更新状态机：启动检查、手动检查、暂存等待空闲、安装重启，以及失败抑制与自动调度。
 ///
 /// 任一时刻最多运行一个检查/下载/等待任务；自动检查发起的任务在关闭自动更新时取消并丢弃暂存，
@@ -59,7 +69,7 @@ public final class UpdateController {
 
     @ObservationIgnored private let service: any AppUpdateServicing
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let canInstallNow: @MainActor @Sendable () async -> Bool
+    @ObservationIgnored private let canInstallNow: @MainActor @Sendable () async -> UpdateInstallAvailability
     @ObservationIgnored private let releaseInstallGate: @MainActor @Sendable () async -> Void
     @ObservationIgnored private let requestRelaunch: @MainActor @Sendable () -> Void
     @ObservationIgnored private let showToast: @MainActor @Sendable (String, ToastKind) -> Void
@@ -89,7 +99,7 @@ public final class UpdateController {
     /// - Parameters:
     ///   - service: 更新服务（生产为 `GitHubAppUpdater`；测试注入 fake）。
     ///   - defaults: 持久化自动开关的 UserDefaults。
-    ///   - canInstallNow: 查询当前是否可安全退出更新（无引导、无运行时切换、无活动/预占调用）。
+    ///   - canInstallNow: 查询当前安装闸门可用性（可安装 / 暂时忙 / 当前无法安装）。
     ///   - requestRelaunch: 发起进程退出（生产为 `NSApp.terminate(nil)`）。
     ///   - releaseInstallGate: 安装失败或取消时释放闸门（恢复运行时准入）。
     ///   - showToast: 转发 toast 到界面模型。
@@ -99,7 +109,7 @@ public final class UpdateController {
     public init(
         service: any AppUpdateServicing,
         defaults: UserDefaults,
-        canInstallNow: @escaping @MainActor @Sendable () async -> Bool,
+        canInstallNow: @escaping @MainActor @Sendable () async -> UpdateInstallAvailability,
         requestRelaunch: @escaping @MainActor @Sendable () -> Void,
         releaseInstallGate: @escaping @MainActor @Sendable () async -> Void = {},
         showToast: @escaping @MainActor @Sendable (String, ToastKind) -> Void,
@@ -341,20 +351,40 @@ public final class UpdateController {
             state = .readyToInstall(latest.version)
 
             // 等待空闲：需要连续两次确认；生产闸门首次成功时会原子关闭新调用准入。
-            while true {
-                let idle = await canInstallNow()
-                if idle {
+            // 忙碌时逐步退避（上限 30 秒）避免长期 2 Hz 唤醒；当前启动状态无法安装则立即放弃。
+            var pollCount = 0
+            var pollDelay = idlePollInterval
+            installLoop: while true {
+                let availability = await canInstallNow()
+                try Task.checkCancellation()
+                switch availability {
+                case .available:
                     installGateAcquired = true
                     try Task.checkCancellation()
                     let confirmed = await canInstallNow()
                     try Task.checkCancellation()
-                    if confirmed { break }
+                    if confirmed == .available {
+                        break installLoop
+                    }
                     await releaseInstallGateIfNeeded()
-                } else {
-                    try Task.checkCancellation()
+                    if confirmed == .blocked {
+                        await service.discardPreparedUpdate()
+                        state = .idle
+                        return
+                    }
+                case .blocked:
+                    await service.discardPreparedUpdate()
+                    state = .idle
+                    return
+                case .busy:
+                    break
                 }
-                try await Task.sleep(for: idlePollInterval)
+                try await Task.sleep(for: pollDelay)
                 try Task.checkCancellation()
+                pollCount += 1
+                if pollCount >= 5 {
+                    pollDelay = min(pollDelay * 2, .seconds(30))
+                }
             }
 
             state = .installing(latest.version)

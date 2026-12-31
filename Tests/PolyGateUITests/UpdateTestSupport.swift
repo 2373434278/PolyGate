@@ -4,24 +4,32 @@ import PolyGateCore
 import PolyGateDomain
 @testable import PolyGateUI
 
-/// 可手动控制开合与记录消息的测试闸门。
+/// 可手动控制可用性（开合或阻塞）的测试闸门。
 final class UpdateTestGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var open: Bool
+    private var decision: UpdateInstallAvailability
 
     init(isOpen: Bool) {
-        self.open = isOpen
+        self.decision = isOpen ? .available : .busy
+    }
+
+    var availability: UpdateInstallAvailability {
+        lock.lock()
+        defer { lock.unlock() }
+        return decision
     }
 
     var isOpen: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return open
+        availability == .available
     }
 
     func set(isOpen: Bool) {
+        setAvailability(isOpen ? .available : .busy)
+    }
+
+    func setAvailability(_ newValue: UpdateInstallAvailability) {
         lock.lock()
-        open = isOpen
+        decision = newValue
         lock.unlock()
     }
 }

@@ -29,13 +29,14 @@ public struct UpdatePackageVerifier: Sendable {
     ///   - extractionDirectory: 本次解压目标目录（调用方确保位于版本暂存目录内）。
     ///   - targetVersion: 目标版本。
     /// - Returns: 解压并通过校验的 `PolyGate.app` 路径。
-    /// - Throws: `AppUpdateError.checksumMismatch`、`.invalidPackage`、`.incompatibleSystem`、`.io`。
+    /// - Throws: `AppUpdateError.checksumMismatch`、`.invalidPackage`、`.incompatibleSystem`、`.io`；
+    ///   任务取消时抛出 `CancellationError`。
     public func verify(
         zipURL: URL,
         expectedHash: String,
         extractionDirectory: URL,
         targetVersion: AppVersion
-    ) throws -> URL {
+    ) async throws -> URL {
         let fm = FileManager.default
         try Task.checkCancellation()
 
@@ -54,7 +55,7 @@ public struct UpdatePackageVerifier: Sendable {
                 throw AppUpdateError.io("无法清理旧解压目录: \(error.localizedDescription)")
             }
         }
-        let ditto = try runProcess(
+        let ditto = try await runProcess(
             executable: Self.dittoPath,
             arguments: ["-x", "-k", zipURL.path, extractionDirectory.path],
             captureOutput: false
@@ -134,7 +135,7 @@ public struct UpdatePackageVerifier: Sendable {
 
         // 4. 处理器架构
         try Task.checkCancellation()
-        let lipo = try runProcess(
+        let lipo = try await runProcess(
             executable: Self.lipoPath,
             arguments: ["-archs", executableURL.path],
             captureOutput: true
@@ -156,7 +157,7 @@ public struct UpdatePackageVerifier: Sendable {
 
         // 5. 代码签名校验
         try Task.checkCancellation()
-        let codesign = try runProcess(
+        let codesign = try await runProcess(
             executable: Self.codesignPath,
             arguments: ["--verify", "--deep", "--strict", appURL.path],
             captureOutput: false
@@ -187,14 +188,15 @@ public struct UpdatePackageVerifier: Sendable {
         }
     }
 
-    /// 以固定绝对路径启动子进程并在限定时间内等待退出；不经过 shell。
-    /// 任务取消或超时会终止子进程，分别抛出 `CancellationError` 或 `AppUpdateError.io`。
+    /// 在专用子进程队列中启动固定绝对路径进程并在限定时间内等待退出；不经过 shell。
+    /// 任务取消或超时会终止子进程，分别抛出 `CancellationError` 或 `AppUpdateError.io`；
+    /// 阻塞等待全部留在专用队列，避免占用 Swift 并发线程池。
     func runProcess(
         executable: String,
         arguments: [String],
         captureOutput: Bool,
         timeout: Duration = .seconds(120)
-    ) throws -> ProcessOutcome {
+    ) async throws -> ProcessOutcome {
         if Task.isCancelled {
             throw CancellationError()
         }
@@ -233,20 +235,43 @@ public struct UpdatePackageVerifier: Sendable {
             throw AppUpdateError.io("无法启动 \(executable): \(error.localizedDescription)")
         }
 
-        let exited = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            process.waitUntilExit()
-            exited.signal()
+        let state = ProcessRunState()
+        let queue = DispatchQueue(label: "dev.polygate.update-process", qos: .utility)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ProcessOutcome, Error>) in
+                state.setContinuation(continuation)
+                queue.async {
+                    Self.waitForProcess(
+                        process: process,
+                        state: state,
+                        timeout: timeout,
+                        outputBox: box,
+                        eof: eof,
+                        captureHandle: captureHandle,
+                        executable: executable
+                    )
+                }
+            }
+        } onCancel: {
+            state.requestCancel()
         }
+    }
 
+    /// 在专用子进程队列中等待进程退出；超时或取消时终止进程并恢复唯一续体。
+    private static func waitForProcess(
+        process: Process,
+        state: ProcessRunState,
+        timeout: Duration,
+        outputBox: OutputBox,
+        eof: DispatchSemaphore,
+        captureHandle: FileHandle?,
+        executable: String
+    ) {
         let deadline = ContinuousClock.now + timeout
         var cancelled = false
         var timedOut = false
-        while true {
-            if exited.wait(timeout: .now() + .milliseconds(50)) == .success {
-                break
-            }
-            if Task.isCancelled {
+        while process.isRunning {
+            if state.isCancellationRequested {
                 cancelled = true
                 break
             }
@@ -254,43 +279,81 @@ public struct UpdatePackageVerifier: Sendable {
                 timedOut = true
                 break
             }
+            usleep(20_000)
         }
-
         if cancelled || timedOut {
-            terminate(process, exited: exited)
-            if let captureHandle {
-                _ = eof.wait(timeout: .now() + .milliseconds(250))
-                captureHandle.readabilityHandler = nil
-                try? captureHandle.close()
-            }
-            if cancelled {
-                throw CancellationError()
-            }
-            throw AppUpdateError.io(
-                "\(URL(fileURLWithPath: executable).lastPathComponent) 执行超时"
-            )
+            terminate(process)
         }
-
+        process.waitUntilExit()
+        if !cancelled && state.isCancellationRequested {
+            cancelled = true
+        }
         if let captureHandle {
             _ = eof.wait(timeout: .now() + .milliseconds(250))
             captureHandle.readabilityHandler = nil
             try? captureHandle.close()
         }
-        return ProcessOutcome(
-            status: process.terminationStatus,
-            output: String(decoding: box.snapshot(), as: UTF8.self)
-        )
+        if cancelled || state.isCancellationRequested {
+            state.resume(.failure(CancellationError()))
+        } else if timedOut {
+            let name = URL(fileURLWithPath: executable).lastPathComponent
+            state.resume(.failure(AppUpdateError.io("\(name) 执行超时")))
+        } else {
+            let outcome = ProcessOutcome(
+                status: process.terminationStatus,
+                output: String(decoding: outputBox.snapshot(), as: UTF8.self)
+            )
+            state.resume(.success(outcome))
+        }
     }
 
-    /// 超时或取消后依次尝试 `terminate()` 与 `SIGKILL`，并等待退出信号避免僵尸进程。
-    private func terminate(_ process: Process, exited: DispatchSemaphore) {
+    /// 在子进程队列中依次尝试 `terminate()` 与 `SIGKILL`，避免阻塞 Swift 并发线程池。
+    private static func terminate(_ process: Process) {
         guard process.isRunning else { return }
         process.terminate()
-        if exited.wait(timeout: .now() + .milliseconds(200)) == .timedOut {
-            if process.isRunning {
-                _ = kill(process.processIdentifier, SIGKILL)
-            }
-            _ = exited.wait(timeout: .now() + .milliseconds(300))
+        let grace = ContinuousClock.now + .milliseconds(200)
+        while process.isRunning && ContinuousClock.now < grace {
+            usleep(10_000)
+        }
+        if process.isRunning {
+            _ = kill(process.processIdentifier, SIGKILL)
+        }
+    }
+
+    /// 线程安全保存续体与取消请求，保证续体只恢复一次。
+    private final class ProcessRunState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<ProcessOutcome, Error>?
+        private var cancelRequested = false
+
+        /// 保存恢复回调；须在启动子进程队列之前调用。
+        func setContinuation(_ continuation: CheckedContinuation<ProcessOutcome, Error>) {
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        /// 记录任务取消请求，由子进程队列轮询后终止进程。
+        func requestCancel() {
+            lock.lock()
+            cancelRequested = true
+            lock.unlock()
+        }
+
+        /// 当前是否收到了取消请求。
+        var isCancellationRequested: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelRequested
+        }
+
+        /// 恢复续体；重复调用或续体尚未保存时安全忽略。
+        func resume(_ result: Result<ProcessOutcome, Error>) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(with: result)
         }
     }
 

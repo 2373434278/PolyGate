@@ -4,6 +4,7 @@ import Foundation
 ///
 /// 脚本由当前用户运行，不提权；等待旧进程退出后在目标 `.app` 同目录复制、二次校验、
 /// 备份、替换并重启，失败时尽量恢复原应用并把固定失败代码写入结果文件。
+/// 结果文件通过同目录临时文件原子替换写入，避免新进程读取到半写内容。
 /// 所有系统工具都使用绝对路径，参数通过位置参数传入，不拼接用户输入执行。
 public enum UpdateInstallHelperScript {
     /// 脚本源码常量。
@@ -22,12 +23,25 @@ public enum UpdateInstallHelperScript {
     TMP=""
     KEEP_BACKUP=0
 
+    write_result() {
+      result_tmp="$RESULT.$$.tmp"
+      if [ "$1" = "success" ]; then
+        printf 'success\\n%s\\n' "$VERSION" > "$result_tmp" 2>/dev/null || return 1
+      else
+        printf 'failure\\n%s\\n%s\\n' "$VERSION" "$2" > "$result_tmp" 2>/dev/null || return 1
+      fi
+      /bin/mv "$result_tmp" "$RESULT" >/dev/null 2>&1 || {
+        /bin/rm -f "$result_tmp" >/dev/null 2>&1 || true
+        return 1
+      }
+    }
+
     write_success() {
-      printf 'success\\n%s\\n' "$VERSION" > "$RESULT" 2>/dev/null || true
+      write_result success || true
     }
 
     write_failure() {
-      printf 'failure\\n%s\\n%s\\n' "$VERSION" "$1" > "$RESULT" 2>/dev/null || true
+      write_result failure "$1" || true
     }
 
     launch_app() {

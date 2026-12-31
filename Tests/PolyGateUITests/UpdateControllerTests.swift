@@ -17,7 +17,7 @@ final class UpdateControllerTests: XCTestCase {
         UpdateController(
             service: service,
             defaults: defaults,
-            canInstallNow: { gate.isOpen },
+            canInstallNow: { gate.availability },
             requestRelaunch: { recorder.noteRelaunch() },
             releaseInstallGate: { recorder.noteRelease() },
             showToast: { text, kind in recorder.noteToast(text, kind) },
@@ -349,5 +349,42 @@ final class UpdateControllerTests: XCTestCase {
             controller.state == .installing(latest)
         }
         await checkTask.value
+    }
+
+    @MainActor
+    func testBlockedInstallGateAbortsWaitingAndDiscardsPreparedUpdate() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        let gate = UpdateTestGate(isOpen: false)
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: gate,
+            recorder: recorder
+        )
+
+        let checkTask = Task { @MainActor in
+            await controller.checkForUpdates()
+        }
+        await waitForUpdateCondition {
+            controller.state == .readyToInstall(latest)
+        }
+
+        gate.setAvailability(.blocked)
+        await checkTask.value
+
+        XCTAssertEqual(controller.state, .idle)
+        let discardCount = await service.discardCallCount
+        let stageCount = await service.stageCallCount
+        let installCount = await service.installCallCount
+        XCTAssertGreaterThanOrEqual(discardCount, 1)
+        XCTAssertEqual(stageCount, 1)
+        XCTAssertEqual(installCount, 0)
+        XCTAssertEqual(recorder.relaunchCount, 0)
+        XCTAssertEqual(recorder.releaseCount, 0)
     }
 }

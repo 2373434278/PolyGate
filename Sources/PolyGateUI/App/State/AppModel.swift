@@ -146,8 +146,8 @@ public final class AppModel {
     @ObservationIgnored public var recoveryHandler: (@MainActor () async -> Void)?
     /// 保存限额后由 Composition Root 注入的运行时重建流程；返回 nil 表示成功，否则返回可读失败原因。
     @ObservationIgnored public var limitsApplyHandler: (@MainActor () async -> String?)?
-    /// 自动退出前由 Composition Root 注入的安装闸门；返回 true 表示当前可安全安装并重启。
-    @ObservationIgnored public var updateInstallGate: (@MainActor () async -> Bool)?
+    /// 自动退出前由 Composition Root 注入的安装闸门；返回当前可安装状态或阻塞原因。
+    @ObservationIgnored public var updateInstallGate: (@MainActor () async -> UpdateInstallAvailability)?
     /// 安装失败或取消时由 Composition Root 注入的闸门释放回调，用于恢复运行时准入。
     @ObservationIgnored public var updateInstallReleaseGate: (@MainActor () async -> Void)?
     /// 已装配的运行时依赖；nil 表示尚未启动或运行时不可用。
@@ -185,14 +185,15 @@ public final class AppModel {
             service: self.updateService,
             defaults: self.defaults,
             canInstallNow: { [weak self] in
-                guard let self else { return false }
+                guard let self else { return .blocked }
                 return await self.canInstallUpdateNow()
             },
             requestRelaunch: {
                 // 必须脱离当前 MainActor 任务再调用 terminate：applicationShouldTerminate
                 // 返回 .terminateLater 后需要主 actor 运行收尾任务并回复系统，若在主 actor
-                // 任务内同步调用，嵌套等待循环会阻塞该任务而无法执行回复。
-                RunLoop.main.perform {
+                // 任务内同步调用，嵌套等待循环会阻塞该任务而无法执行回复。使用 common 模式，
+                // 避免菜单/窗口事件追踪期间默认模式回调被延迟。
+                RunLoop.main.perform(inModes: [.common]) {
                     MainActor.assumeIsolated {
                         NSApp.terminate(nil)
                     }
@@ -426,9 +427,9 @@ public final class AppModel {
 
     // MARK: - 装配与启动
 
-    /// 查询当前是否可安全退出并安装更新；只转发组合根注入的闸门，无闸门时返回 false。
-    public func canInstallUpdateNow() async -> Bool {
-        guard let updateInstallGate else { return false }
+    /// 查询当前是否可安全退出并安装更新；只转发组合根注入的闸门，无闸门时返回 `.blocked`。
+    public func canInstallUpdateNow() async -> UpdateInstallAvailability {
+        guard let updateInstallGate else { return .blocked }
         return await updateInstallGate()
     }
 

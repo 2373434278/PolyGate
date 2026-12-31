@@ -82,7 +82,7 @@ final class AppContainer {
         )
         self.appModel = model
         model.updateInstallGate = { [weak self] in
-            await self?.canInstallUpdateNow() ?? false
+            await self?.canInstallUpdateNow() ?? .blocked
         }
         model.updateInstallReleaseGate = { [weak self] in
             await self?.releaseUpdateInstallGate()
@@ -131,30 +131,31 @@ final class AppContainer {
         await appModel.updateController.start()
     }
 
-    /// 是否可安全退出并安装更新：启动引导、运行时切换或存在未恢复致命横幅时拒绝；
-    /// 有运行时则先独占运行时切换语义以阻止并发配置/限额切换，再关闭新调用准入并确认无活动/预占调用。
-    private func canInstallUpdateNow() async -> Bool {
-        guard !isBootstrapping else { return false }
+    /// 查询安全退出并安装更新的可用性：引导中或切换中返回 `.busy`；
+    /// 已无运行时且存在未恢复致命横幅返回 `.blocked`；有运行时则先独占运行时切换语义，
+    /// 再关闭新调用准入并确认无活动/预占调用。
+    private func canInstallUpdateNow() async -> UpdateInstallAvailability {
+        guard !isBootstrapping else { return .busy }
         if updateInstallGateHeld {
-            return true
+            return .available
         }
-        guard !isSwitchingRuntime else { return false }
-        guard let runtime else { return appModel.fatalBanner == nil }
+        guard !isSwitchingRuntime else { return .busy }
+        guard let runtime else { return appModel.fatalBanner == nil ? .available : .blocked }
         // 先占用运行时段，await 期间其他切换入口会被 isSwitchingRuntime 拒绝。
         isSwitchingRuntime = true
         let usage = await runtime.coordinator.concurrencyUsage()
         guard usage.active == 0 && usage.reserved == 0 else {
             isSwitchingRuntime = false
-            return false
+            return .busy
         }
         let gated = await runtime.coordinator.beginRuntimeSwitch()
         guard gated.active == 0 && gated.reserved == 0 else {
             await runtime.coordinator.endRuntimeSwitch()
             isSwitchingRuntime = false
-            return false
+            return .busy
         }
         updateInstallGateHeld = true
-        return true
+        return .available
     }
 
     /// 安装未能完成或取消时恢复运行时准入与切换权限。
