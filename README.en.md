@@ -119,7 +119,7 @@ Implementation notes:
 ### Requirements
 
 - macOS 14.0 (Sonoma) or later; Apple Silicon and Intel are both supported (Releases provide a universal arm64 + x86_64 binary).
-- Xcode 26.3 (Swift 6.2.4) or a compatible Swift 6.2+ toolchain (CI pins Xcode 26.3 on the `macos-15` runner).
+- Xcode 26.3 (Swift 6.2.4) or a compatible Swift 6.2+ toolchain (CI pins Xcode 26.3 on the `macos-15-intel` runner).
 - The first build requires network access to resolve SwiftPM dependencies; exact versions are pinned in `Package.resolved`.
 - At least one local ACP Agent, such as Claude Agent ACP. The built-in Online Library lists install hints and commands for each Agent; for example, Claude Agent uses the upstream package `@agentclientprotocol/claude-agent-acp` (start it with `npx -y @agentclientprotocol/claude-agent-acp@0.120.1`).
 
@@ -205,7 +205,7 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
 
 ## CI and Releases
 
-- **CI (`.github/workflows/ci.yml`)**: Runs on pushes to `main`, pull requests, and manual dispatch. A GitHub-hosted `macos-15` runner selects Xcode 26.3 (Swift 6.2.4), then runs `swift build` and `swift test`, and calls `scripts/package-app.sh` to produce the universal `.app`, verifies both architectures, ad-hoc signature, and SHA-256, and uploads the build artifact (kept for 7 days). The real `claude-agent-acp` integration test stays skipped in CI.
+- **CI (`.github/workflows/ci.yml`)**: Runs on pushes to `main`, pull requests, and manual dispatch. A GitHub-hosted `macos-15-intel` runner selects Xcode 26.3 (Swift 6.2.4), then runs `swift build` and `swift test`, and calls `scripts/package-app.sh` to produce the universal `.app`, verifies both architectures, ad-hoc signature, and SHA-256, and uploads the build artifact (kept for 7 days). The real `claude-agent-acp` integration test stays skipped in CI.
 - **Automatic releases (`.github/workflows/release.yml`)**: Runs when a `v*` tag is pushed or manually triggered. It first validates that the tag matches `CFBundleShortVersionString` in `Support/Info.plist` (the tag must be `v<version>`), runs build, tests, and universal packaging, then creates or updates the GitHub Release and uploads `PolyGate-<version>-macos-universal.zip` and `SHA256SUMS.txt` (`CFBundleVersion` uses the GitHub Actions `run_number`). Tags containing `-` (such as `v0.2.0-beta.1`) are marked as prereleases automatically; `install.sh` installs the latest stable Release by default.
 - **Publishing a new version**:
 

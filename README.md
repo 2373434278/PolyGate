@@ -119,7 +119,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 ### 环境要求
 
 - macOS 14.0（Sonoma）或更高版本；Apple Silicon 与 Intel 均可（Release 提供 arm64 + x86_64 通用二进制）。
-- Xcode 26.3（Swift 6.2.4）或兼容的 Swift 6.2+ 工具链（CI 固定使用 `macos-15` runner 上的 Xcode 26.3）。
+- Xcode 26.3（Swift 6.2.4）或兼容的 Swift 6.2+ 工具链（CI 固定使用 `macos-15-intel` runner 上的 Xcode 26.3）。
 - 首次构建需联网解析 SwiftPM 依赖；精确版本已在 `Package.resolved` 锁定。
 - 至少一个本机 ACP Agent，例如 Claude Agent ACP。仓库内置「联网资源库」列有各 Agent 的安装提示与命令，例如 Claude Agent 对应上游分发包 `@agentclientprotocol/claude-agent-acp`（可用 `npx -y @agentclientprotocol/claude-agent-acp@0.120.1` 启动）。
 
@@ -205,7 +205,7 @@ swift run -c release PolyGate
 
 ## CI 与发布
 
-- **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15` runner，切换到 Xcode 26.3（Swift 6.2.4）执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`，校验双架构、ad-hoc 签名与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
+- **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15-intel` runner，切换到 Xcode 26.3（Swift 6.2.4）执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`，校验双架构、ad-hoc 签名与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
 - **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 默认安装最新正式 Release。
 - **发布新版本**：
 

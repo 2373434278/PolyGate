@@ -16,7 +16,9 @@ concurrency:
 jobs:
   build-test-package:
     name: Build, test & package (macOS)
-    runs-on: macos-15
+    # macos-15 (arm64) runner capacity is constrained; the universal package cross-builds
+    # both arm64 and x86_64 regardless of host architecture, so use the Intel runner.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - name: Checkout
