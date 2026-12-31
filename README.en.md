@@ -69,6 +69,7 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 - **Invocation safety chain**: `TargetValidation → RecursionGuard → ConcurrencyGate → Execute`. Rejects self-calls, recursion cycles, and calls beyond `maxDepth`; returns `BUSY` when `maxConcurrent` is reached (no queueing).
 - **Credential isolation**: `TokenVault` manages short-lived invocation credentials. Every invocation gets a random 32-byte token injected into that session's `mcpServers` config so the child Agent can call back into PolyGate for nested invocations; the token is revoked on terminal state. Settings exposes audit records and token verification.
 - **Observable pipeline**: Topology graph/invocation list, invocation sessions, timeline, tool-call cards, ACP protocol-frame inspector, context usage, and permission-request progress.
+- **Cross-page top status bar**: Persistent below the existing header on all four pages, showing gateway state, a live invocation count summary (total, running, waiting), and a compact route topology chain `caller → PolyGate → target Agent`; clicking a route or **Open topology** jumps to the full topology with the invocation selected and the inspector open.
 - **ACP protocol layer**: ACP JSON-RPC types and Codable semantics come from vendored `ACPModel` ([`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5, Apache-2.0); strict stdio transport, process supervision, permission approval, outgoing-frame redaction, and ordering guarantees remain PolyGate-owned.
 - **Subagent observability**: Supports the ACP v1 Subagent Sessions opt-in, showing subagent hierarchy, title/description/state, capabilities and context usage, child-session timelines, and `session_message` cards; supports subagent permission requests and targeted cancellation.
 - **Agents management**: Add, edit, and delete local Agents; probe versions, capabilities, and model lists; run `发起调用测试`; lock command editing and deletion while invocations are active.
@@ -222,7 +223,7 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
    ```
 3. Open **Agents** and confirm the registered local Agent command works (for example, `/opt/homebrew/bin/claude-agent-acp`), or click "Add Agent". Model probing and pre-invocation prechecks validate the command and working directory.
 4. Add the MCP config above to an external MCP client (Claude Code, Codex, Cursor, or any client supporting Streamable HTTP). You can then call `polygate_list_agents` and `polygate_call_agent`.
-5. In the workbench **Pipeline**, inspect topology, sessions, timeline, and permission cards. In **Settings**, start/stop the gateway, change the port, verify tokens, inspect the short-lived token audit, view the current version, toggle automatic updates, or click Check for Updates.
+5. In the workbench **Pipeline**, inspect topology, sessions, timeline, and permission cards; the persistent top status bar shows gateway state, current invocation counts, and compact route topology, and clicking a route or **Open topology** jumps to the full topology and locates the invocation. In **Settings**, start/stop the gateway, change the port, verify tokens, inspect the short-lived token audit, view the current version, toggle automatic updates, or click Check for Updates.
 
 ### Data directory and portable runs
 
@@ -389,7 +390,7 @@ PolyGate/
 │   │   ├── Protocol/              # ProtocolFramePayload
 │   │   └── Update/                # GitHubReleaseClient, UpdateChecksums, UpdatePackageVerifier, UpdateInstaller, UpdateInstallHelperScript, GitHubAppUpdater, UpdateWorkspace
 │   ├── PolyGateUI/                # SwiftUI desktop interface
-│   │   ├── App/                   # State (AppModel+..., PipelineProjection, AppRuntime, UIModels), Views (RootView), Controllers (InvokeFlow, ModelCatalog, Preferences, TokenProbe, UpdateController)
+│   │   ├── App/                   # State (AppModel+..., PipelineProjection, AppRuntime, UIModels), Views (RootView, TopStatusBar), Controllers (InvokeFlow, ModelCatalog, Preferences, TokenProbe, UpdateController)
 │   │   ├── Agents/                # AgentsScreen, AgentCardView, AgentEditorSheet/State
 │   │   ├── Design/                # Theme, Controls, Content (MarkdownLiteView, CodeBlock, SyntaxHighlighting, DiffView), Permissions/PermissionBox
 │   │   ├── Library/               # Catalog (LibraryCatalog/Data), Models, State (LibraryStore, etc.), Views
@@ -397,7 +398,7 @@ PolyGate/
 │   │   ├── Pipeline/
 │   │   │   ├── Inspector/         # InvocationInspector, TimelinePane, SessionDerivation, ToolCallCard, ProtocolPane, ContextPane
 │   │   │   ├── Screen/            # PipelineScreen, InvokeSheet, SessionFlowView
-│   │   │   └── Topology/          # PipelineTopologyView, TopologyGraph/Layout/Nodes/Edges
+│   │   │   └── Topology/          # PipelineTopologyView, TopologyGraph/Layout/Nodes/Edges, TopologyGraphCache, CompactTopologyStrip
 │   │   ├── Settings/              # SettingsScreen
 │   │   └── Resources/
 │   │       ├── AgentIcons/        # light/ and dark/ PNGs; ATTRIBUTION.txt (Lobe Icons, MIT)
@@ -408,6 +409,7 @@ PolyGate/
     ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests, InvokeAgentChainTests, ModelSelectionTests, PermissionBrokerTests, PermissionFlowTests, PermissionModeTests, RichInvocationTests, SubagentSessionTests
     ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests, ACPWireCodecTests, ACPSubagentTransportTests, ACPTransportTests, MCPServerTests, MCPProtocolFrameTests, ConfigAndRegistryTests
     ├── PolyGateUITests/           # I18nCatalogTests, LibraryCatalogTests, LibraryOnlineSyncTests, PipelineModelTests, SubagentPresentationTests, PrototypeFeatureModelTests, SourceBuildInstallerTests, SystemAgentProbeTests
+    ├── PolyGateUITests/           # I18nCatalogTests, LibraryCatalogTests, LibraryOnlineSyncTests, PipelineModelTests, SubagentPresentationTests, PrototypeFeatureModelTests, SourceBuildInstallerTests, SystemAgentProbeTests, UpdateControllerTests, TopStatusTopologyTests
     ├── PolyGateE2ETests/          # GatewayE2ETests
     └── PolyGateTestSupport/       # SharedTestSupport (fake sessions, fake gateways, etc.)
 ```

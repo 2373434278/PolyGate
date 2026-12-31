@@ -69,6 +69,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 - **调用安全链**：`TargetValidation → RecursionGuard → ConcurrencyGate → Execute`。拒绝调用自身、循环递归与超过 `maxDepth` 的调用；达到 `maxConcurrent` 时返回 `BUSY`（不排队）。
 - **凭证隔离**：`TokenVault` 管理短期调用凭证；每次调用生成 32 字节随机 token 并注入该会话的 `mcpServers` 配置，使子 Agent 能回调 PolyGate 发起嵌套调用，终态自动撤销；设置页提供审计记录与验票。
 - **可观测流水线**：拓扑图/调用列表、调用会话、时间线、工具调用卡片、ACP 协议帧检查器、上下文与权限请求进度。
+- **跨页顶部状态栏**：位于现有顶栏下方并常驻四个页面，展示网关状态、当前调用计数摘要（总调用数、运行中、待授权）与紧凑路由拓扑链 `调用方 → PolyGate → 目标 Agent`；点击路线或「打开拓扑」一键进入完整拓扑，选中对应调用并展开检查器。
 - **ACP 协议层**：ACP JSON-RPC 类型与 Codable 语义来自 vendored `ACPModel`（[`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5，Apache-2.0）；严格 stdio 传输、进程监管、权限审批、发送帧脱敏与顺序保证仍由 PolyGate 自有实现保留。
 - **子代理可观测性**：支持 ACP v1 Subagent Sessions opt-in，展示子代理层级、标题/描述/状态、能力与上下文用量、子会话时间线与 `session_message` 会话消息；支持子代理权限审批与定向取消。
 - **Agents 管理**：添加/编辑/删除本机 Agent，探测版本、能力与模型列表，提供 `发起调用测试`；活动调用期间锁定命令编辑与删除。
@@ -223,7 +224,7 @@ swift run -c release PolyGate
    ```
 3. 打开 **Agents**，确认已登记的本机 Agent 命令可用（例如 `/opt/homebrew/bin/claude-agent-acp`），或点击「添加 Agent」；模型探测和调用前预检会校验命令与工作目录。
 4. 将上面的 MCP 配置加入外部 MCP 客户端（如 Claude Code、Codex、Cursor 等支持 Streamable HTTP 的客户端），随后即可调用 `polygate_list_agents` 与 `polygate_call_agent`。
-5. 在工作台 **实时管道** 观察拓扑、会话、时间线与权限卡片；在 **设置** 中可启停网关、改端口、验票、查看短期 Token 审计，并查看当前版本、切换自动更新或点击「检查更新」。
+5. 在工作台 **实时管道** 观察拓扑、会话、时间线与权限卡片；顶部状态栏常驻显示网关状态、当前调用计数与紧凑路由拓扑，点击路线或「打开拓扑」可一键进入完整拓扑并定位调用。在 **设置** 中可启停网关、改端口、验票、查看短期 Token 审计，并查看当前版本、切换自动更新或点击「检查更新」。
 
 ### 数据目录与便携运行
 
@@ -390,7 +391,7 @@ PolyGate/
 │   │   ├── Protocol/              # ProtocolFramePayload
 │   │   └── Update/                # GitHubReleaseClient、UpdateChecksums、UpdatePackageVerifier、UpdateInstaller、UpdateInstallHelperScript、GitHubAppUpdater、UpdateWorkspace
 │   ├── PolyGateUI/                # SwiftUI 桌面界面
-│   │   ├── App/                   # State（AppModel+...、PipelineProjection、AppRuntime、UIModels）、Views（RootView）、Controllers（InvokeFlow、ModelCatalog、Preferences、TokenProbe、UpdateController）
+│   │   ├── App/                   # State（AppModel+...、PipelineProjection、AppRuntime、UIModels）、Views（RootView、TopStatusBar）、Controllers（InvokeFlow、ModelCatalog、Preferences、TokenProbe、UpdateController）
 │   │   ├── Agents/                # AgentsScreen、AgentCardView、AgentEditorSheet/State
 │   │   ├── Design/                # Theme、Controls、Content（MarkdownLiteView、CodeBlock、SyntaxHighlighting、DiffView）、Permissions/PermissionBox
 │   │   ├── Library/               # Catalog（LibraryCatalog/Data）、Models、State（LibraryStore 等）、Views
@@ -398,7 +399,7 @@ PolyGate/
 │   │   ├── Pipeline/
 │   │   │   ├── Inspector/         # InvocationInspector、TimelinePane、SessionDerivation、ToolCallCard、ProtocolPane、ContextPane
 │   │   │   ├── Screen/            # PipelineScreen、InvokeSheet、SessionFlowView
-│   │   │   └── Topology/          # PipelineTopologyView、TopologyGraph/Layout/Nodes/Edges
+│   │   │   └── Topology/          # PipelineTopologyView、TopologyGraph/Layout/Nodes/Edges、TopologyGraphCache、CompactTopologyStrip
 │   │   ├── Settings/              # SettingsScreen
 │   │   └── Resources/
 │   │       ├── AgentIcons/        # light/ 与 dark/ PNG；ATTRIBUTION.txt（Lobe Icons，MIT）
@@ -409,6 +410,7 @@ PolyGate/
     ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests、InvokeAgentChainTests、ModelSelectionTests、PermissionBrokerTests、PermissionFlowTests、PermissionModeTests、RichInvocationTests、SubagentSessionTests
     ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests、ACPWireCodecTests、ACPSubagentTransportTests、ACPTransportTests、MCPServerTests、MCPProtocolFrameTests、ConfigAndRegistryTests
     ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、SubagentPresentationTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests
+    ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、SubagentPresentationTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests、UpdateControllerTests、TopStatusTopologyTests
     ├── PolyGateE2ETests/          # GatewayE2ETests
     └── PolyGateTestSupport/       # SharedTestSupport（假会话、假网关等）
 ```

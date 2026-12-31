@@ -28,6 +28,7 @@ public struct RootView: View {
                     sidebar
                     VStack(spacing: 0) {
                         topBar
+                        TopStatusBar(model: model)
                         content
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }

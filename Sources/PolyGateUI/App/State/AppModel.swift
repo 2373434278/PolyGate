@@ -555,6 +555,17 @@ public final class AppModel {
         inspectorOpen = false
     }
 
+    /// 打开完整拓扑画布：切到管道页并进入拓扑模式；传入 ID 时选中该调用并展开检查器，否则关闭检查器。
+    public func openTopology(selecting invocationID: String? = nil) {
+        selectedPage = .pipeline
+        pipeViewMode = .topo
+        if let invocationID {
+            selectInvocation(invocationID)
+        } else {
+            closeInspector()
+        }
+    }
+
     /// 进入指定调用的聚焦（放大）视图。
     public func openFocus(_ id: String) {
         focusInvocationID = id
