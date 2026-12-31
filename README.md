@@ -77,70 +77,13 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 ### 系统架构
 
-```mermaid
-flowchart LR
-    Client["外部 MCP 客户端<br/>Claude Code / Codex / Cursor 等"]
-    subgraph App["PolyGate（macOS 原生应用）"]
-        UI["SwiftUI 工作台<br/>实时管道 / Agents / 资源库 / 设置"]
-        GW["GatewayHost<br/>Hummingbird · 127.0.0.1:7432"]
-        AUTH["IngressAuthenticator<br/>Bearer ingressToken"]
-        MCP["MCPServerHost + MCPTools<br/>polygate_list_agents<br/>polygate_call_agent"]
-        CHAIN["InvokeAgent 调用链<br/>TargetValidation → RecursionGuard → ConcurrencyGate → Execute"]
-        COORD["InvocationCoordinator<br/>会话 / 权限 / 超时 / 取消 / 事件"]
-        BROKER["PermissionBroker"]
-        VAULT["TokenVault"]
-        FACTORY["ACPAgentSessionFactory"]
-        STORES["ConfigStore + JSONAgentRegistry"]
-    end
-    subgraph Child["本机 ACP Agent 子进程"]
-        AGENT["claude-agent-acp / codex-acp / gemini / ..."]
-    end
-
-    Client -->|"Streamable HTTP + Bearer"| GW --> AUTH --> MCP --> CHAIN --> COORD --> FACTORY -->|"stdio JSON-RPC（ACP）"| AGENT
-    COORD <-->|"权限请求 / 响应"| BROKER
-    BROKER <-->|"审批卡片 / selected(optionId)"| UI
-    UI <-->|"状态投影 / 操作"| COORD
-    UI --- STORES
-    COORD --> VAULT
-    VAULT -.->|"短期 token 注入会话 MCP 配置"| FACTORY
-    AGENT -->|"回调 /mcp（短期 Bearer token）"| GW
-```
+![PolyGate 系统架构图](docs/diagrams/architecture-zh.png)
 
 入口组合根见 `Sources/PolyGateApp/AppContainer.swift`：`ConfigStore → JSONAgentRegistry → TokenVault / EventBus / PermissionBroker / GatewayEndpoint / ACPAgentSessionFactory / InvocationCoordinator / InvokeAgent / MCPServerHost / IngressAuthenticator / GatewayHost → AppRuntime → AppModel`。
 
 ### 一次调用的时序（含手动权限审批）
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Client as 外部 MCP 客户端
-    participant GW as GatewayHost / IngressAuthenticator
-    participant Chain as InvokeAgent 调用链
-    participant Coord as InvocationCoordinator
-    participant Agent as ACP Agent 子进程
-    participant UI as PolyGate 工作台
-
-    Client->>GW: POST /mcp（Bearer ingressToken） tools/call polygate_call_agent
-    GW->>Chain: 鉴权通过，解析 MCP 工具参数
-    Chain->>Chain: TargetValidation → RecursionGuard → ConcurrencyGate
-    Chain->>Coord: start(InvokeAgentCommand)
-    Coord->>Agent: initialize
-    Coord->>Agent: session/new（cwd、注入会话级短期 MCP token）
-    Coord->>Agent: session/set_config_option（configId=mode，value=手动审批模式）
-    Note over Coord,Agent: 策略要求手动审批的 Agent 切换失败时，在 prompt 前返回 PERMISSION_MODE_UNAVAILABLE
-    Coord->>UI: 时间线：权限模式：mode = default（手动审批）
-    opt 调用方指定 model
-        Coord->>Agent: session/set_config_option（模型配置）
-    end
-    Coord->>Agent: session/prompt
-    Agent-->>Coord: session/request_permission（toolCall + options）
-    Coord->>UI: 权限请求卡片（等待用户选择）
-    UI->>Coord: PermissionBroker 返回 selected(optionId)
-    Coord->>Agent: 权限响应 selected(optionId)
-    Agent-->>Coord: 输出与最终响应
-    Coord->>Coord: 终态清理并撤销短期 token
-    Coord-->>Client: polygate_call_agent 返回最终文本
-```
+![一次调用的时序（含手动权限审批）](docs/diagrams/sequence-zh.png)
 
 ### 调用状态与取消
 
@@ -176,7 +119,7 @@ sequenceDiagram
 ### 环境要求
 
 - macOS 14.0（Sonoma）或更高版本；Apple Silicon 与 Intel 均可（Release 提供 arm64 + x86_64 通用二进制）。
-- Xcode 16 或 Swift 6.1 工具链（`swift --version` 应为 Swift 6.1+）。
+- Xcode 26.3（Swift 6.2.4）或兼容的 Swift 6.2+ 工具链（CI 固定使用 `macos-15` runner 上的 Xcode 26.3）。
 - 首次构建需联网解析 SwiftPM 依赖；精确版本已在 `Package.resolved` 锁定。
 - 至少一个本机 ACP Agent，例如 Claude Agent ACP。仓库内置「联网资源库」列有各 Agent 的安装提示与命令，例如 Claude Agent 对应上游分发包 `@agentclientprotocol/claude-agent-acp`（可用 `npx -y @agentclientprotocol/claude-agent-acp@0.120.1` 启动）。
 
@@ -262,7 +205,7 @@ swift run -c release PolyGate
 
 ## CI 与发布
 
-- **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15` runner 执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`，校验双架构、ad-hoc 签名与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
+- **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15` runner，切换到 Xcode 26.3（Swift 6.2.4）执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`，校验双架构、ad-hoc 签名与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
 - **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 默认安装最新正式 Release。
 - **发布新版本**：
 
@@ -369,6 +312,7 @@ PolyGate/
 ├── Support/
 │   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.0 / macOS 14+）
 ├── docs/
+│   ├── diagrams/                  # README 架构图与时序图（PNG 截图与 src/*.mmd 源码）
 │   └── screenshots/               # README 页面截图（1600×1003 PNG）
 ├── Sources/
 │   ├── PolyGateApp/               # 可执行入口与组合根

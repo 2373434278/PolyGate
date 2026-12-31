@@ -1,0 +1,29 @@
+sequenceDiagram
+    autonumber
+    participant Client as 外部 MCP 客户端
+    participant GW as GatewayHost / IngressAuthenticator
+    participant Chain as InvokeAgent 调用链
+    participant Coord as Invocation<br/>Coordinator
+    participant Agent as ACP Agent 子进程
+    participant UI as PolyGate 工作台
+
+    Client->>GW: POST /mcp（Bearer ingressToken） tools/call polygate_call_agent
+    GW->>Chain: 鉴权通过，解析 MCP 工具参数
+    Chain->>Chain: TargetValidation → RecursionGuard → ConcurrencyGate
+    Chain->>Coord: start(InvokeAgentCommand)
+    Coord->>Agent: initialize
+    Coord->>Agent: session/new（cwd、注入会话级短期 MCP token）
+    Coord->>Agent: session/set_config_option（configId=mode，value=手动审批模式）
+    Note over Coord,Agent: 策略要求手动审批的 Agent 切换失败时，在 prompt 前返回<br/>PERMISSION_MODE_<br/>UNAVAILABLE
+    Coord->>UI: 时间线：权限模式：mode = default（手动审批）
+    opt 调用方指定 model
+        Coord->>Agent: session/set_config_option（模型配置）
+    end
+    Coord->>Agent: session/prompt
+    Agent-->>Coord: session/request_permission（toolCall + options）
+    Coord->>UI: 权限请求卡片（等待用户选择）
+    UI->>Coord: PermissionBroker 返回 selected(optionId)
+    Coord->>Agent: 权限响应 selected(optionId)
+    Agent-->>Coord: 输出与最终响应
+    Coord->>Coord: 终态清理并撤销短期 token
+    Coord-->>Client: polygate_call_agent 返回最终文本

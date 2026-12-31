@@ -1,0 +1,29 @@
+flowchart TB
+    Client["External MCP client<br/>Claude Code / Codex / Cursor, etc."]
+
+    subgraph App["PolyGate (native macOS app)"]
+        ENTRY["GatewayHost + IngressAuthenticator<br/>Hummingbird · 127.0.0.1:7432<br/>validates Bearer ingressToken"]
+        MCP["MCPServerHost + MCPTools<br/>polygate_list_agents<br/>polygate_call_agent"]
+        CHAIN["InvokeAgent chain<br/>TargetValidation → RecursionGuard<br/>→ ConcurrencyGate → Execute"]
+        COORD["InvocationCoordinator<br/>sessions / permissions / timeout / cancellation / events"]
+        BROKER["PermissionBroker"]
+        VAULT["TokenVault"]
+        UI["SwiftUI workbench<br/>Pipeline / Agents / Library / Settings<br/>ConfigStore + JSONAgentRegistry"]
+        FACTORY["ACPAgentSessionFactory"]
+
+        ENTRY --> MCP --> CHAIN --> COORD
+        COORD <-->|"permission request / response"| BROKER
+        BROKER <-->|"approval card / selected(optionId)"| UI
+        UI <-->|"state projection / actions"| COORD
+        COORD --> VAULT
+        COORD --> FACTORY
+        VAULT -.->|"short-lived token injected into session MCP config"| FACTORY
+    end
+
+    subgraph Child["Local ACP Agent subprocess"]
+        AGENT["claude-agent-acp / codex-acp / gemini / ..."]
+    end
+
+    Client -->|"Streamable HTTP + Bearer"| ENTRY
+    FACTORY -->|"stdio JSON-RPC (ACP)"| AGENT
+    AGENT -->|"callback to /mcp (short-lived Bearer token)"| ENTRY

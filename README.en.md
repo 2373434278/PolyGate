@@ -77,70 +77,13 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 
 ### System architecture
 
-```mermaid
-flowchart LR
-    Client["External MCP client<br/>Claude Code / Codex / Cursor, etc."]
-    subgraph App["PolyGate (native macOS app)"]
-        UI["SwiftUI workbench<br/>Pipeline / Agents / Library / Settings"]
-        GW["GatewayHost<br/>Hummingbird · 127.0.0.1:7432"]
-        AUTH["IngressAuthenticator<br/>Bearer ingressToken"]
-        MCP["MCPServerHost + MCPTools<br/>polygate_list_agents<br/>polygate_call_agent"]
-        CHAIN["InvokeAgent chain<br/>TargetValidation → RecursionGuard → ConcurrencyGate → Execute"]
-        COORD["InvocationCoordinator<br/>sessions / permissions / timeout / cancellation / events"]
-        BROKER["PermissionBroker"]
-        VAULT["TokenVault"]
-        FACTORY["ACPAgentSessionFactory"]
-        STORES["ConfigStore + JSONAgentRegistry"]
-    end
-    subgraph Child["Local ACP Agent subprocess"]
-        AGENT["claude-agent-acp / codex-acp / gemini / ..."]
-    end
-
-    Client -->|"Streamable HTTP + Bearer"| GW --> AUTH --> MCP --> CHAIN --> COORD --> FACTORY -->|"stdio JSON-RPC (ACP)"| AGENT
-    COORD <-->|"permission request / response"| BROKER
-    BROKER <-->|"approval card / selected(optionId)"| UI
-    UI <-->|"state projection / actions"| COORD
-    UI --- STORES
-    COORD --> VAULT
-    VAULT -.->|"short-lived token injected into session MCP config"| FACTORY
-    AGENT -->|"callback to /mcp (short-lived Bearer token)"| GW
-```
+![PolyGate system architecture](docs/diagrams/architecture-en.png)
 
 The composition root for ingress wiring lives in `Sources/PolyGateApp/AppContainer.swift`: `ConfigStore → JSONAgentRegistry → TokenVault / EventBus / PermissionBroker / GatewayEndpoint / ACPAgentSessionFactory / InvocationCoordinator / InvokeAgent / MCPServerHost / IngressAuthenticator / GatewayHost → AppRuntime → AppModel`.
 
 ### Sequence of one invocation (with manual permission approval)
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Client as External MCP client
-    participant GW as GatewayHost / IngressAuthenticator
-    participant Chain as InvokeAgent chain
-    participant Coord as InvocationCoordinator
-    participant Agent as ACP Agent subprocess
-    participant UI as PolyGate workbench
-
-    Client->>GW: POST /mcp (Bearer ingressToken) tools/call polygate_call_agent
-    GW->>Chain: Authenticated; parse MCP tool arguments
-    Chain->>Chain: TargetValidation → RecursionGuard → ConcurrencyGate
-    Chain->>Coord: start(InvokeAgentCommand)
-    Coord->>Agent: initialize
-    Coord->>Agent: session/new (cwd, inject session-scoped short-lived MCP token)
-    Coord->>Agent: session/set_config_option (configId=mode, value=manual approval mode)
-    Note over Coord,Agent: If a policy Agent requires manual approval and switching fails, return PERMISSION_MODE_UNAVAILABLE before prompt
-    Coord->>UI: Timeline: 权限模式：mode = default（手动审批）
-    opt Caller specified a model
-        Coord->>Agent: session/set_config_option (model config)
-    end
-    Coord->>Agent: session/prompt
-    Agent-->>Coord: session/request_permission (toolCall + options)
-    Coord->>UI: Permission request card (waiting for user choice)
-    UI->>Coord: PermissionBroker returns selected(optionId)
-    Coord->>Agent: Permission response selected(optionId)
-    Agent-->>Coord: Output and final response
-    Coord->>Coord: Terminal cleanup and revoke short-lived token
-    Coord-->>Client: polygate_call_agent returns final text
-```
+![Sequence of one invocation with manual permission approval](docs/diagrams/sequence-en.png)
 
 ### Invocation states and cancellation
 
@@ -176,7 +119,7 @@ Implementation notes:
 ### Requirements
 
 - macOS 14.0 (Sonoma) or later; Apple Silicon and Intel are both supported (Releases provide a universal arm64 + x86_64 binary).
-- Xcode 16 or a Swift 6.1 toolchain (`swift --version` should report Swift 6.1+).
+- Xcode 26.3 (Swift 6.2.4) or a compatible Swift 6.2+ toolchain (CI pins Xcode 26.3 on the `macos-15` runner).
 - The first build requires network access to resolve SwiftPM dependencies; exact versions are pinned in `Package.resolved`.
 - At least one local ACP Agent, such as Claude Agent ACP. The built-in Online Library lists install hints and commands for each Agent; for example, Claude Agent uses the upstream package `@agentclientprotocol/claude-agent-acp` (start it with `npx -y @agentclientprotocol/claude-agent-acp@0.120.1`).
 
@@ -262,7 +205,7 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
 
 ## CI and Releases
 
-- **CI (`.github/workflows/ci.yml`)**: Runs on pushes to `main`, pull requests, and manual dispatch. A GitHub-hosted `macos-15` runner runs `swift build` and `swift test`, then calls `scripts/package-app.sh` to produce the universal `.app`, verifies both architectures, ad-hoc signature, and SHA-256, and uploads the build artifact (kept for 7 days). The real `claude-agent-acp` integration test stays skipped in CI.
+- **CI (`.github/workflows/ci.yml`)**: Runs on pushes to `main`, pull requests, and manual dispatch. A GitHub-hosted `macos-15` runner selects Xcode 26.3 (Swift 6.2.4), then runs `swift build` and `swift test`, and calls `scripts/package-app.sh` to produce the universal `.app`, verifies both architectures, ad-hoc signature, and SHA-256, and uploads the build artifact (kept for 7 days). The real `claude-agent-acp` integration test stays skipped in CI.
 - **Automatic releases (`.github/workflows/release.yml`)**: Runs when a `v*` tag is pushed or manually triggered. It first validates that the tag matches `CFBundleShortVersionString` in `Support/Info.plist` (the tag must be `v<version>`), runs build, tests, and universal packaging, then creates or updates the GitHub Release and uploads `PolyGate-<version>-macos-universal.zip` and `SHA256SUMS.txt` (`CFBundleVersion` uses the GitHub Actions `run_number`). Tags containing `-` (such as `v0.2.0-beta.1`) are marked as prereleases automatically; `install.sh` installs the latest stable Release by default.
 - **Publishing a new version**:
 
@@ -369,6 +312,7 @@ PolyGate/
 ├── Support/
 │   └── Info.plist                 # App bundle metadata (dev.polygate.app / 0.1.0 / macOS 14+)
 ├── docs/
+│   ├── diagrams/                  # README architecture and sequence diagrams (rendered PNGs and src/*.mmd sources)
 │   └── screenshots/               # README screenshots (1600×1003 PNG)
 ├── Sources/
 │   ├── PolyGateApp/               # Executable entry point and composition root
