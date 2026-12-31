@@ -60,7 +60,7 @@ public enum UpdateInstallHelperScript {
 
     on_exit() {
       if [ "${KEEP_BACKUP:-0}" = "1" ]; then
-        printf 'backup kept at %s\n' "$TMP/Old.app"
+        printf 'backup kept at %s\\n' "$TMP/Old.app"
         return
       fi
       if [ -n "$TMP" ] && [ -d "$TMP" ]; then

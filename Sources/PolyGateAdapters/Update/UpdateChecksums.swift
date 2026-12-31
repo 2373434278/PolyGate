@@ -4,6 +4,9 @@ import PolyGateCore
 
 /// `SHA256SUMS.txt` 解析与 zip 流式哈希计算。
 public enum UpdateChecksums {
+    /// 共享串行哈希队列：避免多路更新校验阻塞并发线程池，并保证同时只执行一次哈希。
+    private static let hashQueue = DispatchQueue(label: "dev.polygate.update-checksum", qos: .utility)
+
     /// 分块读取文件并计算 SHA-256 十六进制摘要（小写），每块 1 MiB，不整文件载入内存。
     /// 哈希在专用串行队列执行，避免阻塞 Swift 并发线程池；每个分块检查任务取消并抛出 `CancellationError`。
     /// - Parameter fileURL: 待计算文件路径。
@@ -14,8 +17,7 @@ public enum UpdateChecksums {
         let flag = CancellationFlag()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
-                let queue = DispatchQueue(label: "dev.polygate.update-checksum", qos: .utility)
-                queue.async {
+                Self.hashQueue.async {
                     do {
                         let hash = try hashFile(at: fileURL) { flag.isCancelled }
                         continuation.resume(returning: hash)

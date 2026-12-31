@@ -298,7 +298,10 @@ public struct UpdatePackageVerifier: Sendable {
             if eof.wait(timeout: .now() + .seconds(5)) == .timedOut {
                 captureHandle.readabilityHandler = nil
                 try? captureHandle.close()
-                state.resume(.failure(AppUpdateError.io("读取子进程输出超时")))
+                let failure: Error = (cancelled || state.isCancellationRequested)
+                    ? CancellationError()
+                    : AppUpdateError.io("读取子进程输出超时")
+                state.resume(.failure(failure))
                 return
             }
             captureHandle.readabilityHandler = nil
