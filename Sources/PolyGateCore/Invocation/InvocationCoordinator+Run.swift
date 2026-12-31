@@ -485,15 +485,15 @@ private actor DrainWaiter {
             self.continuation = continuation
             Task {
                 await task.value
-                await self.finish(true)
+                self.finish(true)
             }
             Task {
                 do {
                     try await Task.sleep(for: timeout)
-                    await self.finish(false)
+                    self.finish(false)
                 } catch {
                     // 等待被取消时视为未排空，由调用方取消事件消费任务。
-                    await self.finish(false)
+                    self.finish(false)
                 }
             }
         }
