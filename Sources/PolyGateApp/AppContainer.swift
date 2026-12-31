@@ -62,6 +62,8 @@ final class AppContainer {
     private var configProcessTask: Task<Void, Never>?
     /// 串行工作任务完成后是否需要再处理一轮目录变化。
     private var configProcessPending = false
+    /// macOS 系统菜单栏图标与居中拓扑面板控制器；启动完成后安装。
+    private var menuBarController: MenuBarController?
 
     /// 同步构造 `ConfigStore`、`AppModel` 并连接恢复回调，随后在独立 `Task` 中启动异步
     /// bootstrap。构造本身不抛出；所有启动失败都通过 `appModel.fatalBanner` 呈现。
@@ -91,6 +93,9 @@ final class AppContainer {
         AppDelegate.setAppearanceHandler { [weak model] in
             model?.applyStoredAppearanceToApplication()
         }
+        AppDelegate.setMenuBarHandler { [weak self] in
+            self?.installMenuBar()
+        }
         model.recoveryHandler = { [weak self, weak model] in
             guard let self, let model else { return }
             let fileName = model.fatalBanner?.fileName
@@ -103,6 +108,14 @@ final class AppContainer {
         bootstrapTask = Task { [weak self] in
             await self?.bootstrap()
         }
+    }
+
+    /// 在主窗口出现前安装 macOS 菜单栏图标与居中拓扑面板控制器。
+    private func installMenuBar() {
+        guard menuBarController == nil else { return }
+        let controller = MenuBarController(model: appModel)
+        controller.install()
+        menuBarController = controller
     }
 
     /// 解析登录 shell 的 PATH，依次构造运行时、安装运行时并启动 `AppModel`。

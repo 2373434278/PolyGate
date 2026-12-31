@@ -129,6 +129,43 @@ struct TopologyGraph: Equatable {
     /// 连线列表：先各调用方到 hub 的连线，再 hub 到各 Agent 的连线。
     let edges: [Edge]
 
+    /// 单条调用路由（调用方 → 目标 Agent）的聚合项，供顶部状态栏紧凑拓扑链渲染。
+    struct Route: Identifiable, Equatable {
+        /// 路由标识，形如 "<callerID>-><agentID>"。
+        let id: String
+        /// 调用方聚合键：外部调用为 "external"，Agent 调用为 "agent:<agentID>"。
+        let callerID: String
+        /// 首个快照解析出的调用方展示名称，不随后续快照漂移。
+        let callerName: String
+        /// 是否由 Agent 发起的子调用。
+        let callerIsAgent: Bool
+        /// 目标 Agent ID。
+        let agentID: String
+        /// 首个快照解析出的目标 Agent 展示名称，不随后续快照漂移。
+        let agentName: String
+        /// 经过该路由的调用总数。
+        let total: Int
+        /// 运行中调用数。
+        let running: Int
+        /// 等待授权调用数。
+        let waiting: Int
+        /// 失败或取消调用数。
+        let failed: Int
+        /// 点击路由时优先选中的活动调用（否则为最近一次调用）；路由由至少一次调用聚合而来，始终存在。
+        let invocationID: String
+
+        /// 路由色调：运行 > 等待 > 失败 > 空闲（与 `Edge.tone` 一致）。
+        var tone: Tone {
+            if running > 0 { return .running }
+            if waiting > 0 { return .waiting }
+            if failed > 0 { return .failed }
+            return .idle
+        }
+    }
+
+    /// 路由聚合列表：按运行/等待/失败/空闲分组，同组按调用方、目标 Agent 名称与标识升序。
+    let routes: [Route]
+
     /// 是否既无调用方也无目标 Agent（画布应显示空态）。
     var isEmpty: Bool {
         callers.isEmpty && agents.isEmpty
@@ -146,6 +183,7 @@ struct TopologyGraph: Equatable {
         var callerAccs: [String: TopoCallerAcc] = [:]
         var agentAccs: [String: TopoAgentAcc] = [:]
         var edgeAccs: [String: TopoEdgeAcc] = [:]
+        var routeAccs: [String: TopoRouteAcc] = [:]
 
         func statusBucket(_ state: InvocationState) -> TopoStatusBucket {
             switch state {
@@ -222,6 +260,21 @@ struct TopologyGraph: Equatable {
 
             recordEdge(from: "caller:\(callerID)", to: "hub", snapshot: snapshot)
             recordEdge(from: "hub", to: "agent:\(agentID)", snapshot: snapshot)
+
+            let routeKey = "\(callerID)->\(agentID)"
+            let route = routeAccs[routeKey] ?? {
+                let created = TopoRouteAcc(
+                    callerID: callerID,
+                    callerName: caller.name,
+                    callerIsAgent: callerIsAgent,
+                    agentID: agentID,
+                    agentName: agent.name,
+                    firstInvocationID: snapshot.id
+                )
+                routeAccs[routeKey] = created
+                return created
+            }()
+            route.record(bucket, invocationID: snapshot.id, isActive: snapshot.state.isActive)
         }
 
         let callerList = callerAccs.values.map {
@@ -284,9 +337,32 @@ struct TopologyGraph: Equatable {
             }
         }
 
+        func routePriority(_ tone: TopologyGraph.Tone) -> Int {
+            switch tone {
+            case .running: return 0
+            case .waiting: return 1
+            case .failed: return 2
+            case .idle: return 3
+            }
+        }
+
+        let routeList = routeAccs.values.map(\.route).sorted { lhs, rhs in
+            let lhsPriority = routePriority(lhs.tone)
+            let rhsPriority = routePriority(rhs.tone)
+            if lhsPriority != rhsPriority { return lhsPriority < rhsPriority }
+            let callerOrder = lhs.callerName.localizedStandardCompare(rhs.callerName)
+            if callerOrder != .orderedSame { return callerOrder == .orderedAscending }
+            if lhs.callerID != rhs.callerID { return lhs.callerID < rhs.callerID }
+            let agentOrder = lhs.agentName.localizedStandardCompare(rhs.agentName)
+            if agentOrder != .orderedSame { return agentOrder == .orderedAscending }
+            if lhs.agentID != rhs.agentID { return lhs.agentID < rhs.agentID }
+            return lhs.id < rhs.id
+        }
+
         self.callers = callerList
         self.agents = agentList
         self.edges = edgeList
+        self.routes = routeList
     }
 }
 
@@ -366,6 +442,64 @@ private final class TopoAgentAcc {
         case .completed: completed += 1
         case .failed: failed += 1
         }
+    }
+}
+
+/// 构建拓扑期间可变累加的路由聚合器。
+private final class TopoRouteAcc {
+    /// 调用方聚合键。
+    let callerID: String
+    /// 首个快照解析出的调用方名称。
+    let callerName: String
+    /// 调用方是否为 Agent。
+    let callerIsAgent: Bool
+    /// 目标 Agent ID。
+    let agentID: String
+    /// 首个快照解析出的目标 Agent 名称。
+    let agentName: String
+    /// 首次创建该路由时的调用 ID，作为尚无活跃/最近记录时的回退导航目标。
+    let firstInvocationID: String
+    /// 复用连线聚合器维护计数与活跃调用优先逻辑。
+    private let edge: TopoEdgeAcc
+
+    /// 创建路由聚合器并初始化首个快照的端点名称与调用 ID。
+    init(
+        callerID: String,
+        callerName: String,
+        callerIsAgent: Bool,
+        agentID: String,
+        agentName: String,
+        firstInvocationID: String
+    ) {
+        self.callerID = callerID
+        self.callerName = callerName
+        self.callerIsAgent = callerIsAgent
+        self.agentID = agentID
+        self.agentName = agentName
+        self.firstInvocationID = firstInvocationID
+        self.edge = TopoEdgeAcc(from: callerID, to: agentID)
+    }
+
+    /// 记录一次经过该路由的调用。
+    func record(_ bucket: TopoStatusBucket, invocationID: String, isActive: Bool) {
+        edge.record(bucket, invocationID: invocationID, isActive: isActive)
+    }
+
+    /// 转为不可变路由，点击目标优先取活跃调用 ID，否则取最近调用 ID。
+    var route: TopologyGraph.Route {
+        TopologyGraph.Route(
+            id: "\(callerID)->\(agentID)",
+            callerID: callerID,
+            callerName: callerName,
+            callerIsAgent: callerIsAgent,
+            agentID: agentID,
+            agentName: agentName,
+            total: edge.total,
+            running: edge.running,
+            waiting: edge.waiting,
+            failed: edge.failed,
+            invocationID: edge.activeInvocationID ?? edge.lastInvocationID ?? firstInvocationID
+        )
     }
 }
 
