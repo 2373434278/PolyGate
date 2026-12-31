@@ -19,7 +19,7 @@
 
 PolyGate is a native macOS SwiftUI app and a local Agent-to-Agent gateway. External MCP clients (Claude Code, Codex, Cursor, and others) connect to PolyGate through a local Streamable HTTP endpoint, discover local ACP Agents with `polygate_list_agents`, and invoke them with `polygate_call_agent`. PolyGate launches ACP subprocesses, orchestrates the invocation chain, forwards permission approval requests, injects invocation-scoped short-lived credentials, and projects every invocation into the live pipeline UI.
 
-The gateway listens on `127.0.0.1` only, and every request must carry an `ingressToken`. Each nested invocation receives a short-lived token bound to its call tree, revoked immediately when the invocation reaches a terminal state. ACP Agents that support manual approval mode (such as Claude Agent) are explicitly switched to manual mode before `session/prompt` (for example, Claude's `default` / Manual). Permission requests appear as approval cards and are **never auto-approved**.
+The gateway listens on `127.0.0.1` only, and every request must carry an `ingressToken`. Each nested invocation receives a short-lived token bound to its call tree, revoked immediately when the invocation reaches a terminal state. Each Agent's approval mode is configurable through `approvalMode` in `agents.json` (default `manual`: policy-table Agents such as Claude Agent are switched to manual mode before `session/prompt`, for example Claude's `default` / Manual; you can also explicitly select `agent-default` or `mode:<id>`), and every call can override it with the MCP argument `approval_mode` or in the invoke sheet. Permission requests appear as approval cards and are **never auto-approved** in manual mode.
 
 ## Screenshots
 
@@ -65,7 +65,7 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 
 - **MCP gateway**: Built-in Streamable HTTP MCP Server exposing `polygate_list_agents` and `polygate_call_agent`. Listens on `127.0.0.1` only and validates the Bearer `ingressToken` at the ingress.
 - **ACP Agent orchestration**: Register any local ACP Agent command (Claude Agent, Codex, Gemini CLI, goose, etc.) and drive `initialize`, `session/new`, and `session/prompt` over stdio JSON-RPC.
-- **Manual permission approval**: For Agents covered by the policy table, PolyGate forces manual approval mode after `session/new` and before model configuration and `session/prompt`. `session/request_permission` becomes an approval card; `selected(optionId)` is returned verbatim, and timeouts cancel the invocation.
+- **Selectable approval modes**: Each Agent configures `approvalMode` (default `manual`: for policy-table Agents, switch to manual approval mode after `session/new` and before model configuration and `session/prompt`; `agent-default` keeps the Agent's own default; `mode:<id>` switches to a mode advertised by the session), and each call can override it with `approval_mode`. `session/request_permission` becomes an approval card; `selected(optionId)` is returned verbatim, and timeouts cancel the invocation.
 - **Invocation safety chain**: `TargetValidation → RecursionGuard → ConcurrencyGate → Execute`. Rejects self-calls, recursion cycles, and calls beyond `maxDepth`; returns `BUSY` when `maxConcurrent` is reached (no queueing).
 - **Credential isolation**: `TokenVault` manages short-lived invocation credentials. Every invocation gets a random 32-byte token injected into that session's `mcpServers` config so the child Agent can call back into PolyGate for nested invocations; the token is revoked on terminal state. Settings exposes audit records and token verification.
 - **Observable pipeline**: Topology graph/invocation list, invocation sessions, timeline, tool-call cards, ACP protocol-frame inspector, context usage, and permission-request progress.
@@ -83,13 +83,13 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 
 The composition root for ingress wiring lives in `Sources/PolyGateApp/AppContainer.swift`: `ConfigStore → JSONAgentRegistry → TokenVault / EventBus / PermissionBroker / GatewayEndpoint / ACPAgentSessionFactory / InvocationCoordinator / InvokeAgent / MCPServerHost / IngressAuthenticator / GatewayHost → AppRuntime → AppModel`.
 
-### Sequence of one invocation (with manual permission approval)
+### Sequence of one invocation (with approval mode selection)
 
-![Sequence of one invocation with manual permission approval](docs/diagrams/sequence-en.png)
+![Sequence of one invocation with approval mode selection](docs/diagrams/sequence-en.png)
 
 ### Invocation states and cancellation
 
-- The main flow order is fixed: `session/new` → permission mode switch → explicit model configuration (if any) → `.prompting` → `session/prompt` → terminal state.
+- The main flow order is fixed: `session/new` → approval mode handling (`manual` / `agent-default` / `mode:<id>`) → explicit model configuration (if any) → `.prompting` → `session/prompt` → terminal state.
 - Permission requests are accepted only in `prompting` / `waitingForPermission` states. Duplicate IDs, terminal states, cancelling invocations, or mismatched states are rejected or answered with cancellation.
 - If the user clicks cancel or `permissionTimeout` elapses while waiting, PolyGate answers `cancelled` to the Agent and cancels the invocation; it **never automatically selects allow**.
 - Active invocations, pending permissions, event history, and short-lived token changes are all projected to the workbench through `EventBus`.
@@ -106,23 +106,34 @@ The composition root for ingress wiring lives in `Sources/PolyGateApp/AppContain
 
 The policy table is defined in `Sources/PolyGateDomain/Permission/PermissionModePolicy.swift` and matches by `libraryId` and executable aliases (such as `claude-agent-acp` and `codex-acp`):
 
-| Agent | Mode (`configId` / mode value) | Policy |
+| Agent | Manual mode (`configId` / mode value) | Policy |
 | --- | --- | --- |
-| Claude Agent (`acp-claude`) | `mode` / `default` (display name Manual) | Switch to manual approval mode before invocation |
-| Gemini CLI (`acp-gemini`) | `mode` / `default` | Switch to manual approval mode before invocation |
-| goose (`acp-goose`) | `mode` / `approve` | Switch to manual approval mode before invocation |
-| Codex (`acp-codex`) | `mode` / `read-only` | Switch to manual approval mode before invocation; policy records minimum version `2.0.0` |
-| Cursor (`acp-cursor`) | `mode` / — | Marked unsupported; no forced switch |
-| Amp (`acp-amp`) | `permission` / — | Marked unsupported; no forced switch |
-| OpenCode / Cline / OpenCodeReview | — | Marked unsupported; no forced switch |
+| Claude Agent (`acp-claude`) | `mode` / `default` (display name Manual) | Switch to manual approval mode under `manual` |
+| Gemini CLI (`acp-gemini`) | `mode` / `default` | Switch to manual approval mode under `manual` |
+| goose (`acp-goose`) | `mode` / `approve` | Switch to manual approval mode under `manual` |
+| Codex (`acp-codex`) | `mode` / `read-only` | Switch to manual approval mode under `manual`; policy records minimum version `2.0.0` |
+| Cursor (`acp-cursor`) | `mode` / — | Marked unsupported; no switch under `manual` |
+| Amp (`acp-amp`) | `permission` / — | Marked unsupported; no switch under `manual` |
+| OpenCode / Cline / OpenCodeReview | — | Marked unsupported; no switch under `manual` |
+
+Approval mode is determined in two layers: the Agent configuration `approvalMode` supplies the default, and the call argument `approval_mode` (or the approval mode selector in the invoke sheet) overrides it per call. Omitting the call argument inherits the target Agent configuration:
+
+| Value | Behavior |
+| --- | --- |
+| `manual` (default for legacy configurations) | For policy-table Agents, switch to manual approval mode; Agents marked unsupported by the policy keep their own default behavior without a switch request |
+| `agent-default` | Send no mode switch request and keep the Agent session's own default approval behavior |
+| `mode:<id>` | Switch to the mode advertised by the target session in `configOptions` / legacy `modes` (for example Claude's `acceptEdits` or `bypassPermissions`); an explicitly chosen `mode:` value in the Agent configuration or invoke sheet takes precedence over the policy table and is not constrained by the `manual` policy. When overriding an Agent protected by the manual-approval policy through MCP `polygate_call_agent`, only omitting the argument, `manual`, or the policy-declared mode (such as Claude's `default` or Codex's `read-only`) is allowed; other values are rejected with `PERMISSION_MODE_UNAVAILABLE` before the session starts |
 
 Implementation notes:
 
-- `ACPAgentSession` parses `configOptions` from the `session/new` response (preferring the select option with `category == "mode"` or `id == "mode"`, flattening grouped options and deduplicating), while remaining compatible with legacy `modes` / `session/set_mode`.
-- The manual approval option prefers `id == "default"`, otherwise a display name that equals `Manual` case-insensitively after trimming whitespace.
+- `ApprovalMode` (`Sources/PolyGateDomain/Permission/ApprovalMode.swift`) persists as a string: `manual`, `agent-default`, or `mode:<id>`; the id after `mode:` must not be empty.
+- `approval_mode` on MCP `polygate_call_agent` accepts these three formats; a non-string value or an unparsable `ApprovalMode(rawValue:)` returns `INVALID_PARAMS`.
+- Manual-approval policy protection: when MCP calls a target Agent matched by `PermissionModePolicy` with `requiresManualApprovalMode`, the caller may not override the approval mode to `agent-default` or any other `mode:<id>` (including modes that weaken approval, such as `acceptEdits` or `bypassPermissions`); such overrides are rejected with `PERMISSION_MODE_UNAVAILABLE` before a session is created. Only omitting the argument, `manual`, or the policy-declared mode value is allowed.
+- `ACPAgentSession` parses `configOptions` from the `session/new` response (preferring the select option with `category == "mode"` or `id == "mode"`, flattening grouped options and deduplicating), while remaining compatible with legacy `modes` / `session/set_mode`; selectable modes and their names are stored in `AgentObservedInfo.modeOptions`.
+- `manual` uses the policy table's manual mode id (Claude/Gemini/Qwen use `default`, goose uses `approve`, Codex uses `read-only` with minimum version `2.0.0` enforced).
 - When a new session has no `currentValue`, the previous observed mode is not overwritten; runtime `config_option_update` and `current_mode_update` notifications update the observed model.
-- If switching fails, the mode is missing, or the session does not implement `PermissionApprovalModeConfigurable`, the invocation fails with `PERMISSION_MODE_UNAVAILABLE` and **never reaches `session/prompt`**.
-- After a successful switch, PolyGate publishes the lifecycle timeline entry `权限模式：mode = <id>（手动审批）` and updates `AgentObservedInfo.currentMode` to the actual mode.
+- When a switch is required, a missing mode, switching failure, or a session that does not implement `ApprovalModeConfigurable` fails the invocation with `PERMISSION_MODE_UNAVAILABLE` before `session/prompt`.
+- After handling succeeds PolyGate publishes a lifecycle timeline entry: `权限模式：mode = <id>（手动审批）` for `manual`, `权限模式：沿用 Agent 默认（未切换）` for `agent-default`, and `权限模式：mode = <id>（自定义）` for a custom mode; workbench `AgentObservedInfo.currentMode` is synchronized to the actual mode. The Agent editor and card show the configured `approvalMode`, and the invoke sheet can override it for a single call.
 
 ## Quick Start
 
@@ -248,8 +259,8 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
 
 | Tool | Description | Input |
 | --- | --- | --- |
-| `polygate_list_agents` | Lists enabled Agents visible to the caller (excluding the caller itself, sorted by name/ID); returns a JSON array of objects with `id`, `name`, `model`, and `models` | No parameters; `additionalProperties: false` |
-| `polygate_call_agent` | Calls another registered Agent with a text prompt and returns the final response | `agent` (required), `prompt` (required), `cwd` (optional), `model` (optional); `additionalProperties: false` |
+| `polygate_list_agents` | Lists enabled Agents visible to the caller (excluding the caller itself, sorted by name/ID); returns a JSON array of objects with `id`, `name`, `model`, `models`, `approvalMode`, `modes`, `modeOptions`, and `currentMode` | No parameters; `additionalProperties: false` |
+| `polygate_call_agent` | Calls another registered Agent with a text prompt and returns the final response | `agent` (required), `prompt` (required), `cwd` (optional), `model` (optional), `approval_mode` (optional: `manual` / `agent-default` / `mode:<id>`; omitted inherits the target Agent's `approvalMode`; for Agents protected by the manual-approval policy only omission, `manual`, or the policy-declared mode is allowed); `additionalProperties: false` |
 
 Before entering `InvocationCoordinator`, `polygate_call_agent` executes: `TargetValidation` (missing/disabled checks) → `RecursionGuard` (rejects self-calls, cycles, and excessive depth) → `ConcurrencyGate` (returns `BUSY` at capacity, no queueing) → `ExecuteInvocation` (validates the caller, resolves the working directory, starts and awaits the coordinator).
 
@@ -259,7 +270,7 @@ Before entering `InvocationCoordinator`, `polygate_call_agent` executes: `Target
 - **Two token layers**:
   - `ingressToken`: Static ingress credential for external MCP clients, stored in local `config.json` and masked by default in the UI.
   - Short-lived invocation token: Minted by `TokenVault` when each session is created (32 random bytes, base64url encoded), bound to `CallerContext(source: .agent, parentInvocationID, depth)`, injected into the ACP session's MCP `headers.Authorization`, and revoked at the invocation's terminal state; audit records are visible in Settings.
-- **Human approval**: Supported Agents are forced into manual approval mode; `session/request_permission` is never auto-approved. Timeouts and cancellations cancel the invocation and return `cancelled`.
+- **Approval modes**: Agents default to `manual` (supported Agents switch to manual approval mode before prompt); users can explicitly choose `agent-default` or `mode:<id>` in the Agent configuration (`approvalMode` in `agents.json`) or per call (`approval_mode` / invoke sheet). Regardless of mode, `session/request_permission` is never auto-approved; timeouts and cancellations cancel the invocation and return `cancelled`.
 - **Resource limits** (`GatewayLimits` defaults; the first six are editable under Settings → Configurable limits and saved to `config.json` `limits`, applied by rebuilding the runtime; the remaining internal limits are fixed):
 
 | Setting | Default | Meaning |
@@ -279,7 +290,7 @@ Before entering `InvocationCoordinator`, `polygate_call_agent` executes: `Target
 
 - Only the macOS desktop app and SwiftPM project are provided; no Windows or Linux builds.
 - The gateway uses plain HTTP and binds to loopback only; it is not suitable for cross-host access.
-- ACP Agents marked unsupported by the policy table are not forced into manual approval mode; their permission behavior depends on the Agent implementation.
+- ACP Agents marked unsupported by the policy table are not forced into manual approval mode under `manual`; their permission behavior depends on the Agent implementation. Under `agent-default` no Agent is switched and permission behavior follows the Agent's own default configuration. Under `mode:<id>`, the id must be advertised by the target session, otherwise the invocation fails with `PERMISSION_MODE_UNAVAILABLE` before prompt.
 - The `.pkg` and `.app` provided in Releases are ad-hoc signed and not signed or notarized with an Apple Developer ID; if Gatekeeper warns, right-click and choose Open, allow the item in Privacy & Security, or remove the quarantine attribute.
 - The real `claude-agent-acp` integration test is skipped by default; set the environment variable and install the executable to run it (see [Testing](#testing)).
 
@@ -416,7 +427,7 @@ POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAg
 ```
 
 - The real Agent integration test requires `POLYGATE_RUN_REAL_AGENT_TESTS=1` and `claude-agent-acp` on `PATH`; otherwise it is skipped with `XCTSkip` and the reason is printed.
-- `PermissionModeTests` verify: a Claude Agent invocation switches to manual approval mode before `session/prompt` and records the timeline; missing capability or switching failure fails with `PERMISSION_MODE_UNAVAILABLE` before prompt; non-policy Agents do not trigger a switch.
+- `PermissionModeTests` verify: a Claude Agent invocation switches to manual approval mode before `session/prompt` and records the timeline; missing capability or switching failure fails with `PERMISSION_MODE_UNAVAILABLE` before prompt; `agent-default` sends no switch request and records the inherit timeline; a custom `mode:<id>` switches and publishes a custom timeline; a per-call `approval_mode` overrides the Agent configuration; non-policy Agents do not trigger a switch under `manual`.
 - `PermissionFlowTests` verify permission request/response, timeout, cancellation, and concurrent waiting without regression.
 - `ACPTransportTests/testRealAgentManualApprovalModeSelection` verifies real protocol frames contain `session/set_config_option`, `configId == "mode"`, and `value == "default"`, and observes `currentMode == "default"`.
 

@@ -15,6 +15,8 @@ struct AgentEditorSheet: View {
     @State private var argumentsText: String
     @State private var enabled: Bool
     @State private var selectedIcon: String?
+    @State private var approvalChoice: String
+    @State private var customModeID: String
     @State private var errorMessage: String?
     @State private var isSaving = false
     @State private var isDeleting = false
@@ -28,12 +30,25 @@ struct AgentEditorSheet: View {
             _argumentsText = State(initialValue: agent.arguments.joined(separator: "\n"))
             _enabled = State(initialValue: agent.enabled)
             _selectedIcon = State(initialValue: agent.icon)
+            switch agent.approvalMode {
+            case .manual:
+                _approvalChoice = State(initialValue: "manual")
+                _customModeID = State(initialValue: "")
+            case .agentDefault:
+                _approvalChoice = State(initialValue: "agent-default")
+                _customModeID = State(initialValue: "")
+            case .mode(let modeID):
+                _approvalChoice = State(initialValue: "custom")
+                _customModeID = State(initialValue: modeID)
+            }
         } else {
             _name = State(initialValue: "")
             _command = State(initialValue: "")
             _argumentsText = State(initialValue: "")
             _enabled = State(initialValue: true)
             _selectedIcon = State(initialValue: nil)
+            _approvalChoice = State(initialValue: ApprovalMode.manual.rawValue)
+            _customModeID = State(initialValue: "")
         }
     }
 
@@ -60,7 +75,8 @@ struct AgentEditorSheet: View {
             "command": command.trimmingCharacters(in: .whitespacesAndNewlines),
             "arguments": parsedArguments,
             "environment": (editor.original?.environment ?? [:]).mapValues { _ in "••••" },
-            "enabled": enabled
+            "enabled": enabled,
+            "approvalMode": previewApprovalMode
         ]
         if let selectedIcon {
             object["icon"] = selectedIcon
@@ -70,6 +86,32 @@ struct AgentEditorSheet: View {
             return "{}"
         }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 表单当前选中的审批模式预览值；自定义模式未填写 id 时展示占位前缀。
+    private var previewApprovalMode: String {
+        switch approvalChoice {
+        case "agent-default":
+            return ApprovalMode.agentDefault.rawValue
+        case "custom":
+            let trimmed = customModeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ApprovalMode.mode(trimmed).rawValue
+        default:
+            return ApprovalMode.manual.rawValue
+        }
+    }
+
+    /// 将表单选择解析为可持久化的审批模式；自定义模式 id 为空时返回 nil 以提示补全。
+    private var selectedApprovalMode: ApprovalMode? {
+        switch approvalChoice {
+        case "agent-default":
+            return .agentDefault
+        case "custom":
+            let trimmed = customModeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : .mode(trimmed)
+        default:
+            return .manual
+        }
     }
 
     /// 编辑模式下按 key 排序展示脱敏后的环境变量文本；无环境变量时显示本地化空态文案。
@@ -162,6 +204,31 @@ struct AgentEditorSheet: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .font(.system(size: 12))
+                        field(PGI18n.t("approval_mode")) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Picker("", selection: $approvalChoice) {
+                                    Text(PGI18n.t("approval_mode_manual")).tag(ApprovalMode.manual.rawValue)
+                                    Text(PGI18n.t("approval_mode_agent_default")).tag(ApprovalMode.agentDefault.rawValue)
+                                    Text(PGI18n.t("approval_mode_custom")).tag("custom")
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                if approvalChoice == "custom" {
+                                    TextField(PGI18n.t("approval_mode_id_placeholder"), text: $customModeID)
+                                        .textFieldStyle(.plain)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 7)
+                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(PGTheme.metaBackground))
+                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PGTheme.border, lineWidth: 1))
+                                }
+                                Text(PGI18n.t("approval_mode_hint"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PGTheme.faint)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                         if let errorMessage {
                             Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                                 .font(.system(size: 11.5))
@@ -288,6 +355,10 @@ struct AgentEditorSheet: View {
             errorMessage = PGI18n.t("command_is_required")
             return
         }
+        guard let approvalMode = selectedApprovalMode else {
+            errorMessage = PGI18n.t("approval_mode_id_required")
+            return
+        }
         isSaving = true
         defer { isSaving = false }
         do {
@@ -298,6 +369,7 @@ struct AgentEditorSheet: View {
                 original.arguments = parsedArguments
                 original.enabled = enabled
                 original.icon = selectedIcon
+                original.approvalMode = approvalMode
                 try await model.updateAgent(original)
                 model.showToast(PGI18n.t("已保存 Agent：\(trimmedName)"), kind: .success)
             } else {
@@ -306,7 +378,8 @@ struct AgentEditorSheet: View {
                     command: trimmedCommand,
                     arguments: parsedArguments,
                     enabled: enabled,
-                    icon: selectedIcon
+                    icon: selectedIcon,
+                    approvalMode: approvalMode
                 )
                 model.showToast(PGI18n.t("已添加 Agent：\(created.name)"), kind: .success)
             }

@@ -38,6 +38,8 @@ struct CallArguments {
     let cwd: String?
     /// 可选模型 id；空白字符串已规范化为 nil。
     let model: String?
+    /// 可选审批模式覆盖；nil 表示沿用目标 Agent 配置。
+    let approvalMode: ApprovalMode?
 }
 
 /// MCP 工具调用执行：参数校验、Agent 列表与调用分发、协议帧上报。
@@ -50,7 +52,7 @@ enum MCPToolExecutor {
         guard let arguments else {
             throw MCPError.invalidParams("Missing arguments: 'agent' and 'prompt' are required")
         }
-        let allowed: Set<String> = ["agent", "prompt", "cwd", "model"]
+        let allowed: Set<String> = ["agent", "prompt", "cwd", "model", "approval_mode"]
         for key in arguments.keys where !allowed.contains(key) {
             throw MCPError.invalidParams("Unknown argument: '\(key)'")
         }
@@ -84,7 +86,17 @@ enum MCPToolExecutor {
             let trimmed = modelString.trimmingCharacters(in: .whitespacesAndNewlines)
             model = trimmed.isEmpty ? nil : trimmed
         }
-        return CallArguments(agent: agent, prompt: prompt, cwd: cwd, model: model)
+        var approvalMode: ApprovalMode?
+        if let approvalModeValue = arguments["approval_mode"] {
+            guard case .string(let approvalModeString) = approvalModeValue else {
+                throw MCPError.invalidParams("Argument 'approval_mode' must be a string")
+            }
+            guard let parsedApprovalMode = ApprovalMode(rawValue: approvalModeString) else {
+                throw MCPError.invalidParams("Invalid argument 'approval_mode': '\(approvalModeString)'")
+            }
+            approvalMode = parsedApprovalMode
+        }
+        return CallArguments(agent: agent, prompt: prompt, cwd: cwd, model: model, approvalMode: approvalMode)
     }
 
     /// 执行 `polygate_list_agents`：过滤已启用且非调用方自身的 Agent，按 name、id 排序，
@@ -109,13 +121,45 @@ enum MCPToolExecutor {
                 id: agent.id,
                 name: agent.name,
                 model: observed?.currentModel,
-                models: observed?.models ?? []
+                models: observed?.models ?? [],
+                approvalMode: agent.approvalMode.rawValue,
+                modes: observed?.modes ?? [],
+                modeOptions: observed?.modeOptions ?? [],
+                currentMode: observed?.currentMode
             ))
         }
         let encoder = JSONEncoder()
         let data = (try? encoder.encode(items)) ?? Data("[]".utf8)
         let text = String(decoding: data, as: UTF8.self)
         return CallTool.Result(content: [textContent(text)], isError: false)
+    }
+
+    /// 校验 MCP 调用方的审批模式覆盖是否允许作用于目标 Agent。
+    ///
+    /// 命中手动审批策略表的 Agent 只接受 `manual` 或与策略声明相同的 `mode:<id>`，
+    /// 防止外部或受限调用方用 `agent-default` / 其他已上报模式弱化手动审批保证。
+    static func approvalModePolicyError(
+        _ override: ApprovalMode?,
+        target: AgentConfig
+    ) -> GatewayError? {
+        guard let override else { return nil }
+        guard let policy = PermissionModePolicy.policy(for: target), policy.requiresManualApprovalMode else {
+            return nil
+        }
+        switch override {
+        case .manual:
+            return nil
+        case .mode(let modeID):
+            if let policyModeID = policy.modeID, modeID == policyModeID {
+                return nil
+            }
+        case .agentDefault:
+            break
+        }
+        return GatewayError(
+            code: .permissionModeUnavailable,
+            message: "受手动审批策略约束的 Agent「\(target.name)」不允许 MCP 调用方将审批模式覆盖为 \(override.rawValue)；请省略 approval_mode 沿用 Agent 配置，或使用 manual"
+        )
     }
 
     /// 分发并执行 MCP 工具调用；失败时把错误映射为 `isError: true` 的文本结果，而非抛出协议错误。
@@ -136,12 +180,18 @@ enum MCPToolExecutor {
 
         case "polygate_call_agent":
             let parsed = try parseCallArguments(params.arguments)
+            if let target = await registry.find(id: parsed.agent),
+               target.enabled,
+               let policyError = approvalModePolicyError(parsed.approvalMode, target: target) {
+                return CallTool.Result(content: [textContent(policyError.mcpMessage)], isError: true)
+            }
             let command = InvokeAgentCommand(
                 caller: caller,
                 targetAgentID: parsed.agent,
                 prompt: parsed.prompt,
                 cwd: parsed.cwd,
-                model: parsed.model
+                model: parsed.model,
+                approvalMode: parsed.approvalMode
             )
             let box = InvocationIDBox()
             var callArguments: [String: Any] = [
@@ -150,6 +200,7 @@ enum MCPToolExecutor {
             ]
             if let cwd = parsed.cwd { callArguments["cwd"] = cwd }
             if let model = parsed.model { callArguments["model"] = model }
+            if let approvalMode = parsed.approvalMode { callArguments["approval_mode"] = approvalMode.rawValue }
             let requestPayload = ProtocolFramePayload.capped(jsonRPCString([
                 "jsonrpc": "2.0",
                 "id": "mcp-call",
@@ -243,7 +294,7 @@ enum MCPToolExecutor {
     }
 }
 
-/// `polygate_list_agents` 返回的数组元素：`{id, name, model, models}`。
+/// `polygate_list_agents` 返回的数组元素：`{id, name, model, models, approvalMode, modes, modeOptions, currentMode}`。
 struct AgentSummary: Codable, Sendable, Equatable {
     /// Agent 的唯一 id。
     let id: String
@@ -253,13 +304,21 @@ struct AgentSummary: Codable, Sendable, Equatable {
     let model: String?
     /// `polygate_call_agent.model` 可接受的模型 id 列表；未知时为空数组。
     let models: [String]
+    /// 目标 Agent 配置的默认审批模式（`manual`、`agent-default` 或 `mode:<id>`）。
+    let approvalMode: String
+    /// 目标会话观测到的可选审批模式 id 列表；未知时为空数组。
+    let modes: [String]
+    /// 目标会话观测到的可选审批模式选项（含展示名）；未知时为空数组。
+    let modeOptions: [ApprovalModeOption]
+    /// 目标会话最近观测到的当前审批模式 id；未知时为 nil。
+    let currentMode: String?
 
     /// `AgentSummary` 的 JSON 编码字段名。
     enum CodingKeys: String, CodingKey {
-        case id, name, model, models
+        case id, name, model, models, approvalMode, modes, modeOptions, currentMode
     }
 
-    /// 编码为 `{id, name, model, models}`；`model` 为 nil 时显式输出 JSON `null`。
+    /// 编码为完整字段集合；`model` 与 `currentMode` 为 nil 时显式输出 JSON `null`。
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
@@ -270,5 +329,13 @@ struct AgentSummary: Codable, Sendable, Equatable {
             try container.encodeNil(forKey: .model)
         }
         try container.encode(models, forKey: .models)
+        try container.encode(approvalMode, forKey: .approvalMode)
+        try container.encode(modes, forKey: .modes)
+        try container.encode(modeOptions, forKey: .modeOptions)
+        if let currentMode {
+            try container.encode(currentMode, forKey: .currentMode)
+        } else {
+            try container.encodeNil(forKey: .currentMode)
+        }
     }
 }

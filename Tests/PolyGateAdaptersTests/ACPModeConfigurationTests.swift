@@ -319,6 +319,49 @@ final class ACPModeConfigurationTests: XCTestCase {
         ))
     }
 
+    func testApprovalModeVersionErrorAppliesToExplicitPolicyModeSelection() {
+        let codex = PermissionModePolicy(
+            configID: "mode",
+            modeID: "read-only",
+            isSupported: true,
+            minimumAgentVersion: "2.0.0"
+        )
+        let oldVersion = AgentObservedInfo(agentVersion: "1.13.1")
+        let supportedVersion = AgentObservedInfo(agentVersion: "2.0.0")
+
+        let explicitOld = ACPModeConfigurationParser.approvalModeVersionError(
+            policy: codex,
+            selection: .mode("read-only"),
+            observedInfo: oldVersion
+        )
+        XCTAssertEqual(explicitOld?.code, .permissionModeUnavailable, "显式选择策略模式也必须执行最低版本守卫")
+        XCTAssertNil(ACPModeConfigurationParser.approvalModeVersionError(
+            policy: codex,
+            selection: .mode("read-only"),
+            observedInfo: supportedVersion
+        ))
+        XCTAssertNil(ACPModeConfigurationParser.approvalModeVersionError(
+            policy: codex,
+            selection: .mode("workspace-write"),
+            observedInfo: oldVersion
+        ), "非策略声明模式不套用策略模式的最低版本限制")
+        XCTAssertNotNil(ACPModeConfigurationParser.approvalModeVersionError(
+            policy: codex,
+            selection: .manual,
+            observedInfo: oldVersion
+        ))
+        XCTAssertNil(ACPModeConfigurationParser.approvalModeVersionError(
+            policy: codex,
+            selection: .agentDefault,
+            observedInfo: oldVersion
+        ))
+        XCTAssertNil(ACPModeConfigurationParser.approvalModeVersionError(
+            policy: nil,
+            selection: .mode("read-only"),
+            observedInfo: oldVersion
+        ))
+    }
+
     func testPolicyAliasMatchingIgnoresArbitraryArgumentValuesAndFlags() {
         let modelFlag = PermissionModePolicy.policy(for: AgentConfig(
             name: "Custom", command: "/usr/local/bin/my-acp",

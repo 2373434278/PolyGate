@@ -111,6 +111,7 @@ struct AgentCardView: View {
 
                 HStack(spacing: 5) {
                     PGKeyValuePill(text: "ACP v1")
+                    PGKeyValuePill(text: "approval: \(liveAgent.approvalMode.rawValue)")
                     if observed?.promptImage == true { PGKeyValuePill(text: "image") }
                     if observed?.embeddedContext == true { PGKeyValuePill(text: "embeddedContext") }
                     if observed?.loadSession == true { PGKeyValuePill(text: "loadSession") }

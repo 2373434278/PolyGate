@@ -10,7 +10,7 @@ public enum GatewayErrorCode: String, Codable, Sendable, Equatable, CaseIterable
     case agentDisabled = "AGENT_DISABLED"
     /// 请求的模型不在目标 Agent 当前可用模型中。
     case modelUnavailable = "MODEL_UNAVAILABLE"
-    /// 目标 Agent 不支持或无法切换到手动权限审批模式。
+    /// 目标 Agent 不支持或无法切换到所选的审批模式。
     case permissionModeUnavailable = "PERMISSION_MODE_UNAVAILABLE"
     /// Agent 试图调用自身。
     case selfCallRejected = "SELF_CALL_REJECTED"

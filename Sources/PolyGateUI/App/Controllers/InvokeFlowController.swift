@@ -62,6 +62,7 @@ public final class InvokeFlowController {
             let fresh = InvokeDraft(
                 targetAgentID: replay.targetAgentID,
                 modelId: replay.modelId,
+                approvalMode: replay.approvalMode,
                 caller: replay.caller,
                 prompt: replay.prompt,
                 cwd: replay.cwd
@@ -136,7 +137,8 @@ public final class InvokeFlowController {
             targetAgentID: draft.targetAgentID,
             prompt: draft.prompt,
             cwd: cwd,
-            model: model
+            model: model,
+            approvalMode: draft.approvalMode
         ))
     }
 
@@ -193,6 +195,7 @@ public final class InvokeFlowController {
                 && existing.draft.prompt == draft.prompt
                 && existing.draft.cwd == draft.cwd
                 && (existing.draft.modelId ?? "") == (draft.modelId ?? "")
+                && existing.draft.approvalMode == draft.approvalMode
                 && existing.draft.caller == draft.caller
         }
         precheckRejects.insert(

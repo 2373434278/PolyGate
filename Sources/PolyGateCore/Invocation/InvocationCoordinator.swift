@@ -251,6 +251,7 @@ public actor InvocationCoordinator {
             target: request.target,
             path: request.path,
             callerAgentID: request.caller.callingAgentID,
+            approvalMode: request.approvalMode ?? request.target.approvalMode,
             machine: InvocationStateMachine(),
             snapshot: snapshot,
             output: OutputBuffer(limit: limits.maxOutputCharacters)

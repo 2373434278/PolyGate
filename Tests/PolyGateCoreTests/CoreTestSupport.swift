@@ -202,15 +202,23 @@ struct SetModelCall: Sendable, Equatable {
     let modelID: String
 }
 
-/// 支持 `ModelConfigurableSession` 的假会话：委托 `FakeAgentSession` 并记录模型切换调用。
-actor ConfigurableFakeSession: AgentSession, ModelConfigurableSession, PermissionApprovalModeConfigurable, AgentObservationProbing {
+/// 一次审批模式切换调用记录。
+struct ApprovalModeCall: Sendable, Equatable {
+    let sessionID: String
+    let selection: ApprovalMode
+}
+
+/// 支持 `ModelConfigurableSession` 与 `ApprovalModeConfigurable` 的假会话：委托 `FakeAgentSession` 并记录模型与模式切换调用。
+actor ConfigurableFakeSession: AgentSession, ModelConfigurableSession, ApprovalModeConfigurable, AgentObservationProbing {
     let base: FakeAgentSession
     nonisolated let events: AsyncStream<AgentSessionEvent>
 
     private(set) var setModelCalls: [SetModelCall] = []
     private(set) var enableApprovalModeCalls: [String] = []
+    private(set) var approvalModeCalls: [ApprovalModeCall] = []
     private(set) var isWaitingForNewSession = false
     private var nextApprovalModeError: GatewayError?
+    private let approvalModeReturnsNil: Bool
     private var holdNextNewSession: Bool
     private var newSessionContinuation: CheckedContinuation<Void, Never>?
     private var nextProbeResult: Result<AgentObservedInfo, GatewayError>?
@@ -222,7 +230,8 @@ actor ConfigurableFakeSession: AgentSession, ModelConfigurableSession, Permissio
         holdNewSession: Bool = false,
         probeResult: Result<AgentObservedInfo, GatewayError>? = nil,
         probeHangs: Bool = false,
-        approvalModeError: GatewayError? = nil
+        approvalModeError: GatewayError? = nil,
+        approvalModeReturnsNil: Bool = false
     ) {
         self.base = base
         self.events = base.events
@@ -230,6 +239,7 @@ actor ConfigurableFakeSession: AgentSession, ModelConfigurableSession, Permissio
         self.nextProbeResult = probeResult
         self.probeHangs = probeHangs
         self.nextApprovalModeError = approvalModeError
+        self.approvalModeReturnsNil = approvalModeReturnsNil
     }
 
     func releaseNewSession() {
@@ -309,14 +319,47 @@ actor ConfigurableFakeSession: AgentSession, ModelConfigurableSession, Permissio
         await base.sendUpdate(.observed(AgentObservedInfo(currentModel: modelID)))
     }
 
-    func enableClientApprovalMode(sessionID: String) async throws -> String {
+    func applyApprovalMode(sessionID: String, selection: ApprovalMode) async throws -> String? {
+        switch selection {
+        case .agentDefault:
+            return nil
+        case .manual, .mode:
+            break
+        }
         if let error = nextApprovalModeError {
             nextApprovalModeError = nil
             throw error
         }
         enableApprovalModeCalls.append(sessionID)
-        await base.sendUpdate(.observed(AgentObservedInfo(modes: ["default", "auto"], currentMode: "default")))
-        return "default"
+        approvalModeCalls.append(ApprovalModeCall(sessionID: sessionID, selection: selection))
+        if approvalModeReturnsNil {
+            return nil
+        }
+        switch selection {
+        case .manual:
+            await base.sendUpdate(.observed(AgentObservedInfo(
+                modes: ["default", "auto"],
+                modeOptions: [
+                    ApprovalModeOption(id: "default", name: "Default"),
+                    ApprovalModeOption(id: "auto", name: "Auto")
+                ],
+                currentMode: "default"
+            )))
+            return "default"
+        case .mode(let modeID):
+            await base.sendUpdate(.observed(AgentObservedInfo(
+                modes: [modeID, "default", "auto"],
+                modeOptions: [
+                    ApprovalModeOption(id: modeID, name: nil),
+                    ApprovalModeOption(id: "default", name: "Default"),
+                    ApprovalModeOption(id: "auto", name: "Auto")
+                ],
+                currentMode: modeID
+            )))
+            return modeID
+        case .agentDefault:
+            return nil
+        }
     }
 }
 
@@ -326,6 +369,7 @@ actor FakeSessionFactory: AgentSessionFactory {
     private var supportsModelConfig: Bool
     private var supportsPermissionMode: Bool
     private var nextApprovalModeError: GatewayError?
+    private let approvalModeReturnsNil: Bool
     private var shouldHoldNextNewSession = false
     private var nextProbeResult: Result<AgentObservedInfo, GatewayError>?
     private var nextProbeHangs = false
@@ -337,12 +381,14 @@ actor FakeSessionFactory: AgentSessionFactory {
         behaviors: [String: FakeBehavior],
         supportsHTTP: Bool = true,
         supportsModelConfig: Bool = false,
-        supportsPermissionMode: Bool = false
+        supportsPermissionMode: Bool = false,
+        approvalModeReturnsNil: Bool = false
     ) {
         self.behaviors = behaviors
         self.supportsHTTP = supportsHTTP
         self.supportsModelConfig = supportsModelConfig
         self.supportsPermissionMode = supportsPermissionMode
+        self.approvalModeReturnsNil = approvalModeReturnsNil
     }
 
     func setBehavior(_ behavior: FakeBehavior, for agentID: String) {
@@ -373,7 +419,8 @@ actor FakeSessionFactory: AgentSessionFactory {
                 holdNewSession: shouldHold,
                 probeResult: probeResult,
                 probeHangs: probeHangs,
-                approvalModeError: approvalModeError
+                approvalModeError: approvalModeError,
+                approvalModeReturnsNil: approvalModeReturnsNil
             )
             configurableSessions[invocationID] = wrapped
             return wrapped
@@ -489,6 +536,7 @@ final class CoreHarness: @unchecked Sendable {
         supportsHTTP: Bool = true,
         supportsModelConfig: Bool = false,
         supportsPermissionMode: Bool = false,
+        approvalModeReturnsNil: Bool = false,
         eventPublisherFactory: ((EventBus) -> any EventPublishing)? = nil
     ) async {
         self.limits = limits
@@ -497,7 +545,8 @@ final class CoreHarness: @unchecked Sendable {
             behaviors: behaviors,
             supportsHTTP: supportsHTTP,
             supportsModelConfig: supportsModelConfig,
-            supportsPermissionMode: supportsPermissionMode
+            supportsPermissionMode: supportsPermissionMode,
+            approvalModeReturnsNil: approvalModeReturnsNil
         )
         let bus = EventBus(historyLimit: limits.eventHistoryLimit)
         let publisher: any EventPublishing = eventPublisherFactory?(bus) ?? bus

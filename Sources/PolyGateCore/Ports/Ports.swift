@@ -84,11 +84,18 @@ public protocol ModelConfigurableSession: Sendable {
     func setSessionModel(sessionID: String, modelID: String) async throws
 }
 
-/// 可选：会话支持切换到需要客户端逐次审批的权限模式。
-public protocol PermissionApprovalModeConfigurable: Sendable {
-    /// 将会话切换到手动审批模式并返回实际选中的模式 id；
-    /// 模式缺失或切换失败时抛出 GatewayError(.permissionModeUnavailable, ...)。
-    func enableClientApprovalMode(sessionID: String) async throws -> String
+/// 可选：会话支持在 `session/new` 之后按选择切换审批/权限模式。
+public protocol ApprovalModeConfigurable: Sendable {
+    /// 按选择切换当前会话模式并返回实际生效的模式 id。
+    ///
+    /// `.agentDefault` 不发送 ACP 请求并返回 nil；`.manual` 切换到策略表指定的手动审批模式；
+    /// `.mode(id)` 切换到 Agent 上报的指定模式。
+    /// - Parameters:
+    ///   - sessionID: 目标会话 id。
+    ///   - selection: 审批模式选择。
+    /// - Returns: 实际生效的模式 id；`.agentDefault` 返回 nil。
+    /// - Throws: 模式缺失或切换失败时抛出 `GatewayError(.permissionModeUnavailable, ...)`。
+    func applyApprovalMode(sessionID: String, selection: ApprovalMode) async throws -> String?
 }
 
 /// 可选能力：仅建立会话探测能力/模型列表（initialize + session/new，不发送 prompt）。

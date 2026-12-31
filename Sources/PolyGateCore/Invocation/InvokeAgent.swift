@@ -13,6 +13,8 @@ public struct InvokeAgentCommand: Sendable, Equatable {
     public var cwd: String?
     /// 期望的会话模型 id；首尾空白会被去除，nil 或纯空白表示不指定。
     public var model: String?
+    /// 本次调用的审批模式覆盖；nil 表示沿用目标 Agent 的 `approvalMode` 配置。
+    public var approvalMode: ApprovalMode?
 
     /// 创建调用命令。
     /// - Parameters:
@@ -21,18 +23,21 @@ public struct InvokeAgentCommand: Sendable, Equatable {
     ///   - prompt: 提示文本。
     ///   - cwd: 显式工作目录；默认 nil 表示按父调用或用户主目录解析。
     ///   - model: 期望模型 id；默认 nil 表示不指定。
+    ///   - approvalMode: 审批模式覆盖；默认 nil 表示沿用目标 Agent 配置。
     public init(
         caller: CallerContext,
         targetAgentID: String,
         prompt: String,
         cwd: String? = nil,
-        model: String? = nil
+        model: String? = nil,
+        approvalMode: ApprovalMode? = nil
     ) {
         self.caller = caller
         self.targetAgentID = targetAgentID
         self.prompt = prompt
         self.cwd = cwd
         self.model = model
+        self.approvalMode = approvalMode
     }
 }
 
@@ -252,6 +257,7 @@ struct ExecuteInvocationHandler: InvocationChainHandler {
             cwd: cwd,
             prompt: context.command.prompt,
             model: context.command.model,
+            approvalMode: context.command.approvalMode,
             ticket: context.ticket
         )
         let invocationID = try await coordinator.start(request)
@@ -379,6 +385,12 @@ public struct InvokeAgent: Sendable {
         }
         var normalized = command
         normalized.model = Self.normalizedModel(command.model)
+        if let approvalMode = command.approvalMode {
+            guard let normalizedMode = approvalMode.normalized() else {
+                throw GatewayError(code: .invalidArgument, message: "审批模式 id 不能为空")
+            }
+            normalized.approvalMode = normalizedMode
+        }
         return normalized
     }
 

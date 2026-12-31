@@ -7,7 +7,7 @@ import PolyGateDomain
 /// ACP v1 stdio 客户端会话：每次调用独立启动一个子进程（`/usr/bin/env <command> <args>`，不经过 shell）。
 /// 帧为每行一个 JSON-RPC 2.0 对象；stdout 单行上限 4 MiB；非法帧立即 `PROTOCOL_ERROR` 并终止进程。
 /// 本文件仅声明 actor 状态与初始化；协议 API 见 `ACPAgentSession+Protocol.swift`，进程与帧传输见 `ACPAgentSession+Transport.swift`。
-public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigurableSession, PermissionApprovalModeConfigurable, AgentObservationProbing {
+public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigurableSession, ApprovalModeConfigurable, AgentObservationProbing {
     /// `events` 流的最大缓冲事件数；溢出时丢弃最新的普通事件，权限请求另行可靠投递。
     static let eventBufferLimit = 1024
     /// 会话向外发布的事件流，包含更新、权限请求与（未注册处理器时的）协议帧。

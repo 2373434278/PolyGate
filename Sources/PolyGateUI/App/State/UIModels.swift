@@ -100,6 +100,8 @@ public struct InvokeDraft: Identifiable, Equatable, Sendable {
     public var targetAgentID: String
     /// 显式选择的模型 id；`nil` 表示使用默认模型。
     public var modelId: String?
+    /// 本次调用的审批模式覆盖；`nil` 表示沿用目标 Agent 配置的审批模式。
+    public var approvalMode: ApprovalMode?
     /// 调用来源。
     public var caller: InvokeCaller
     /// 用户输入的提示词。
@@ -114,6 +116,7 @@ public struct InvokeDraft: Identifiable, Equatable, Sendable {
         id: UUID = UUID(),
         targetAgentID: String,
         modelId: String? = nil,
+        approvalMode: ApprovalMode? = nil,
         caller: InvokeCaller = .external,
         prompt: String = "",
         cwd: String = "",
@@ -122,6 +125,7 @@ public struct InvokeDraft: Identifiable, Equatable, Sendable {
         self.id = id
         self.targetAgentID = targetAgentID
         self.modelId = modelId
+        self.approvalMode = approvalMode
         self.caller = caller
         self.prompt = prompt
         self.cwd = cwd

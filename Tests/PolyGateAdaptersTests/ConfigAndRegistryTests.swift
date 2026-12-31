@@ -37,6 +37,41 @@ final class ConfigAndRegistryTests: XCTestCase {
         XCTAssertEqual(fallback.path, "/Users/example/.polygate")
     }
 
+    func testAgentConfigApprovalModeDefaultsToManualAndRoundTrips() throws {
+        let legacyJSON = Data("""
+        {"id":"00000000-0000-4000-8000-000000000001","name":"Legacy","command":"/bin/true"}
+        """.utf8)
+        let legacy = try JSONDecoder().decode(AgentConfig.self, from: legacyJSON)
+        XCTAssertEqual(legacy.approvalMode, .manual, "旧 agents.json 缺少 approvalMode 时应保持手动审批默认值")
+
+        let malformedJSON = Data("""
+        {"id":"00000000-0000-4000-8000-000000000001","name":"Malformed","command":"/bin/true","approvalMode":"bogus"}
+        """.utf8)
+        let malformed = try JSONDecoder().decode(AgentConfig.self, from: malformedJSON)
+        XCTAssertEqual(malformed.approvalMode, .manual, "非法 approvalMode 应回退 manual，而不是让整个配置解码失败")
+
+        let custom = AgentConfig(
+            id: "00000000-0000-4000-8000-000000000001",
+            name: "Custom",
+            command: "/bin/true",
+            approvalMode: .mode("auto")
+        )
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(AgentConfig.self, from: encoded)
+        XCTAssertEqual(decoded.approvalMode, .mode("auto"))
+
+        for (mode, expected) in [
+            (ApprovalMode.manual, "manual"),
+            (ApprovalMode.agentDefault, "agent-default"),
+            (ApprovalMode.mode("approve"), "mode:approve")
+        ] {
+            XCTAssertEqual(ApprovalMode(rawValue: mode.rawValue), mode)
+            XCTAssertEqual(expected, mode.rawValue)
+        }
+        XCTAssertNil(ApprovalMode(rawValue: "mode:"))
+        XCTAssertNil(ApprovalMode(rawValue: "bogus"))
+    }
+
     func testConfigStoreCreatesDefaultsWithPermissionsAndTokenShape() throws {
         let root = makeTempDirectory().appendingPathComponent("data", isDirectory: true)
         let store = ConfigStore(dataDirectory: root)

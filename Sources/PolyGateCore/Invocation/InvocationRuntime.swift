@@ -9,6 +9,8 @@ struct InvocationRequest: Sendable {
     let cwd: String
     let prompt: String
     let model: String?
+    /// 调用方显式指定的审批模式；nil 表示沿用目标 Agent 的配置。
+    let approvalMode: ApprovalMode?
     let ticket: ReservationTicket?
 }
 
@@ -83,6 +85,8 @@ struct ActiveInvocation {
     let target: AgentConfig
     let path: [String]
     let callerAgentID: String?
+    /// 本次调用实际生效的审批模式（调用方覆盖优先，否则取目标 Agent 配置）。
+    let approvalMode: ApprovalMode
     var machine: InvocationStateMachine
     var snapshot: InvocationSnapshot
     var output: OutputBuffer

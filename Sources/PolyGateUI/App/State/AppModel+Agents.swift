@@ -57,7 +57,8 @@ extension AppModel {
         arguments: [String],
         enabled: Bool,
         icon: String? = nil,
-        libraryId: String? = nil
+        libraryId: String? = nil,
+        approvalMode: ApprovalMode = .manual
     ) async throws -> AgentConfig {
         guard let runtime else { throw AgentEditError.notReady }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -72,7 +73,8 @@ extension AppModel {
             environment: [:],
             enabled: enabled,
             icon: icon,
-            libraryId: libraryId
+            libraryId: libraryId,
+            approvalMode: approvalMode
         )
         do {
             try await runtime.registry.add(config)

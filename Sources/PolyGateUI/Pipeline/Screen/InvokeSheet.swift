@@ -91,9 +91,11 @@ struct InvokeSheet: View {
         .background(PGTheme.surface)
         .onChange(of: draft.targetAgentID) { _, _ in
             draft.modelId = nil
+            draft.approvalMode = nil
             invalidatePrecheck()
         }
         .onChange(of: draft.modelId) { _, _ in invalidatePrecheck() }
+        .onChange(of: draft.approvalMode) { _, _ in invalidatePrecheck() }
         .onChange(of: modelOptions.map(\.id)) { _, ids in
             if let selected = draft.modelId, !ids.contains(selected) {
                 draft.modelId = nil
@@ -171,6 +173,8 @@ struct InvokeSheet: View {
                 }
 
                 modelField
+
+                approvalField
 
                 field(PGI18n.t("call_source")) {
                     Picker("", selection: $callerChoiceID) {
@@ -264,6 +268,11 @@ struct InvokeSheet: View {
                         .foregroundStyle(PGTheme.softCaption)
                         .lineLimit(1)
                         .animation(PGMotion.fade, value: draft.modelId)
+                    Text(PGI18n.t("权限模式：\(approvalModeSummary)"))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(PGTheme.softCaption)
+                        .lineLimit(1)
+                        .animation(PGMotion.fade, value: draft.approvalMode)
                     Text(PGI18n.t("cwd：\(draft.cwd.trimmingCharacters(in: .whitespaces).isEmpty ? PGI18n.pick("(继承)", "(inherited)") : draft.cwd)"))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(PGTheme.faint)
@@ -406,6 +415,63 @@ struct InvokeSheet: View {
     /// 当前目标 Agent 可选的模型列表，仅用于本次调用。
     private var modelOptions: [ModelInfo] {
         model.modelOptions(forAgentID: draft.targetAgentID)
+    }
+
+    /// 当前目标 Agent 观测到的审批模式选项；若草稿覆盖的 mode id 尚未被观测到，也一并展示以免选择丢失。
+    private var approvalModeOptions: [ApprovalModeOption] {
+        var options = model.observedInfo(for: draft.targetAgentID)?.modeOptions ?? []
+        if case .mode(let modeID)? = draft.approvalMode,
+           !options.contains(where: { $0.id == modeID }) {
+            options.append(ApprovalModeOption(id: modeID, name: nil))
+        }
+        return options
+    }
+
+    /// 审批模式选择器绑定：nil 草稿值映射为「继承 Agent 配置」，其余映射为 `ApprovalMode.rawValue`。
+    private var approvalSelection: Binding<String> {
+        Binding(
+            get: { draft.approvalMode?.rawValue ?? "inherit" },
+            set: { newValue in
+                draft.approvalMode = newValue == "inherit" ? nil : ApprovalMode(rawValue: newValue)
+            }
+        )
+    }
+
+    /// 调用链预览里展示的审批模式摘要。
+    private var approvalModeSummary: String {
+        guard let approvalMode = draft.approvalMode else {
+            return PGI18n.t("approval_mode_inherit")
+        }
+        switch approvalMode {
+        case .manual:
+            return PGI18n.t("approval_mode_manual")
+        case .agentDefault:
+            return PGI18n.t("approval_mode_agent_default")
+        case .mode(let modeID):
+            return modeID
+        }
+    }
+
+    @ViewBuilder
+    private var approvalField: some View {
+        field(PGI18n.t("approval_mode_this_call_only")) {
+            Picker("", selection: approvalSelection) {
+                Text(PGI18n.t("approval_mode_inherit")).tag("inherit")
+                Text(PGI18n.t("approval_mode_manual")).tag(ApprovalMode.manual.rawValue)
+                Text(PGI18n.t("approval_mode_agent_default")).tag(ApprovalMode.agentDefault.rawValue)
+                ForEach(approvalModeOptions) { option in
+                    Text(option.name == option.id ? option.id : "\(option.name) (\(option.id))")
+                        .tag(ApprovalMode.mode(option.id).rawValue)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(PGI18n.t("approval_mode_detail"))
+                .font(.system(size: 11))
+                .foregroundStyle(PGTheme.faint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// 结合目标 Agent 与草稿模型 ID 解析出的生效模型选择（含默认值与是否调用方切换）。

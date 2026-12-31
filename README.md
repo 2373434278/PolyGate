@@ -19,7 +19,7 @@
 
 PolyGate 是一个 macOS 原生 SwiftUI 应用，也是本机 Agent-to-Agent 网关。外部 MCP 客户端（Claude Code、Codex、Cursor 等）通过本地 Streamable HTTP 端点连接 PolyGate，用 `polygate_list_agents` 发现本机 ACP Agent，用 `polygate_call_agent` 发起调用；PolyGate 负责拉起 ACP 子进程、编排调用链、转发权限审批请求、注入调用级短期凭证并把每次调用投影到实时管道中。
 
-网关只监听 `127.0.0.1`，所有请求必须携带 `ingressToken`；每个嵌套调用都会拿到一把与调用树绑定的短期 token，在终态立即撤销。Claude Agent 等支持手动审批模式的 ACP Agent 会在 `session/prompt` 之前被显式切换到手动模式（如 Claude 的 `default` / Manual），权限请求会以审批卡片呈现，**不会自动放行**。
+网关只监听 `127.0.0.1`，所有请求必须携带 `ingressToken`；每个嵌套调用都会拿到一把与调用树绑定的短期 token，在终态立即撤销。每个 Agent 的审批模式可在 `agents.json` 的 `approvalMode` 中配置（默认 `manual`：Claude Agent 等策略表内 Agent 在 `session/prompt` 之前切换到手动模式，如 Claude 的 `default` / Manual；也可显式选择 `agent-default` 或 `mode:<id>`），每次调用还可通过 MCP 参数 `approval_mode` 或调用面板单独覆盖。权限请求会以审批卡片呈现，手动模式下**不会自动放行**。
 
 ## 界面截图
 
@@ -65,7 +65,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 - **MCP 网关**：内置 Streamable HTTP MCP Server，提供 `polygate_list_agents` 与 `polygate_call_agent`；仅监听 `127.0.0.1`，入口校验 Bearer `ingressToken`。
 - **ACP Agent 调度**：支持注册任意本机 ACP Agent 命令（Claude Agent、Codex、Gemini CLI、goose、Qwen Code 等），通过 stdio JSON-RPC 驱动 `initialize`、`session/new`、`session/prompt`。
-- **手动权限审批**：对策略表内的 Agent，在 `session/new` 之后、模型配置与 `session/prompt` 之前强制切换到手动审批模式；`session/request_permission` 转成审批卡片，`selected(optionId)` 原样回传，超时取消调用。
+- **可选择的审批模式**：每个 Agent 可配置 `approvalMode`（默认 `manual`，对策略表内的 Agent 在 `session/new` 之后、模型配置与 `session/prompt` 之前切换到手动审批模式；`agent-default` 沿用 Agent 自身默认；`mode:<id>` 切换到会话公布的模式），每次调用可通过 `approval_mode` 覆盖；`session/request_permission` 转成审批卡片，`selected(optionId)` 原样回传，超时取消调用。
 - **调用安全链**：`TargetValidation → RecursionGuard → ConcurrencyGate → Execute`。拒绝调用自身、循环递归与超过 `maxDepth` 的调用；达到 `maxConcurrent` 时返回 `BUSY`（不排队）。
 - **凭证隔离**：`TokenVault` 管理短期调用凭证；每次调用生成 32 字节随机 token 并注入该会话的 `mcpServers` 配置，使子 Agent 能回调 PolyGate 发起嵌套调用，终态自动撤销；设置页提供审计记录与验票。
 - **可观测流水线**：拓扑图/调用列表、调用会话、时间线、工具调用卡片、ACP 协议帧检查器、上下文与权限请求进度。
@@ -83,13 +83,13 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 入口组合根见 `Sources/PolyGateApp/AppContainer.swift`：`ConfigStore → JSONAgentRegistry → TokenVault / EventBus / PermissionBroker / GatewayEndpoint / ACPAgentSessionFactory / InvocationCoordinator / InvokeAgent / MCPServerHost / IngressAuthenticator / GatewayHost → AppRuntime → AppModel`。
 
-### 一次调用的时序（含手动权限审批）
+### 一次调用的时序（含审批模式选择）
 
-![一次调用的时序（含手动权限审批）](docs/diagrams/sequence-zh.png)
+![一次调用的时序（含审批模式选择）](docs/diagrams/sequence-zh.png)
 
 ### 调用状态与取消
 
-- 调用主流程顺序固定为：`session/new` → 权限模式切换 → 显式模型配置（如有）→ `.prompting` → `session/prompt` → 终态。
+- 调用主流程顺序固定为：`session/new` → 审批模式处理（`manual` / `agent-default` / `mode:<id>`）→ 显式模型配置（如有）→ `.prompting` → `session/prompt` → 终态。
 - 请求权限只在 `prompting` / `waitingForPermission` 状态下被接受；重复 ID、终态、取消中或状态不符的请求直接被拒绝/回以取消。
 - 权限等待期间用户点击「取消调用」或超过 `permissionTimeout` 时，PolyGate 向 Agent 回 `cancelled` 并取消调用；**不会自动选择允许**。
 - 活动调用、待处理权限、事件历史与短期 Token 的变更都会经 `EventBus` 投影到工作台。
@@ -106,24 +106,35 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 策略表定义在 `Sources/PolyGateDomain/Permission/PermissionModePolicy.swift`，按 `libraryId` 以及命令行可执行文件别名（如 `claude-agent-acp`、`codex-acp`）匹配：
 
-| Agent | 模式（`configId` / 模式值） | 策略 |
+| Agent | 手动模式（`configId` / 模式值） | 策略 |
 | --- | --- | --- |
-| Claude Agent（`acp-claude`） | `mode` / `default`（显示名 Manual） | 调用前切换到手动审批模式 |
-| Gemini CLI（`acp-gemini`） | `mode` / `default` | 调用前切换到手动审批模式 |
-| goose（`acp-goose`） | `mode` / `approve` | 调用前切换到手动审批模式 |
-| Codex（`acp-codex`） | `mode` / `read-only` | 调用前切换到手动审批模式；策略标注最低版本 `2.0.0` |
-| Qwen Code（`acp-qwen`） | `mode` / `default` | 调用前切换到手动审批模式 |
-| Cursor（`acp-cursor`） | `mode` / — | 策略标记为不支持，不强制切换 |
-| Amp（`acp-amp`） | `permission` / — | 策略标记为不支持，不强制切换 |
-| OpenCode / Cline / OpenCodeReview | — | 策略标记为不支持，不强制切换 |
+| Claude Agent（`acp-claude`） | `mode` / `default`（显示名 Manual） | `manual` 时切换到手动审批模式 |
+| Gemini CLI（`acp-gemini`） | `mode` / `default` | `manual` 时切换到手动审批模式 |
+| goose（`acp-goose`） | `mode` / `approve` | `manual` 时切换到手动审批模式 |
+| Codex（`acp-codex`） | `mode` / `read-only` | `manual` 时切换到手动审批模式；策略标注最低版本 `2.0.0` |
+| Qwen Code（`acp-qwen`） | `mode` / `default` | `manual` 时切换到手动审批模式 |
+| Cursor（`acp-cursor`） | `mode` / — | 策略标记为不支持，`manual` 下不切换 |
+| Amp（`acp-amp`） | `permission` / — | 策略标记为不支持，`manual` 下不切换 |
+| OpenCode / Cline / OpenCodeReview | — | 策略标记为不支持，`manual` 下不切换 |
+
+审批模式由两层决定：Agent 配置 `approvalMode` 提供默认值，调用参数 `approval_mode`（或调用面板的「审批模式」选择器）可逐次覆盖。省略调用参数时继承目标 Agent 的配置：
+
+| 取值 | 行为 |
+| --- | --- |
+| `manual`（旧配置缺省值） | 对策略表内 Agent 切换到手动审批模式；策略不支持的 Agent 保持其自身默认行为，不发送切换请求 |
+| `agent-default` | 不发送模式切换请求，沿用 Agent 会话自身默认审批行为 |
+| `mode:<id>` | 切换到目标会话在 `configOptions` / legacy `modes` 中公布的指定模式（例如 Claude 的 `acceptEdits` 或 `bypassPermissions`）；Agent 配置与调用面板中显式选择的 `mode:` 值优先于策略表，不受 `manual` 策略约束。通过 MCP `polygate_call_agent` 覆盖受手动审批策略约束的 Agent 时，只允许省略参数、`manual` 或策略声明的模式（如 Claude 的 `default`、Codex 的 `read-only`），其他值在启动会话前以 `PERMISSION_MODE_UNAVAILABLE` 拒绝 |
 
 实现要点：
 
-- `ACPAgentSession` 解析 `session/new` 响应中的 `configOptions`（优先选择 `category == "mode"` 或 `id` 为 `mode` 的 select 配置，展开分组选项并去重），同时兼容 legacy `modes` / `session/set_mode`。
-- 手动审批选项优先匹配 `id == "default"`，否则匹配去除首尾空白后忽略大小写等于 `Manual` 的显示名。
+- `ApprovalMode`（`Sources/PolyGateDomain/Permission/ApprovalMode.swift`）以字符串持久化：`manual`、`agent-default` 或 `mode:<id>`；`mode:` 前缀内 id 不能为空。
+- MCP `polygate_call_agent` 的 `approval_mode` 接受上述三种格式；`ApprovalMode(rawValue:)` 解析失败或非字符串参数返回 `INVALID_PARAMS`。
+- 手动审批策略保护：通过 MCP 调用命中 `PermissionModePolicy` 且 `requiresManualApprovalMode` 的目标 Agent 时，调用方不得将审批模式覆盖为 `agent-default` 或其他 `mode:<id>`（包括会放宽审批的 `acceptEdits`、`bypassPermissions` 等）；此类覆盖在创建会话前以 `PERMISSION_MODE_UNAVAILABLE` 拒绝，仅允许省略参数、`manual` 或策略声明的模式值。
+- `ACPAgentSession` 解析 `session/new` 响应中的 `configOptions`（优先选择 `category == "mode"` 或 `id` 为 `mode` 的 select 配置，展开分组选项并去重），同时兼容 legacy `modes` / `session/set_mode`；可选模式及其名称保存在 `AgentObservedInfo.modeOptions`。
+- `manual` 使用策略表的手动模式 id（Claude/Gemini/Qwen 为 `default`，goose 为 `approve`，Codex 为 `read-only`，后者校验最低版本 `2.0.0`）。
 - 新会话没有 `currentValue` 时不会用旧值覆盖已观测模式；运行期间还处理 `config_option_update` 与 `current_mode_update` 通知并更新观测模型。
-- 切换失败、缺模式或会话未实现 `PermissionApprovalModeConfigurable` 时，调用以 `PERMISSION_MODE_UNAVAILABLE` 失败，**不会进入 `session/prompt`**。
-- 成功切换后发布生命周期时间线 `权限模式：mode = <id>（手动审批）`，工作台 `AgentObservedInfo.currentMode` 同步为实际模式。
+- 需要切换时，模式缺失、切换失败或会话未实现 `ApprovalModeConfigurable`，调用以 `PERMISSION_MODE_UNAVAILABLE` 在 `session/prompt` 之前失败。
+- 成功处理后发布生命周期时间线：`manual` 为 `权限模式：mode = <id>（手动审批）`，`agent-default` 为 `权限模式：沿用 Agent 默认（未切换）`，自定义模式为 `权限模式：mode = <id>（自定义）`；工作台 `AgentObservedInfo.currentMode` 同步为实际模式。Agent 编辑器与卡片展示配置的 `approvalMode`，发起调用面板可在单次调用中覆盖。
 
 ## 快速开始
 
@@ -249,8 +260,8 @@ swift run -c release PolyGate
 
 | 工具 | 描述 | 输入 |
 | --- | --- | --- |
-| `polygate_list_agents` | 列出调用方可见的已启用 Agent（排除调用方自身，按名称/ID 排序），返回 JSON 数组，元素含 `id`、`name`、`model`、`models` | 无参数；`additionalProperties: false` |
-| `polygate_call_agent` | 调用另一个已登记 Agent，传入文本 prompt 并返回最终响应 | `agent`（必填）、`prompt`（必填）、`cwd`（可选）、`model`（可选）；`additionalProperties: false` |
+| `polygate_list_agents` | 列出调用方可见的已启用 Agent（排除调用方自身，按名称/ID 排序），返回 JSON 数组，元素含 `id`、`name`、`model`、`models`、`approvalMode`、`modes`、`modeOptions`、`currentMode` | 无参数；`additionalProperties: false` |
+| `polygate_call_agent` | 调用另一个已登记 Agent，传入文本 prompt 并返回最终响应 | `agent`（必填）、`prompt`（必填）、`cwd`（可选）、`model`（可选）、`approval_mode`（可选：`manual` / `agent-default` / `mode:<id>`，省略则继承目标 Agent 的 `approvalMode`；受手动审批策略约束的 Agent 仅允许省略、`manual` 或策略声明的模式）；`additionalProperties: false` |
 
 `polygate_call_agent` 在进入 `InvocationCoordinator` 前会顺序执行：`TargetValidation`（不存在/已停用检查）→ `RecursionGuard`（拒绝自调用、调用环与超深度）→ `ConcurrencyGate`（并发满载返回 `BUSY`，不排队）→ `ExecuteInvocation`（校验调用方、解析工作目录、启动并等待调度）。
 
@@ -260,7 +271,7 @@ swift run -c release PolyGate
 - **两层 Token**：
   - `ingressToken`：外部 MCP 客户端访问 PolyGate 的静态入口凭证，保存在本机 `config.json`，界面默认掩码显示。
   - 短期调用 Token：每次会话创建时由 `TokenVault` 铸造（32 字节随机值，base64url 编码），绑定 `CallerContext(source: .agent, parentInvocationID, depth)`，注入 ACP 会话的 MCP `headers.Authorization`，在调用终态撤销；审计记录可见于设置页。
-- **人工审批**：支持的 Agent 强制进入手动审批模式，`session/request_permission` 不自动允许；超时和取消都会取消调用并把结果回传 `cancelled`。
+- **审批模式**：Agent 默认 `manual`（支持的 Agent 在 prompt 前切换到手动审批模式）；用户可在 Agent 配置（`agents.json` 的 `approvalMode`）或单次调用（`approval_mode` / 调用面板）中显式选择 `agent-default` 或 `mode:<id>`。无论何种模式，`session/request_permission` 都不会被自动允许；超时和取消都会取消调用并把结果回传 `cancelled`。
 - **资源限额**（`GatewayLimits` 默认值；前 6 项可在设置页「可调限额」直接修改并写入 `config.json` 的 `limits`，保存后重建运行时生效；其余内部限额固定）：
 
 | 配置项 | 默认值 | 含义 |
@@ -280,7 +291,7 @@ swift run -c release PolyGate
 
 - 仅提供 macOS 桌面应用与 SwiftPM 工程；不提供 Windows / Linux 版本。
 - 网关为明文 HTTP 且仅监听回环地址，不适用于跨主机访问。
-- 策略标记为不支持的 ACP Agent 不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现。
+- 策略标记为不支持的 ACP Agent 在 `manual` 下不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现；选择 `agent-default` 时所有 Agent 都不切换，权限行为完全由 Agent 自身默认配置决定。选择 `mode:<id>` 时模式 id 必须由目标会话公布，否则调用在 prompt 前以 `PERMISSION_MODE_UNAVAILABLE` 失败。
 - Release 提供的 `.pkg` 与 `.app` 使用 ad-hoc 签名，未进行 Apple Developer ID 签名与公证；如遇 Gatekeeper 提示，需右键「打开」、在「隐私与安全性」中允许，或移除隔离属性。
 - 真实 `claude-agent-acp` 集成测试默认跳过，需显式设置环境变量并安装可执行文件后运行（见[测试](#测试)）。
 
@@ -417,7 +428,7 @@ POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAg
 ```
 
 - 真实 Agent 集成测试要求设置 `POLYGATE_RUN_REAL_AGENT_TESTS=1` 且 PATH 中可找到 `claude-agent-acp`；否则以 `XCTSkip` 跳过并在输出中说明原因。
-- `PermissionModeTests` 验证：Claude Agent 调用在 `session/prompt` 前先切换手动审批模式并记录时间线；缺少能力或切换失败时以 `PERMISSION_MODE_UNAVAILABLE` 在 prompt 前失败；非策略 Agent 不触发切换。
+- `PermissionModeTests` 验证：Claude Agent 调用在 `session/prompt` 前先切换手动审批模式并记录时间线；缺少能力或切换失败时以 `PERMISSION_MODE_UNAVAILABLE` 在 prompt 前失败；`agent-default` 不发送切换请求并记录沿用时间线；自定义 `mode:<id>` 切换并发布自定义时间线；单次调用的 `approval_mode` 覆盖 Agent 配置；非策略 Agent 在 `manual` 下不触发切换。
 - `PermissionFlowTests` 验证权限请求/响应、超时、取消与并发等待不回退。
 - `ACPTransportTests/testRealAgentManualApprovalModeSelection` 验证真实协议帧包含 `session/set_config_option`、`configId == "mode"`、`value == "default"`，并观测 `currentMode == "default"`。
 - `ACPWireCodecTests` 与 `ACPSubagentTransportTests`（配合 `Fixtures/acp_subagent_fixture.py`）验证 ACPModel 出站编码、严格入站错误映射、`subagent_update` / `session_message` patch 语义与子代理定向取消。

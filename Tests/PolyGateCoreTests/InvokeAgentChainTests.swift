@@ -309,6 +309,7 @@ final class InvokeAgentChainTests: XCTestCase {
             cwd: FileManager.default.homeDirectoryForCurrentUser.path,
             prompt: "ping",
             model: nil,
+            approvalMode: nil,
             ticket: ticket
         )
         do {

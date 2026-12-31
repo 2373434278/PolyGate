@@ -60,6 +60,8 @@ public struct AgentObservedInfo: Codable, Sendable, Equatable {
     public var modelOptions: [ModelInfo]?
     /// 可用模式 id 列表；未观测到时为 nil。
     public var modes: [String]?
+    /// 可用模式选项（含展示名），供审批模式选择器展示；未观测到时为 nil。
+    public var modeOptions: [ApprovalModeOption]?
     /// 当前模式 id；未观测到时为 nil。
     public var currentMode: String?
     /// 本记录最近更新时间。
@@ -78,6 +80,7 @@ public struct AgentObservedInfo: Codable, Sendable, Equatable {
         models: [String]? = nil,
         modelOptions: [ModelInfo]? = nil,
         modes: [String]? = nil,
+        modeOptions: [ApprovalModeOption]? = nil,
         currentMode: String? = nil,
         updatedAt: Date = Date()
     ) {
@@ -92,6 +95,7 @@ public struct AgentObservedInfo: Codable, Sendable, Equatable {
         self.models = models
         self.modelOptions = modelOptions
         self.modes = modes
+        self.modeOptions = modeOptions
         self.currentMode = currentMode
         self.updatedAt = updatedAt
     }
@@ -112,6 +116,7 @@ public struct AgentObservedInfo: Codable, Sendable, Equatable {
         if let value = other.models { copy.models = value }
         if let value = other.modelOptions { copy.modelOptions = value }
         if let value = other.modes { copy.modes = value }
+        if let value = other.modeOptions { copy.modeOptions = value }
         if let value = other.currentMode { copy.currentMode = value }
         copy.updatedAt = other.updatedAt
         return copy
@@ -122,6 +127,6 @@ public struct AgentObservedInfo: Codable, Sendable, Equatable {
         supportsHTTPMCP != nil || promptImage != nil || embeddedContext != nil
             || loadSession != nil || protocolVersion != nil || agentName != nil
             || agentVersion != nil || currentModel != nil || models != nil
-            || modelOptions != nil || modes != nil || currentMode != nil
+            || modelOptions != nil || modes != nil || modeOptions != nil || currentMode != nil
     }
 }

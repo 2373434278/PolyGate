@@ -141,9 +141,13 @@ extension InvocationCoordinator {
         withSession.lastActivityAt = ContinuousClock.now
         active[id] = withSession
 
-        // 4.2 权限模式：策略表声明支持手动审批的 Agent 必须先切到目标模式，再配置模型/发起 prompt
-        if InvocationFormatting.requiresManualPermissionApproval(for: withSession.target) {
-            guard let approvalConfigurable = session as? any PermissionApprovalModeConfigurable else {
+        // 4.2 审批模式：按本次调用生效的选择在 prompt 前切换；.agentDefault 不发送切换请求。
+        let approvalSelection = withSession.approvalMode
+        switch approvalSelection {
+        case .agentDefault:
+            await publishTimeline(id, kind: .lifecycle, text: "权限模式：沿用 Agent 默认（未切换）")
+        case .manual where InvocationFormatting.requiresManualPermissionApproval(for: withSession.target):
+            guard let approvalConfigurable = session as? any ApprovalModeConfigurable else {
                 await failInvocation(
                     invocationID: id,
                     error: GatewayError(code: .permissionModeUnavailable, message: "目标 Agent 不支持手动权限审批模式")
@@ -152,7 +156,14 @@ extension InvocationCoordinator {
             }
             let modeID: String
             do {
-                modeID = try await approvalConfigurable.enableClientApprovalMode(sessionID: sessionID)
+                guard let appliedModeID = try await approvalConfigurable.applyApprovalMode(sessionID: sessionID, selection: .manual),
+                      !appliedModeID.isEmpty else {
+                    throw GatewayError(
+                        code: .permissionModeUnavailable,
+                        message: "目标 Agent 未返回手动权限审批模式"
+                    )
+                }
+                modeID = appliedModeID
             } catch let error as GatewayError {
                 let modeError: GatewayError
                 if error.code == .permissionModeUnavailable {
@@ -180,6 +191,58 @@ extension InvocationCoordinator {
             markInvocationActivity(id)
             await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（手动审批）")
             guard isActiveInvocation(id) else { return }
+        case .mode(let requestedModeID):
+            guard let approvalConfigurable = session as? any ApprovalModeConfigurable else {
+                await failInvocation(
+                    invocationID: id,
+                    error: GatewayError(
+                        code: .permissionModeUnavailable,
+                        message: "目标 Agent 不支持切换审批模式：\(requestedModeID)"
+                    )
+                )
+                return
+            }
+            let modeID: String
+            do {
+                guard let appliedModeID = try await approvalConfigurable.applyApprovalMode(
+                    sessionID: sessionID,
+                    selection: .mode(requestedModeID)
+                ) else {
+                    throw GatewayError(
+                        code: .permissionModeUnavailable,
+                        message: "切换审批模式失败：目标 Agent 未返回生效的模式"
+                    )
+                }
+                modeID = appliedModeID
+            } catch let error as GatewayError {
+                let modeError: GatewayError
+                if error.code == .permissionModeUnavailable {
+                    modeError = error
+                } else {
+                    modeError = GatewayError(
+                        code: .permissionModeUnavailable,
+                        message: "切换审批模式失败：\(error.message)",
+                        stderrTail: error.stderrTail
+                    )
+                }
+                await failInvocation(invocationID: id, error: modeError)
+                return
+            } catch {
+                await failInvocation(
+                    invocationID: id,
+                    error: GatewayError(
+                        code: .permissionModeUnavailable,
+                        message: "切换审批模式失败：\(error.localizedDescription)"
+                    )
+                )
+                return
+            }
+            guard isActiveInvocation(id) else { return }
+            markInvocationActivity(id)
+            await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（自定义）")
+            guard isActiveInvocation(id) else { return }
+        case .manual:
+            break
         }
 
         // 4.5 模型配置：显式指定 → session/set_config_option；默认 → 采用 Agent 上报的 currentModel

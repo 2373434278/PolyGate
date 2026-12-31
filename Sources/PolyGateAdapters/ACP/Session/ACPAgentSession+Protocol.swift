@@ -177,29 +177,80 @@ extension ACPAgentSession {
             effective.currentModeID = modeConfiguration?.currentModeID
         }
         modeConfiguration = effective
+        let options = effective.options.map { ApprovalModeOption(id: $0.id, name: $0.name) }
         return AgentObservedInfo(
             modes: effective.options.isEmpty ? nil : effective.options.map(\.id),
+            modeOptions: options.isEmpty ? nil : options,
             currentMode: effective.currentModeID
         )
     }
 
-    /// 按策略表将当前 Agent 切换到需要客户端逐次审批的手动权限模式，并返回选中的模式 id。
-    public func enableClientApprovalMode(sessionID: String) async throws -> String {
-        guard let policy = permissionModePolicy, policy.requiresManualApprovalMode, let expectedModeID = policy.modeID else {
-            throw GatewayError(
-                code: .permissionModeUnavailable,
-                message: "目标 Agent 不支持手动权限审批模式"
+    /// 按选择切换当前会话的审批/权限模式，并返回实际生效的模式 id。
+    ///
+    /// `.agentDefault` 不发送任何 ACP 请求并返回 nil；`.manual` 仅对策略表声明支持手动审批的 Agent 生效；
+    /// `.mode(id)` 切换到 Agent 在 `configOptions`/`modes` 中上报的指定模式。
+    public func applyApprovalMode(sessionID: String, selection: ApprovalMode) async throws -> String? {
+        switch selection {
+        case .agentDefault:
+            return nil
+        case .manual:
+            guard let policy = permissionModePolicy,
+                  policy.requiresManualApprovalMode,
+                  let expectedModeID = policy.modeID else {
+                throw GatewayError(
+                    code: .permissionModeUnavailable,
+                    message: "目标 Agent 不支持手动权限审批模式"
+                )
+            }
+            if let versionError = ACPModeConfigurationParser.approvalModeVersionError(policy: policy, observedInfo: observedInfo) {
+                throw versionError
+            }
+            return try await switchApprovalMode(
+                sessionID: sessionID,
+                selection: .manual,
+                expectedModeID: expectedModeID,
+                policy: policy
+            )
+        case .mode(let rawModeID):
+            let modeID = rawModeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !modeID.isEmpty else {
+                throw GatewayError(
+                    code: .permissionModeUnavailable,
+                    message: "审批模式不能为空"
+                )
+            }
+            if let versionError = ACPModeConfigurationParser.approvalModeVersionError(
+                policy: permissionModePolicy,
+                selection: .mode(modeID),
+                observedInfo: observedInfo
+            ) {
+                throw versionError
+            }
+            return try await switchApprovalMode(
+                sessionID: sessionID,
+                selection: .mode(modeID),
+                expectedModeID: modeID,
+                policy: permissionModePolicy
             )
         }
-        if let versionError = ACPModeConfigurationParser.approvalModeVersionError(policy: policy, observedInfo: observedInfo) {
-            throw versionError
-        }
+    }
+
+    /// 执行 ACP 模式切换请求并校验响应；供 `.manual` 与 `.mode(id)` 共用。
+    private func switchApprovalMode(
+        sessionID: String,
+        selection: ApprovalMode,
+        expectedModeID: String,
+        policy: PermissionModePolicy?
+    ) async throws -> String {
         guard let configuration = modeConfiguration,
-              let selected = ACPModeConfigurationParser.approvalModeOption(in: configuration.options, expectedModeID: expectedModeID) else {
-            throw GatewayError(
-                code: .permissionModeUnavailable,
-                message: "目标 Agent 未提供手动权限审批模式 \(expectedModeID)"
-            )
+              let selected = ACPModeConfigurationParser.approvalModeOption(
+                  in: configuration.options,
+                  expectedModeID: expectedModeID
+              ) else {
+            let message = selection == .manual
+                ? "目标 Agent 未提供手动权限审批模式 \(expectedModeID)"
+                : "目标 Agent 未提供审批模式 \(expectedModeID)"
+            throw GatewayError(code: .permissionModeUnavailable, message: message)
         }
         let method: String
         let params: JsonValue
@@ -222,7 +273,7 @@ extension ACPAgentSession {
             params: params,
             rpcErrorCode: .permissionModeUnavailable
         )
-        let expectedConfigID = configuration.configID ?? policy.configID
+        let expectedConfigID = configuration.configID ?? policy?.configID
         let responseConfig = try ACPModeConfigurationParser.validateModeSwitchResponse(
             result: ACPWireCodec.foundationObject(from: result),
             method: method,
@@ -233,9 +284,10 @@ extension ACPAgentSession {
             _ = applyModeConfiguration(responseConfig)
         }
         modeConfiguration?.currentModeID = selected.id
-        let modeIDs = modeConfiguration?.options.map(\.id) ?? []
+        let options = (modeConfiguration?.options ?? []).map { ApprovalModeOption(id: $0.id, name: $0.name) }
         let observed = AgentObservedInfo(
-            modes: modeIDs.isEmpty ? nil : modeIDs,
+            modes: options.isEmpty ? nil : options.map(\.id),
+            modeOptions: options.isEmpty ? nil : options,
             currentMode: selected.id
         )
         let merged = (observedInfo ?? AgentObservedInfo()).merging(observed)

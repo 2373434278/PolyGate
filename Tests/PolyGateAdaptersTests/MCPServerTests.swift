@@ -6,6 +6,20 @@ import PolyGateTestSupport
 @testable import PolyGateCore
 import PolyGateDomain
 
+private actor StaticObservedInfoProvider: InvocationObserving {
+    private let infos: [String: AgentObservedInfo]
+
+    init(_ infos: [String: AgentObservedInfo]) {
+        self.infos = infos
+    }
+
+    func observedInfo(agentID: String) async -> AgentObservedInfo? {
+        infos[agentID]
+    }
+
+    func cancel(invocationID: String) async {}
+}
+
 final class MCPServerTests: XCTestCase {
     private func callToolTuple(
         _ client: Client,
@@ -104,7 +118,7 @@ final class MCPServerTests: XCTestCase {
         let callSchema = try jsonObject(from: callTool.inputSchema)
         XCTAssertEqual(callSchema["type"] as? String, "object")
         let properties = try XCTUnwrap(callSchema["properties"] as? [String: Any])
-        XCTAssertEqual(Set(properties.keys), ["agent", "prompt", "cwd", "model"])
+        XCTAssertEqual(Set(properties.keys), ["agent", "prompt", "cwd", "model", "approval_mode"])
 
         let agentProperty = try XCTUnwrap(properties["agent"] as? [String: Any])
         XCTAssertEqual(agentProperty["type"] as? String, "string")
@@ -122,6 +136,10 @@ final class MCPServerTests: XCTestCase {
         let modelProperty = try XCTUnwrap(properties["model"] as? [String: Any])
         XCTAssertEqual(modelProperty["type"] as? String, "string")
         XCTAssertEqual(modelProperty["description"] as? String, "Optional model id advertised by the target agent; defaults to the target agent default model")
+
+        let approvalModeProperty = try XCTUnwrap(properties["approval_mode"] as? [String: Any])
+        XCTAssertEqual(approvalModeProperty["type"] as? String, "string")
+        XCTAssertFalse((approvalModeProperty["description"] as? String ?? "").isEmpty)
 
         XCTAssertEqual(callSchema["required"] as? [String], ["agent", "prompt"])
         XCTAssertEqual(callSchema["additionalProperties"] as? Bool, false)
@@ -157,9 +175,17 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(externalItems.compactMap { $0["id"] as? String }, [alpha.id, alpha2.id, zeta.id])
         XCTAssertEqual(externalItems.compactMap { $0["name"] as? String }, ["Alpha", "Alpha", "Zeta"])
         for item in externalItems {
-            XCTAssertEqual(Set(item.keys), ["id", "name", "model", "models"], "元素固定为 {id, name, model, models}")
+            XCTAssertEqual(
+                Set(item.keys),
+                ["id", "name", "model", "models", "approvalMode", "modes", "modeOptions", "currentMode"],
+                "元素固定为完整字段集合"
+            )
             XCTAssertTrue(item["model"] is NSNull, "未观察的 Agent 默认模型为 null")
             XCTAssertEqual(item["models"] as? [String], [], "未上报模型的 Agent 返回空数组")
+            XCTAssertEqual(item["approvalMode"] as? String, "manual", "默认配置的审批模式为 manual")
+            XCTAssertEqual(item["modes"] as? [String], [], "未观测模式时 modes 为空数组")
+            XCTAssertEqual((item["modeOptions"] as? [Any])?.count, 0, "未观测模式时 modeOptions 为空数组")
+            XCTAssertTrue(item["currentMode"] is NSNull, "未观测当前模式时 currentMode 为 null")
         }
 
         // 内部调用者（短期 token 绑定 agent=alpha）：排除自身
@@ -226,6 +252,100 @@ final class MCPServerTests: XCTestCase {
 
         await agentClient.disconnect()
         await externalClient.disconnect()
+    }
+
+    func testListAgentsIncludesApprovalModeAndObservedModeDetails() async throws {
+        let agent = AgentConfig(
+            id: "00000000-0000-4000-8000-000000000005",
+            name: "Claude",
+            command: "claude-agent-acp",
+            arguments: [],
+            libraryId: "acp-claude",
+            approvalMode: .mode("acceptEdits")
+        )
+        let observed = AgentObservedInfo(
+            modes: ["default", "acceptEdits"],
+            modeOptions: [
+                ApprovalModeOption(id: "default", name: "Default"),
+                ApprovalModeOption(id: "acceptEdits", name: "Edit")
+            ],
+            currentMode: "acceptEdits"
+        )
+        let registry = FakeAgentRegistry([agent])
+        let coordinator = StaticObservedInfoProvider([agent.id: observed])
+        let result = await MCPToolExecutor.handleListAgents(
+            caller: .external,
+            registry: registry,
+            coordinator: coordinator
+        )
+        XCTAssertEqual(result.isError, false)
+        let items = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(textOf(result.content).utf8)) as? [[String: Any]]
+        )
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item["approvalMode"] as? String, "mode:acceptEdits")
+        XCTAssertEqual(item["modes"] as? [String], ["default", "acceptEdits"])
+        XCTAssertEqual(item["currentMode"] as? String, "acceptEdits")
+        let options = try XCTUnwrap(item["modeOptions"] as? [[String: Any]])
+        XCTAssertEqual(options.compactMap { $0["id"] as? String }, ["default", "acceptEdits"])
+        XCTAssertEqual(options.compactMap { $0["name"] as? String }, ["Default", "Edit"])
+        XCTAssertTrue(item["model"] is NSNull)
+        XCTAssertEqual(item["models"] as? [String], [])
+    }
+
+    func testApprovalModePolicyAllowsOnlyPolicyModeForProtectedAgents() {
+        let protected = AgentConfig(
+            name: "Claude",
+            command: "claude-agent-acp",
+            arguments: [],
+            libraryId: "acp-claude"
+        )
+        XCTAssertNil(MCPToolExecutor.approvalModePolicyError(nil, target: protected))
+        XCTAssertNil(MCPToolExecutor.approvalModePolicyError(.manual, target: protected))
+        XCTAssertNil(MCPToolExecutor.approvalModePolicyError(.mode("default"), target: protected))
+        XCTAssertNotNil(MCPToolExecutor.approvalModePolicyError(.agentDefault, target: protected))
+        XCTAssertNotNil(MCPToolExecutor.approvalModePolicyError(.mode("acceptEdits"), target: protected))
+
+        let codex = AgentConfig(name: "Codex", command: "codex-acp", arguments: [])
+        XCTAssertNil(MCPToolExecutor.approvalModePolicyError(.mode("read-only"), target: codex))
+        XCTAssertNotNil(MCPToolExecutor.approvalModePolicyError(.mode("workspace-write"), target: codex))
+
+        let plain = makeTestAgent(name: "Plain", command: "/bin/true")
+        XCTAssertNil(MCPToolExecutor.approvalModePolicyError(.agentDefault, target: plain))
+        XCTAssertNil(MCPToolExecutor.approvalModePolicyError(.mode("auto"), target: plain))
+    }
+
+    func testManualPolicyAgentRejectsWeakeningApprovalModeOverridesBeforeInvocation() async throws {
+        let protected = AgentConfig(
+            id: "00000000-0000-4000-8000-000000000006",
+            name: "Claude",
+            command: "claude-agent-acp",
+            arguments: [],
+            libraryId: "acp-claude",
+            approvalMode: .manual
+        )
+        let harness = try await MCPHarness.start(
+            agents: [protected],
+            behaviors: [protected.id: .echo(prefix: "echo: ")]
+        )
+        addTeardownBlock { await harness.stop() }
+        let (client, transport) = harness.newClient(token: harness.ingressToken)
+        _ = try await client.connect(transport: transport)
+
+        for override in ["agent-default", "mode:acceptEdits", "mode:bypassPermissions"] {
+            let result = try await callToolTuple(client, "polygate_call_agent", [
+                "agent": .string(protected.id),
+                "prompt": .string("ping"),
+                "approval_mode": .string(override)
+            ])
+            XCTAssertEqual(result.isError, true, "覆盖 \(override) 应被拒绝")
+            let text = textOf(result.content)
+            XCTAssertTrue(text.hasPrefix("PERMISSION_MODE_UNAVAILABLE: "), text)
+            XCTAssertTrue(text.contains("不允许 MCP 调用方"), text)
+        }
+        let sessionCount = await harness.factory.sessions.count
+        XCTAssertEqual(sessionCount, 0, "被拒绝的覆盖不应启动会话")
+        await client.disconnect()
     }
 
     // MARK: - 非法参数 → JSON-RPC -32602
@@ -302,6 +422,27 @@ final class MCPServerTests: XCTestCase {
                 "model": .int(1)
             ])
         }
+        await assertInvalidParams {
+            _ = try await self.callToolTuple(client, "polygate_call_agent", [
+                "agent": .string(agent.id),
+                "prompt": .string("ping"),
+                "approval_mode": .int(1)
+            ])
+        }
+        await assertInvalidParams {
+            _ = try await self.callToolTuple(client, "polygate_call_agent", [
+                "agent": .string(agent.id),
+                "prompt": .string("ping"),
+                "approval_mode": .string("unknown-mode")
+            ])
+        }
+        await assertInvalidParams {
+            _ = try await self.callToolTuple(client, "polygate_call_agent", [
+                "agent": .string(agent.id),
+                "prompt": .string("ping"),
+                "approval_mode": .string("mode:")
+            ])
+        }
         // list_agents 不接受参数
         await assertInvalidParams {
             _ = try await self.callToolTuple(client, "polygate_list_agents", ["x": .int(1)])
@@ -311,6 +452,43 @@ final class MCPServerTests: XCTestCase {
             _ = try await self.callToolTuple(client, "unknown_tool", nil)
         }
         await client.disconnect()
+    }
+
+    func testParseCallArgumentsAcceptsApprovalModeAndDefaultsToInherit() throws {
+        let parsed = try MCPToolExecutor.parseCallArguments([
+            "agent": .string("agent-1"),
+            "prompt": .string("ping")
+        ])
+        XCTAssertNil(parsed.approvalMode)
+        XCTAssertNil(parsed.model)
+
+        let manual = try MCPToolExecutor.parseCallArguments([
+            "agent": .string("agent-1"),
+            "prompt": .string("ping"),
+            "approval_mode": .string("manual")
+        ])
+        XCTAssertEqual(manual.approvalMode, .manual)
+
+        let agentDefault = try MCPToolExecutor.parseCallArguments([
+            "agent": .string("agent-1"),
+            "prompt": .string("ping"),
+            "approval_mode": .string("agent-default")
+        ])
+        XCTAssertEqual(agentDefault.approvalMode, .agentDefault)
+
+        let custom = try MCPToolExecutor.parseCallArguments([
+            "agent": .string("agent-1"),
+            "prompt": .string("ping"),
+            "approval_mode": .string("mode:acceptEdits")
+        ])
+        XCTAssertEqual(custom.approvalMode, .mode("acceptEdits"))
+        XCTAssertEqual(custom.approvalMode?.rawValue, "mode:acceptEdits")
+
+        XCTAssertThrowsError(try MCPToolExecutor.parseCallArguments([
+            "agent": .string("agent-1"),
+            "prompt": .string("ping"),
+            "approval_mode": .string("mode:   ")
+        ]))
     }
 
     // MARK: - 业务错误 isError 文本

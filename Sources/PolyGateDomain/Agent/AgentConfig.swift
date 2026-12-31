@@ -18,6 +18,8 @@ public struct AgentConfig: Codable, Sendable, Equatable, Hashable, Identifiable 
     public var icon: String?
     /// 若该 Agent 来自联网资源库安装，记录资源 id（如 `acp-claude`）；手动登记为 nil。
     public var libraryId: String?
+    /// 新调用默认使用的审批模式；调用方可用单次调用的选择覆盖。
+    public var approvalMode: ApprovalMode
 
     /// 创建 Agent 配置；默认启用并生成新的小写 UUID 作为 `id`。
     public init(
@@ -28,7 +30,8 @@ public struct AgentConfig: Codable, Sendable, Equatable, Hashable, Identifiable 
         environment: [String: String] = [:],
         enabled: Bool = true,
         icon: String? = nil,
-        libraryId: String? = nil
+        libraryId: String? = nil,
+        approvalMode: ApprovalMode = .manual
     ) {
         self.id = id
         self.name = name
@@ -38,11 +41,12 @@ public struct AgentConfig: Codable, Sendable, Equatable, Hashable, Identifiable 
         self.enabled = enabled
         self.icon = icon
         self.libraryId = libraryId
+        self.approvalMode = approvalMode
     }
 
     /// JSON 编解码字段键；解码时 `arguments`/`environment`/`enabled` 缺失使用默认值。
     private enum CodingKeys: String, CodingKey {
-        case id, name, command, arguments, environment, enabled, icon, libraryId
+        case id, name, command, arguments, environment, enabled, icon, libraryId, approvalMode
     }
 
     /// 容错解码：仅 `id`/`name`/`command` 必填，其余字段缺失时回退默认值。
@@ -56,6 +60,8 @@ public struct AgentConfig: Codable, Sendable, Equatable, Hashable, Identifiable 
         self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         self.icon = try container.decodeIfPresent(String.self, forKey: .icon)
         self.libraryId = try container.decodeIfPresent(String.self, forKey: .libraryId)
+        // 容错解码：非法 approvalMode 回退手动审批，避免单个字段错误导致整个 agents.json 被判损坏。
+        self.approvalMode = (try? container.decode(ApprovalMode.self, forKey: .approvalMode)) ?? .manual
     }
 
     /// 生成小写 UUID 字符串。

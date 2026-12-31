@@ -325,14 +325,14 @@ final class ACPTransportTests: XCTestCase {
         let sessionID = try await withTimeout(seconds: 20) { try await session.newSession(cwd: cwd, mcpServers: []) }
         XCTAssertFalse(sessionID.isEmpty)
 
-        guard let configurable = session as? any PermissionApprovalModeConfigurable else {
-            XCTFail("ACPAgentSession 应实现 PermissionApprovalModeConfigurable")
+        guard let configurable = session as? any ApprovalModeConfigurable else {
+            XCTFail("ACPAgentSession 应实现 ApprovalModeConfigurable")
             await session.shutdown()
             reader.cancel()
             return
         }
         let modeID = try await withTimeout(seconds: 20) {
-            try await configurable.enableClientApprovalMode(sessionID: sessionID)
+            try await configurable.applyApprovalMode(sessionID: sessionID, selection: .manual)
         }
         XCTAssertEqual(modeID, "default")
 

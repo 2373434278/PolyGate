@@ -45,6 +45,28 @@ enum ACPModeConfigurationParser {
         return nil
     }
 
+    /// 按审批模式选择校验策略要求的最低 Agent 版本。
+    ///
+    /// `manual` 与 `mode:<policy modeID>` 都会切换到策略声明的受保护模式，必须执行版本守卫；
+    /// `agent-default` 与其他自定义模式不适用该守卫。
+    static func approvalModeVersionError(
+        policy: PermissionModePolicy?,
+        selection: ApprovalMode,
+        observedInfo: AgentObservedInfo?
+    ) -> GatewayError? {
+        guard let policy else { return nil }
+        switch selection {
+        case .manual:
+            return approvalModeVersionError(policy: policy, observedInfo: observedInfo)
+        case .mode(let rawModeID):
+            let modeID = rawModeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !modeID.isEmpty, modeID == policy.modeID else { return nil }
+            return approvalModeVersionError(policy: policy, observedInfo: observedInfo)
+        case .agentDefault:
+            return nil
+        }
+    }
+
     /// 从 `configOptions` 数组（或单个配置项对象）中解析模型项。
     static func parseModelConfig(_ result: [String: Any]) -> ModelConfigParseResult? {
         let candidates: [[String: Any]]
@@ -176,7 +198,7 @@ enum ACPModeConfigurationParser {
         )
     }
 
-    /// 按策略表指定的模式 id 精确选择审批模式选项；缺失或只有显示名相似时返回 `nil`。
+    /// 按模式 id 精确选择审批模式选项；缺失或只有显示名相似时返回 `nil`。
     static func approvalModeOption(
         in options: [ACPModeConfiguration.Option],
         expectedModeID: String
@@ -209,14 +231,14 @@ enum ACPModeConfigurationParser {
         func mismatch(_ actual: String?) -> GatewayError {
             GatewayError(
                 code: .permissionModeUnavailable,
-                message: "切换手动权限审批模式失败：Agent 返回当前模式 \(actual ?? "空")（期望 \(expectedMode)）"
+                message: "切换审批模式失败：Agent 返回当前模式 \(actual ?? "空")（期望 \(expectedMode)）"
             )
         }
         if method == "session/set_config_option" {
             guard let parsed, let actual = parsed.currentModeID, !actual.isEmpty else {
                 throw GatewayError(
                     code: .permissionModeUnavailable,
-                    message: "切换手动权限审批模式失败：Agent 响应未返回模式配置（期望 \(expectedMode)）"
+                    message: "切换审批模式失败：Agent 响应未返回模式配置（期望 \(expectedMode)）"
                 )
             }
             guard actual == expectedMode else { throw mismatch(actual) }
