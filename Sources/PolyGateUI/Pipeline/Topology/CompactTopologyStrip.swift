@@ -52,9 +52,7 @@ struct CompactTopologyStrip: View {
     private func routeButton(_ route: TopologyGraph.Route) -> some View {
         let tone = toneColor(route.tone)
         Button {
-            if let invocationID = route.invocationID {
-                onSelectInvocation(invocationID)
-            }
+            onSelectInvocation(route.invocationID)
         } label: {
             HStack(spacing: 6) {
                 HStack(spacing: 5) {
@@ -117,7 +115,6 @@ struct CompactTopologyStrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(route.invocationID == nil)
         .help(PGI18n.t("status_bar_route_help"))
         .accessibilityLabel(accessibilityLabel(for: route))
     }

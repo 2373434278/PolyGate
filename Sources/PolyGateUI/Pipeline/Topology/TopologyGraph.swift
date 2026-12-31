@@ -151,8 +151,8 @@ struct TopologyGraph: Equatable {
         let waiting: Int
         /// 失败或取消调用数。
         let failed: Int
-        /// 点击路由时优先选中的活动调用（否则为最近一次调用）。
-        let invocationID: String?
+        /// 点击路由时优先选中的活动调用（否则为最近一次调用）；路由由至少一次调用聚合而来，始终存在。
+        let invocationID: String
 
         /// 路由色调：运行 > 等待 > 失败 > 空闲（与 `Edge.tone` 一致）。
         var tone: Tone {
@@ -268,7 +268,8 @@ struct TopologyGraph: Equatable {
                     callerName: caller.name,
                     callerIsAgent: callerIsAgent,
                     agentID: agentID,
-                    agentName: agent.name
+                    agentName: agent.name,
+                    firstInvocationID: snapshot.id
                 )
                 routeAccs[routeKey] = created
                 return created
@@ -456,16 +457,26 @@ private final class TopoRouteAcc {
     let agentID: String
     /// 首个快照解析出的目标 Agent 名称。
     let agentName: String
+    /// 首次创建该路由时的调用 ID，作为尚无活跃/最近记录时的回退导航目标。
+    let firstInvocationID: String
     /// 复用连线聚合器维护计数与活跃调用优先逻辑。
     private let edge: TopoEdgeAcc
 
-    /// 创建路由聚合器并初始化首个快照的端点名称。
-    init(callerID: String, callerName: String, callerIsAgent: Bool, agentID: String, agentName: String) {
+    /// 创建路由聚合器并初始化首个快照的端点名称与调用 ID。
+    init(
+        callerID: String,
+        callerName: String,
+        callerIsAgent: Bool,
+        agentID: String,
+        agentName: String,
+        firstInvocationID: String
+    ) {
         self.callerID = callerID
         self.callerName = callerName
         self.callerIsAgent = callerIsAgent
         self.agentID = agentID
         self.agentName = agentName
+        self.firstInvocationID = firstInvocationID
         self.edge = TopoEdgeAcc(from: callerID, to: agentID)
     }
 
@@ -487,7 +498,7 @@ private final class TopoRouteAcc {
             running: edge.running,
             waiting: edge.waiting,
             failed: edge.failed,
-            invocationID: edge.edge.invocationID
+            invocationID: edge.activeInvocationID ?? edge.lastInvocationID ?? firstInvocationID
         )
     }
 }
