@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & publish release (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLIST_VERSION="$(plutil -extract CFBundleShortVersionString raw Support/Info.plist)"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${PLIST_VERSION}"
+          fi
+          echo "Resolved tag: $TAG"
+          echo "Info.plist version: $PLIST_VERSION"
+          if [[ "$TAG" != "v${PLIST_VERSION}" ]]; then
+            echo "::error::Release tag '${TAG}' does not match Support/Info.plist CFBundleShortVersionString '${PLIST_VERSION}'. Update Support/Info.plist or push tag v${PLIST_VERSION}."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${PLIST_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${GITHUB_RUN_NUMBER:-1}" >> "$GITHUB_OUTPUT"
+
+      - name: Show toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+          uname -m
+
+      - name: Build
+        run: swift build --product PolyGate
+
+      - name: Test
+        env:
+          POLYGATE_RUN_REAL_AGENT_TESTS: "0"
+        run: swift test
+
+      - name: Package universal app
+        run: |
+          bash scripts/package-app.sh \
+            --version "${{ steps.version.outputs.version }}" \
+            --build "${{ steps.version.outputs.build }}"
+
+      - name: Verify packaged app
+        run: |
+          set -euo pipefail
+          APP="dist/PolyGate.app"
+          test -d "$APP"
+          test -x "$APP/Contents/MacOS/PolyGate"
+          ARCHS="$(lipo -archs "$APP/Contents/MacOS/PolyGate")"
+          echo "Architectures: $ARCHS"
+          case "$ARCHS" in *arm64*) ;; *) echo "missing arm64"; exit 1 ;; esac
+          case "$ARCHS" in *x86_64*) ;; *) echo "missing x86_64"; exit 1 ;; esac
+          codesign --verify --deep --strict "$APP"
+          plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist"
+          test -f dist/SHA256SUMS.txt
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: PolyGate-release-${{ steps.version.outputs.tag }}
+          path: |
+            dist/PolyGate-*-macos-universal.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET="dist/PolyGate-${VERSION}-macos-universal.zip"
+          CHECKSUMS="dist/SHA256SUMS.txt"
+          test -f "$ASSET"
+          test -f "$CHECKSUMS"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading assets with --clobber"
+            gh release upload "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --clobber
+          elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            if [[ "$TAG" == *-* ]]; then
+              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag --prerelease
+            else
+              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag
+            fi
+          else
+            if [[ "$TAG" == *-* ]]; then
+              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA" --prerelease
+            else
+              gh release create "$TAG" "$ASSET" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA"
+            fi
+          fi
