@@ -44,6 +44,8 @@ final class AppContainer {
     private var bootstrapTask: Task<Void, Never>?
     /// 防止运行时切换被并发触发：恢复流程或外部配置/限额应用进行中时拒绝后续调用。
     private var isSwitchingRuntime = false
+    /// 首次 bootstrap 尚未结束（含损坏配置恢复前）时为 true，更新安装闸门返回 false。
+    private var isBootstrapping = true
     /// 配置目录变化监听器；首次启动或恢复成功后创建。
     private var configWatcher: ConfigDirectoryWatcher?
     /// 配置目录变化防抖检查任务。
@@ -68,13 +70,18 @@ final class AppContainer {
             sourceBuilder: SourceBuildInstaller(managedDirectory: agentsDirectory),
             systemProbe: SystemAgentDetector(agentsDirectory: agentsDirectory)
         )
+        let updateService = GitHubAppUpdater(dataDirectory: dataDirectory)
         let model = AppModel(
             configProvider: store,
             dataDirectoryPath: store.dataDirectory.path,
             homeDirectoryPath: FileManager.default.homeDirectoryForCurrentUser.path,
-            libraryStore: libraryStore
+            libraryStore: libraryStore,
+            updateService: updateService
         )
         self.appModel = model
+        model.updateInstallGate = { [weak self] in
+            await self?.canInstallUpdateNow() ?? false
+        }
         AppDelegate.setAppearanceHandler { [weak model] in
             model?.applyStoredAppearanceToApplication()
         }
@@ -115,6 +122,17 @@ final class AppContainer {
                 canRecover: false
             )
         }
+        isBootstrapping = false
+        await appModel.updateController.start()
+    }
+
+    /// 是否可安全退出并安装更新：启动引导与运行时切换期间拒绝；无运行时视为空闲；
+    /// 有运行时则要求活动调用与预占名额均为 0（不检查网关是否运行）。
+    private func canInstallUpdateNow() async -> Bool {
+        guard !isBootstrapping, !isSwitchingRuntime else { return false }
+        guard let runtime else { return true }
+        let usage = await runtime.coordinator.concurrencyUsage()
+        return usage.active == 0 && usage.reserved == 0
     }
 
     /// 「恢复默认」：把损坏文件改名为 `<name>.corrupt-<timestamp>`，写默认值，重建运行时并启动网关。

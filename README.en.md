@@ -57,7 +57,7 @@ Register local ACP Agent commands, probe capabilities and models, edit icons and
 
 ### Settings
 
-Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JSON, short-lived token audit, limits, and data-file information:
+Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JSON, short-lived token audit, limits, data-file information, and application updates (current version, automatic update toggle, and Check for Updates):
 
 ![Settings screen](docs/screenshots/settings.png)
 
@@ -74,6 +74,7 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 - **Agents management**: Add, edit, and delete local Agents; probe versions, capabilities, and model lists; run `发起调用测试`; lock command editing and deletion while invocations are active.
 - **Online library**: Built-in catalog of 9 ACP Agents, 8 MCP Servers, and 5 documents with online sync, online configuration, and source-build installation flows.
 - **Desktop experience**: Single-window SwiftUI workbench, Simplified Chinese / English UI, auto / light / dark appearance, collapsible sidebar.
+- **Application updates**: Packaged apps query the latest stable GitHub Release after launch and every 24 hours; new versions are downloaded, verified, replaced in place, and relaunched automatically. Restart waits until no invocation is active. Settings shows the current version, an automatic-update toggle, and Check for Updates.
 
 ## Architecture and Flow
 
@@ -221,7 +222,7 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
    ```
 3. Open **Agents** and confirm the registered local Agent command works (for example, `/opt/homebrew/bin/claude-agent-acp`), or click "Add Agent". Model probing and pre-invocation prechecks validate the command and working directory.
 4. Add the MCP config above to an external MCP client (Claude Code, Codex, Cursor, or any client supporting Streamable HTTP). You can then call `polygate_list_agents` and `polygate_call_agent`.
-5. In the workbench **Pipeline**, inspect topology, sessions, timeline, and permission cards. In **Settings**, start/stop the gateway, change the port, verify tokens, and inspect the short-lived token audit.
+5. In the workbench **Pipeline**, inspect topology, sessions, timeline, and permission cards. In **Settings**, start/stop the gateway, change the port, verify tokens, inspect the short-lived token audit, view the current version, toggle automatic updates, or click Check for Updates.
 
 ### Data directory and portable runs
 
@@ -231,11 +232,23 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
   POLYGATE_DATA_DIR=/tmp/polygate-data swift run PolyGate
   ```
 - Directory permissions are `0700` and file permissions are `0600`; `config.json` stores `port`, `ingressToken`, and configurable limits (`limits`), while `agents.json` stores the array of registered Agents.
+- `updates/` stores staged update downloads, helper installer scripts, the install log, and the install result file.
+
+### Application Updates
+
+Packaged apps check shortly after launch and query the latest stable GitHub Release every 24 hours by default (skipping prereleases and drafts):
+
+- Only stable releases are used. Assets are fixed to `PolyGate-<version>-macos-universal.zip` and `SHA256SUMS.txt`, and asset URLs must use `https://github.com/...`.
+- After downloading, PolyGate verifies the zip SHA-256 against `SHA256SUMS.txt`; extracts with `/usr/bin/ditto` and checks the bundled `PolyGate.app` bundle id (`dev.polygate.app`), `CFBundleShortVersionString`, `LSMinimumSystemVersion`, current CPU architecture via `lipo`, and `codesign --verify --deep --strict`. No code from the downloaded package is executed during verification.
+- Once verified, the helper script starts only when no invocation is active: it waits up to 60 seconds for the old process to exit, backs up the original app in the target directory, copies and re-verifies the new app, replaces it in place, and relaunches automatically. On failure it rolls back, keeps the original app, and shows the failure reason in Settings after restart. Results are written to `updates/install-result.txt`: success is consumed and deleted by the new version; failure is retained to suppress automatic retries of that version.
+- Updates preserve the data directory (including `POLYGATE_DATA_DIR`). The app must live in a user-writable directory (for example `/Applications` or `~/Applications`) and must be a packaged build rather than a development build. Read-only locations and development builds disable automatic updates and show the reason; PolyGate never asks for an administrator password or elevates privileges.
+- Check for Updates in Settings runs the same flow immediately. Regardless of the automatic-update toggle, a newer version is downloaded, verified, installed, and relaunched. Automatic checks skip a version whose install previously failed; manual checks clear the failure marker and retry.
+- Versions `v0.1.1` and earlier have no updater and must be manually installed once using the `.pkg`/`.zip` before automatic updates work. Update integrity relies on HTTPS, the release's own `SHA256SUMS.txt`, and local signature verification, without Sparkle or an Apple Developer ID; publisher identity depends on GitHub repository permissions and TLS.
 
 ## CI and Releases
 
 - **CI (`.github/workflows/ci.yml`)**: Runs on pushes to `main`, pull requests, and manual dispatch. A GitHub-hosted `macos-15-intel` runner selects Xcode 26.3 (Swift 6.2.4), then runs `swift build` and `swift test`, and calls `scripts/package-app.sh` to produce the universal `.app`, zip, and `.pkg`. It verifies both architectures, ad-hoc signature, `.pkg` payload (app architectures, version, `/Applications` install location, license), and SHA-256, then uploads the build artifacts (kept for 7 days). The real `claude-agent-acp` integration test stays skipped in CI.
-- **Automatic releases (`.github/workflows/release.yml`)**: Runs when a `v*` tag is pushed or manually triggered. It first validates that the tag matches `CFBundleShortVersionString` in `Support/Info.plist` (the tag must be `v<version>`), runs build, tests, and universal packaging, then creates or updates the GitHub Release and uploads `PolyGate-<version>-macos-universal.pkg`, `PolyGate-<version>-macos-universal.zip`, and `SHA256SUMS.txt` (`CFBundleVersion` uses the GitHub Actions `run_number`). Tags containing `-` (such as `v0.2.0-beta.1`) are marked as prereleases automatically; `install.sh` installs the latest stable Release by default.
+- **Automatic releases (`.github/workflows/release.yml`)**: Runs when a `v*` tag is pushed or manually triggered. It first validates that the tag matches `CFBundleShortVersionString` in `Support/Info.plist` (the tag must be `v<version>`), runs build, tests, and universal packaging, then creates or updates the GitHub Release and uploads `PolyGate-<version>-macos-universal.pkg`, `PolyGate-<version>-macos-universal.zip`, and `SHA256SUMS.txt` (`CFBundleVersion` uses the GitHub Actions `run_number`). Tags containing `-` (such as `v0.2.0-beta.1`) are marked as prereleases automatically; `install.sh` and the built-in updater use the latest stable Release by default, and the updater verifies downloaded zips against its `SHA256SUMS.txt`.
 - **Publishing a new version**:
 
   ```bash
@@ -292,6 +305,7 @@ Before entering `InvocationCoordinator`, `polygate_call_agent` executes: `Target
 - The gateway uses plain HTTP and binds to loopback only; it is not suitable for cross-host access.
 - ACP Agents marked unsupported by the policy table are not forced into manual approval mode under `manual`; their permission behavior depends on the Agent implementation. Under `agent-default` no Agent is switched and permission behavior follows the Agent's own default configuration. Under `mode:<id>`, the id must be advertised by the target session, otherwise the invocation fails with `PERMISSION_MODE_UNAVAILABLE` before prompt.
 - The `.pkg` and `.app` provided in Releases are ad-hoc signed and not signed or notarized with an Apple Developer ID; if Gatekeeper warns, right-click and choose Open, allow the item in Privacy & Security, or remove the quarantine attribute.
+- Built-in updates support only stable GitHub Releases, require a packaged build with the updater in a user-writable location, and `v0.1.1` or earlier must manually install the first updater-enabled version. With ad-hoc signing, package integrity is guaranteed by HTTPS, `SHA256SUMS.txt`, and local `codesign --verify`, not by Apple Developer ID identity.
 - The real `claude-agent-acp` integration test is skipped by default; set the environment variable and install the executable to run it (see [Testing](#testing)).
 
 ## Package and Project Structure
@@ -357,12 +371,14 @@ PolyGate/
 │   │   ├── Gateway/               # GatewayError, GatewayConfig, GatewayLimits, CallerContext, MCPToolContracts, ProtocolFrame
 │   │   ├── Invocation/            # InvocationSnapshot, InvocationState, PipelineEvent, PrecheckReport, OutputBuffer, SessionItem
 │   │   ├── Permission/            # Permission, PermissionModePolicy
-│   │   └── Token/                 # TokenAuditRecord, ContextUsageSnapshot
+│   │   ├── Token/                 # TokenAuditRecord, ContextUsageSnapshot
+│   │   └── Update/                # AppVersion (x.y.z parsing and comparison)
 │   ├── PolyGateCore/              # Use-case orchestration and port abstractions
 │   │   ├── Invocation/            # InvocationCoordinator(+Run/+Lifecycle/+ModelSwitch/+Permissions), InvokeAgent, ports/runtime/formatting, AgentObservationProbeRunner
 │   │   ├── Library/               # LibraryPorts
 │   │   ├── Ports/                 # Ports.swift: AgentSession, ModelConfigurableSession, ApprovalModeConfigurable, AgentObservationProbing, ProtocolFrameReporting, AgentRegistry, TokenVaulting, PermissionResolving, GatewayHost ports
-│   │   └── Services/              # AgentFileStore, EventBus, PermissionBroker, TokenVault
+│   │   ├── Services/              # AgentFileStore, EventBus, PermissionBroker, TokenVault
+│   │   └── Update/                # AppUpdatePorts (AppUpdateServicing, UpdateRelease, StagedUpdate, etc.)
 │   ├── PolyGateAdapters/          # External system adapters and infrastructure
 │   │   ├── ACP/
 │   │   │   ├── Protocol/          # ACPFramingBuffer, ACPModeConfigurationParser, ACPPayloadMapper, ACPSubagentOwnership, ACPWireCodec, ACPProtocolFrameFormatter/Spool
@@ -370,9 +386,10 @@ PolyGate/
 │   │   ├── Config/                # AppPaths, AtomicFileStore, ConfigStore, JSONAgentRegistry
 │   │   ├── Infrastructure/        # SystemAgentProbe, SourceBuildInstaller, LibraryOnlineFetcher, LoginShellPath
 │   │   ├── MCP/                   # GatewayHost, MCPServerHost, MCPToolExecutor, MCPTools, IngressAuthenticator, GatewayHTTPProbe, HTTPShim, PortProbe
-│   │   └── Protocol/              # ProtocolFramePayload
+│   │   ├── Protocol/              # ProtocolFramePayload
+│   │   └── Update/                # GitHubReleaseClient, UpdateChecksums, UpdatePackageVerifier, UpdateInstaller, UpdateInstallHelperScript, GitHubAppUpdater, UpdateWorkspace
 │   ├── PolyGateUI/                # SwiftUI desktop interface
-│   │   ├── App/                   # State (AppModel+..., PipelineProjection, AppRuntime, UIModels), Views (RootView), Controllers (InvokeFlow, ModelCatalog, Preferences, TokenProbe)
+│   │   ├── App/                   # State (AppModel+..., PipelineProjection, AppRuntime, UIModels), Views (RootView), Controllers (InvokeFlow, ModelCatalog, Preferences, TokenProbe, UpdateController)
 │   │   ├── Agents/                # AgentsScreen, AgentCardView, AgentEditorSheet/State
 │   │   ├── Design/                # Theme, Controls, Content (MarkdownLiteView, CodeBlock, SyntaxHighlighting, DiffView), Permissions/PermissionBox
 │   │   ├── Library/               # Catalog (LibraryCatalog/Data), Models, State (LibraryStore, etc.), Views
@@ -401,6 +418,7 @@ PolyGate/
 - **`agents.json`**: Array of `AgentConfig`, each with `id` (UUID, immutable after creation), `name`, `command`, `arguments`, `environment`, `enabled`, `icon`, and `libraryId`.
 - The data directory can be overridden with `POLYGATE_DATA_DIR`; writes use temporary files + atomic replacement and are read back to verify. External edits to `config.json` or `agents.json` are validated and hot-reloaded; invalid writes are rejected and keep the current config.
 - The online library catalog snapshot contains 22 entries: 9 ACP Agents, 8 MCP Servers, and 5 documents. Agent icons come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); see `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`.
+- **`updates/`**: `staging/v<version>/` holds the downloaded zip and extracted app; `install-helper-<UUID>.sh`, `install.log`, and `install-result.txt` are created by the helper installer script. `install-result.txt` records the last install's `success`/`failure` outcome; success is read and deleted by the new version, while failure is retained to suppress automatic retries of the same version.
 
 ## Testing
 
@@ -421,6 +439,11 @@ swift test --filter ACPWireCodecTests
 swift test --filter ACPSubagentTransportTests
 swift test --filter SubagentSessionTests
 swift test --filter SubagentPresentationTests
+swift test --filter AppVersionTests
+swift test --filter UpdateControllerTests
+swift test --filter GitHubReleaseClientTests
+swift test --filter UpdatePackageVerifierTests
+swift test --filter UpdateInstallerTests
 
 # Real claude-agent-acp integration test (requires claude-agent-acp installed locally)
 POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAgentManualApprovalModeSelection

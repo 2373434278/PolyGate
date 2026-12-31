@@ -136,6 +136,8 @@ public final class AppModel {
 
     /// 配置读写提供者（「保存并启动」写配置、启动时读配置）。
     @ObservationIgnored public let configProvider: any GatewayConfigurationProviding
+    /// 更新服务（查询 GitHub 正式版、下载校验与安装辅助），由组合根注入。
+    @ObservationIgnored private let updateService: any AppUpdateServicing
     /// 应用数据目录路径（供资源库、恢复流程等使用）。
     @ObservationIgnored public let dataDirectoryPath: String
     /// 默认工作目录（模型探测与发起调用草稿使用）。
@@ -144,6 +146,8 @@ public final class AppModel {
     @ObservationIgnored public var recoveryHandler: (@MainActor () async -> Void)?
     /// 保存限额后由 Composition Root 注入的运行时重建流程；返回 nil 表示成功，否则返回可读失败原因。
     @ObservationIgnored public var limitsApplyHandler: (@MainActor () async -> String?)?
+    /// 自动退出前由 Composition Root 注入的安装闸门；返回 true 表示当前可安全安装并重启。
+    @ObservationIgnored public var updateInstallGate: (@MainActor () async -> Bool)?
     /// 已装配的运行时依赖；nil 表示尚未启动或运行时不可用。
     @ObservationIgnored var runtime: AppRuntime?
     /// 事件归约内部存储，持有快照、行、时间线等原始集合与修订号。
@@ -170,6 +174,28 @@ public final class AppModel {
     @ObservationIgnored private lazy var preferences: PreferencesController = {
         PreferencesController(
             defaults: self.defaults,
+            showToast: { [weak self] text, kind in self?.showToast(text, kind: kind) }
+        )
+    }()
+    /// 自动更新控制器（版本检查、暂存、等待空闲、安装重启与自动调度）。
+    @ObservationIgnored public lazy var updateController: UpdateController = {
+        UpdateController(
+            service: self.updateService,
+            defaults: self.defaults,
+            canInstallNow: { [weak self] in
+                guard let self else { return false }
+                return await self.canInstallUpdateNow()
+            },
+            requestRelaunch: {
+                // 必须脱离当前 MainActor 任务再调用 terminate：applicationShouldTerminate
+                // 返回 .terminateLater 后需要主 actor 运行收尾任务并回复系统，若在主 actor
+                // 任务内同步调用，嵌套等待循环会阻塞该任务而无法执行回复。
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated {
+                        NSApp.terminate(nil)
+                    }
+                }
+            },
             showToast: { [weak self] text, kind in self?.showToast(text, kind: kind) }
         )
     }()
@@ -232,9 +258,11 @@ public final class AppModel {
         runtime: AppRuntime? = nil,
         textFlushInterval: Duration = .milliseconds(50),
         defaults: UserDefaults = .standard,
-        libraryStore: LibraryStore
+        libraryStore: LibraryStore,
+        updateService: any AppUpdateServicing
     ) {
         self.configProvider = configProvider
+        self.updateService = updateService
         self.dataDirectoryPath = dataDirectoryPath
         self.homeDirectoryPath = homeDirectoryPath
         self.modelCatalog = ModelCatalogController(homeDirectoryPath: homeDirectoryPath)
@@ -392,6 +420,12 @@ public final class AppModel {
     }
 
     // MARK: - 装配与启动
+
+    /// 查询当前是否可安全退出并安装更新；只转发组合根注入的闸门，无闸门时返回 false。
+    public func canInstallUpdateNow() async -> Bool {
+        guard let updateInstallGate else { return false }
+        return await updateInstallGate()
+    }
 
     /// 安装运行时（首次启动或损坏文件恢复后）。
     public func install(runtime: AppRuntime) {

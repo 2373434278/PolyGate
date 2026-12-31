@@ -1,0 +1,349 @@
+import Foundation
+import Observation
+import PolyGateCore
+import PolyGateDomain
+
+/// 更新失败分类：服务查询/下载/校验失败，或安装辅助脚本记录的失败。
+public enum UpdateFailure: Equatable, Sendable {
+    /// 更新服务错误（网络、元数据、校验、安装启动等）。
+    case service(AppUpdateError)
+    /// 辅助脚本记录的安装失败及目标版本。
+    case install(UpdateInstallFailure, AppVersion)
+}
+
+/// 更新控制器对外展示状态。
+public enum UpdateState: Equatable, Sendable {
+    /// 尚未检查或已取消。
+    case idle
+    /// 正在查询 GitHub 最新版本。
+    case checking
+    /// 已是最新版本。
+    case upToDate(AppVersion)
+    /// 正在下载并校验更新包。
+    case preparing(AppVersion)
+    /// 更新包已就绪，等待进行中的调用结束。
+    case readyToInstall(AppVersion)
+    /// 正在安装并重启。
+    case installing(AppVersion)
+    /// 检查、下载或安装失败。
+    case failed(UpdateFailure)
+    /// 当前应用位置不支持自动更新。
+    case unsupported(UpdateInstallSupport)
+}
+
+/// 自动更新状态机：启动检查、手动检查、暂存等待空闲、安装重启，以及失败抑制与自动调度。
+///
+/// 任一时刻最多运行一个检查/下载/等待任务；自动检查发起的任务在关闭自动更新时取消并丢弃暂存，
+/// 手动“检查更新”发起的任务不受自动开关影响。
+@MainActor
+@Observable
+public final class UpdateController {
+    /// UserDefaults 中“自动更新”开关的持久化键。
+    public nonisolated static let automaticUpdatesKey = "PolyGate.update.automatic"
+
+    // MARK: - 可观察状态
+
+    /// 当前更新流程状态。
+    public private(set) var state: UpdateState
+    /// 自动更新开关的持久化值；不支持更新时对外恒为 `false` 且不覆盖已存值。
+    private var automaticEnabled: Bool
+
+    // MARK: - 只读元数据
+
+    /// 当前运行应用版本；开发构建为 `nil`。
+    public let currentVersion: AppVersion?
+    /// 当前应用位置支持的更新能力。
+    public let installSupport: UpdateInstallSupport
+
+    // MARK: - 非观察依赖与内部任务
+
+    @ObservationIgnored private let service: any AppUpdateServicing
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let canInstallNow: @MainActor @Sendable () async -> Bool
+    @ObservationIgnored private let requestRelaunch: @MainActor @Sendable () -> Void
+    @ObservationIgnored private let showToast: @MainActor @Sendable (String, ToastKind) -> Void
+    @ObservationIgnored private let initialCheckDelay: Duration
+    @ObservationIgnored private let automaticCheckInterval: Duration
+    @ObservationIgnored private let idlePollInterval: Duration
+    /// 自动检查调度任务（仅自动开启时存在）。
+    @ObservationIgnored private var schedulerTask: Task<Void, Never>?
+    /// 手动检查任务；参与 UI 可用性计算，故保留可观察性。
+    private var manualWorkTask: Task<Void, Never>?
+    /// 是否有检查/下载/等待/安装流程正在执行；参与 UI 可用性计算，故保留可观察性。
+    private var isOperationActive = false
+    /// 当前执行中的流程是否由自动检查发起。
+    @ObservationIgnored private var activeOperationIsAutomatic = false
+    /// 上次安装失败的目标版本（自动检查在版本未变化时不重复下载）。
+    @ObservationIgnored private var blockedVersion: AppVersion?
+    /// 与 `blockedVersion` 对应的失败代码。
+    @ObservationIgnored private var blockedFailure: UpdateInstallFailure?
+    /// `start()` 只执行一次。
+    @ObservationIgnored private var didStart = false
+
+    /// 创建控制器。
+    /// - Parameters:
+    ///   - service: 更新服务（生产为 `GitHubAppUpdater`；测试注入 fake）。
+    ///   - defaults: 持久化自动开关的 UserDefaults。
+    ///   - canInstallNow: 查询当前是否可安全退出更新（无引导、无运行时切换、无活动/预占调用）。
+    ///   - requestRelaunch: 发起进程退出（生产为 `NSApp.terminate(nil)`）。
+    ///   - showToast: 转发 toast 到界面模型。
+    ///   - initialCheckDelay: 启动后首次自动检查延迟，默认 3 秒。
+    ///   - automaticCheckInterval: 自动检查间隔，默认 24 小时。
+    ///   - idlePollInterval: 等待空闲安装时的轮询间隔，默认 500 毫秒。
+    public init(
+        service: any AppUpdateServicing,
+        defaults: UserDefaults,
+        canInstallNow: @escaping @MainActor @Sendable () async -> Bool,
+        requestRelaunch: @escaping @MainActor @Sendable () -> Void,
+        showToast: @escaping @MainActor @Sendable (String, ToastKind) -> Void,
+        initialCheckDelay: Duration = .seconds(3),
+        automaticCheckInterval: Duration = .seconds(86_400),
+        idlePollInterval: Duration = .milliseconds(500)
+    ) {
+        self.service = service
+        self.defaults = defaults
+        self.currentVersion = service.currentVersion
+        self.installSupport = service.installSupport
+        self.canInstallNow = canInstallNow
+        self.requestRelaunch = requestRelaunch
+        self.showToast = showToast
+        self.initialCheckDelay = initialCheckDelay
+        self.automaticCheckInterval = automaticCheckInterval
+        self.idlePollInterval = idlePollInterval
+        if defaults.object(forKey: Self.automaticUpdatesKey) == nil {
+            self.automaticEnabled = true
+        } else {
+            self.automaticEnabled = defaults.bool(forKey: Self.automaticUpdatesKey)
+        }
+        if service.installSupport == .supported {
+            self.state = .idle
+        } else {
+            self.state = .unsupported(service.installSupport)
+        }
+    }
+
+    // MARK: - 派生状态
+
+    /// 自动更新开关；不支持更新时对外恒为 `false`，修改委托给 `setAutomaticUpdatesEnabled`。
+    public var isAutoUpdateEnabled: Bool {
+        get {
+            installSupport == .supported ? automaticEnabled : false
+        }
+        set {
+            setAutomaticUpdatesEnabled(newValue)
+        }
+    }
+
+    /// 是否可发起手动检查：支持更新且当前不处于检查/准备/等待安装/安装中，且没有进行中的流程。
+    public var canCheckForUpdates: Bool {
+        guard installSupport == .supported, manualWorkTask == nil, !isOperationActive else {
+            return false
+        }
+        switch state {
+        case .checking, .preparing, .readyToInstall, .installing:
+            return false
+        case .idle, .upToDate, .failed, .unsupported:
+            return true
+        }
+    }
+
+    /// 是否可切换自动更新开关：不支持更新或正在安装时不可切换。
+    public var canToggleAutoUpdate: Bool {
+        guard installSupport == .supported else { return false }
+        if case .installing = state { return false }
+        return true
+    }
+
+    /// 是否处于进行中的更新流程（用于设置页进度指示）。
+    public var isWorking: Bool {
+        switch state {
+        case .checking, .preparing, .readyToInstall, .installing:
+            return true
+        case .idle, .upToDate, .failed, .unsupported:
+            return false
+        }
+    }
+
+    // MARK: - 启动
+
+    /// 应用启动时调用一次：读取上次安装结果、清理暂存并按开关启动自动调度。
+    public func start() async {
+        guard !didStart else { return }
+        didStart = true
+        guard installSupport == .supported, let current = currentVersion else {
+            state = .unsupported(installSupport == .supported ? .developmentBuild : installSupport)
+            return
+        }
+
+        if let result = await service.readInstallResult() {
+            switch result.outcome {
+            case .success:
+                if result.version == current {
+                    await service.clearInstallResult()
+                    state = .upToDate(result.version)
+                    showToast(
+                        PGI18n.pick(
+                            "已更新到 v\(result.version)",
+                            "Updated to v\(result.version)"
+                        ),
+                        .success
+                    )
+                } else {
+                    await service.clearInstallResult()
+                }
+            case .failure(let failure):
+                if result.version > current {
+                    blockedVersion = result.version
+                    blockedFailure = failure
+                    state = .failed(.install(failure, result.version))
+                } else {
+                    await service.clearInstallResult()
+                }
+            }
+        }
+
+        await service.discardPreparedUpdate()
+
+        if isAutoUpdateEnabled {
+            startAutomaticScheduler(initialDelay: initialCheckDelay)
+        }
+    }
+
+    // MARK: - 手动检查 / 自动开关
+
+    /// 手动“检查更新”：清除失败标记后查询并下载新版本；发现更新后同样自动安装并重启。
+    ///
+    /// 等待安装闸门期间会挂起，直到空闲、安装失败或被取消。当前不忙且支持更新时才执行。
+    public func checkForUpdates() async {
+        guard installSupport == .supported, canCheckForUpdates else { return }
+        await service.clearInstallResult()
+        blockedVersion = nil
+        blockedFailure = nil
+        guard !isOperationActive, manualWorkTask == nil else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performCheck(automatic: false)
+        }
+        manualWorkTask = task
+        await task.value
+        manualWorkTask = nil
+    }
+
+    /// 切换自动更新开关并持久化；关闭时取消自动调度及由自动检查发起的进行中流程。
+    /// - Parameter enabled: 是否开启自动更新。
+    public func setAutomaticUpdatesEnabled(_ enabled: Bool) {
+        guard installSupport == .supported, canToggleAutoUpdate else { return }
+        if enabled {
+            guard !automaticEnabled else { return }
+            automaticEnabled = true
+            defaults.set(true, forKey: Self.automaticUpdatesKey)
+            startAutomaticScheduler(initialDelay: isOperationActive ? automaticCheckInterval : .zero)
+        } else {
+            guard automaticEnabled else { return }
+            automaticEnabled = false
+            defaults.set(false, forKey: Self.automaticUpdatesKey)
+            let shouldCancelAutomaticOperation = isOperationActive && activeOperationIsAutomatic
+            schedulerTask?.cancel()
+            schedulerTask = nil
+            if shouldCancelAutomaticOperation {
+                state = .idle
+            }
+        }
+    }
+
+    // MARK: - 调度与流程
+
+    /// 启动自动检查调度任务；首次延迟结束后检查，之后按固定间隔循环。
+    private func startAutomaticScheduler(initialDelay: Duration) {
+        schedulerTask?.cancel()
+        schedulerTask = Task { @MainActor [weak self] in
+            var delay = initialDelay
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled, self.isAutoUpdateEnabled else { return }
+                if !self.isOperationActive, self.manualWorkTask == nil, self.canCheckForUpdates {
+                    await self.performCheck(automatic: true)
+                }
+                guard !Task.isCancelled, self.isAutoUpdateEnabled else { return }
+                delay = self.automaticCheckInterval
+            }
+        }
+    }
+
+    /// 一次检查/下载/等待/安装流程；自动与手动共用。
+    private func performCheck(automatic: Bool) async {
+        guard let current = currentVersion else {
+            state = .unsupported(installSupport == .supported ? .developmentBuild : installSupport)
+            return
+        }
+        isOperationActive = true
+        activeOperationIsAutomatic = automatic
+        defer {
+            isOperationActive = false
+            activeOperationIsAutomatic = false
+        }
+        state = .checking
+        do {
+            let latest = try await service.latestRelease()
+            try Task.checkCancellation()
+
+            if latest.version <= current {
+                if blockedVersion != nil {
+                    blockedVersion = nil
+                    blockedFailure = nil
+                    await service.clearInstallResult()
+                }
+                state = .upToDate(current)
+                return
+            }
+
+            if automatic, let blocked = blockedVersion {
+                if latest.version == blocked {
+                    state = .failed(.install(blockedFailure ?? .unknown, latest.version))
+                    return
+                }
+                if latest.version > blocked {
+                    await service.clearInstallResult()
+                    blockedVersion = nil
+                    blockedFailure = nil
+                    try Task.checkCancellation()
+                }
+            }
+
+            state = .preparing(latest.version)
+            let staged = try await service.stage(latest)
+            try Task.checkCancellation()
+            state = .readyToInstall(latest.version)
+
+            // 等待空闲：需要连续两次确认，避免检查与安装之间出现新的活动调用。
+            while true {
+                let idle = await canInstallNow()
+                try Task.checkCancellation()
+                if idle {
+                    let confirmed = await canInstallNow()
+                    try Task.checkCancellation()
+                    if confirmed { break }
+                }
+                try await Task.sleep(for: idlePollInterval)
+                try Task.checkCancellation()
+            }
+
+            state = .installing(latest.version)
+            try await service.install(staged, currentProcessID: getpid())
+            requestRelaunch()
+        } catch is CancellationError {
+            await service.discardPreparedUpdate()
+            state = .idle
+        } catch let error as AppUpdateError {
+            await service.discardPreparedUpdate()
+            state = .failed(.service(error))
+        } catch {
+            await service.discardPreparedUpdate()
+            state = .failed(.service(.io(String(describing: error))))
+        }
+    }
+}

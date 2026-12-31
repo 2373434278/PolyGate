@@ -1,0 +1,29 @@
+import XCTest
+import PolyGateDomain
+
+final class AppVersionTests: XCTestCase {
+    func testVersionComparisonOrdersComponentsNumerically() {
+        let older = AppVersion("v0.9.9")
+        let newer = AppVersion("v0.10.0")
+        XCTAssertNotNil(older)
+        XCTAssertNotNil(newer)
+        guard let older, let newer else { return }
+        XCTAssertTrue(newer > older)
+        XCTAssertFalse(newer == older)
+        XCTAssertEqual(AppVersion("v1.2.3"), AppVersion("1.2.3"))
+        XCTAssertEqual(AppVersion("  V1.2.3 ")?.description, "1.2.3")
+    }
+
+    func testVersionRejectsInvalidForms() {
+        XCTAssertNil(AppVersion("1.2"))
+        XCTAssertNil(AppVersion("1.2.3-beta.1"))
+        XCTAssertNil(AppVersion("1.2.x"))
+        XCTAssertNil(AppVersion("1.2.3.4"))
+        XCTAssertNil(AppVersion("1.02.3"))
+        XCTAssertNil(AppVersion("01.2.3"))
+        XCTAssertNil(AppVersion("v"))
+        XCTAssertNil(AppVersion(""))
+        XCTAssertNotNil(AppVersion("0.0.0"))
+        XCTAssertEqual(AppVersion("0.1.0")?.description, "0.1.0")
+    }
+}

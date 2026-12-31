@@ -26,6 +26,7 @@ struct SettingsScreen: View {
                 limitsCard
                 dataCard
                 preferencesCard
+                updateCard
             }
             .padding(.horizontal, 24)
             .padding(.top, 22)
@@ -686,6 +687,68 @@ struct SettingsScreen: View {
                 .animation(PGMotion.quick, value: model.language)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(PGI18n.t("language"))
+            }
+        }
+        .pgCard(padding: 16)
+    }
+
+    // MARK: - 应用更新
+
+    /// 应用更新卡片：当前版本、自动更新开关、状态文本与手动检查按钮。
+    private var updateCard: some View {
+        let controller = model.updateController
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(PGI18n.t("update_card_title"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PGTheme.ink)
+
+            HStack(alignment: .center, spacing: 16) {
+                Text(PGI18n.t("update_current_version"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(PGTheme.ink)
+                Spacer(minLength: 12)
+                Text(controller.currentVersionText)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(PGTheme.ink)
+                    .textSelection(.enabled)
+            }
+
+            prefRow(
+                title: PGI18n.t("update_auto_title"),
+                copy: PGI18n.t("update_auto_description")
+            ) {
+                Toggle(
+                    PGI18n.t("update_auto_title"),
+                    isOn: Binding(
+                        get: { controller.isAutoUpdateEnabled },
+                        set: { controller.setAutomaticUpdatesEnabled($0) }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .accessibilityLabel(PGI18n.t("update_auto_title"))
+                .disabled(!controller.canToggleAutoUpdate)
+            }
+
+            Rectangle()
+                .fill(PGTheme.border)
+                .frame(height: 1)
+
+            HStack(alignment: .center, spacing: 12) {
+                if controller.isWorking {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(controller.statusText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PGTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                Button(PGI18n.t("update_check_button")) {
+                    Task { await controller.checkForUpdates() }
+                }
+                .buttonStyle(PGSoftButtonStyle(compact: true))
+                .disabled(!controller.canCheckForUpdates)
             }
         }
         .pgCard(padding: 16)

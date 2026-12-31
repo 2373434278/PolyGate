@@ -57,7 +57,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 ### 设置
 
-网关启停、端口、入口地址与凭证、可一键复制的 MCP 配置 JSON、短期 Token 审计、限额与数据文件说明：
+网关启停、端口、入口地址与凭证、可一键复制的 MCP 配置 JSON、短期 Token 审计、限额、数据文件说明，以及应用更新（当前版本、自动更新开关与「检查更新」）：
 
 ![设置页面](docs/screenshots/settings.png)
 
@@ -74,6 +74,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 - **Agents 管理**：添加/编辑/删除本机 Agent，探测版本、能力与模型列表，提供 `发起调用测试`；活动调用期间锁定命令编辑与删除。
 - **联网资源库**：内置 10 个 ACP Agent、8 个 MCP Server、5 篇文档目录，支持在线同步、在线配置与源码构建安装流程。
 - **桌面体验**：SwiftUI 单窗口工作台，简体中文 / English 双语，自动 / 浅色 / 深色外观，可折叠侧栏。
+- **应用更新**：打包应用启动后及每 24 小时查询 GitHub 最新正式 Release，发现新版本后自动下载、校验、原位替换并重启；仅在无进行中调用时重启，设置页提供当前版本、自动更新开关与「检查更新」。
 
 ## 架构与流程
 
@@ -222,7 +223,7 @@ swift run -c release PolyGate
    ```
 3. 打开 **Agents**，确认已登记的本机 Agent 命令可用（例如 `/opt/homebrew/bin/claude-agent-acp`），或点击「添加 Agent」；模型探测和调用前预检会校验命令与工作目录。
 4. 将上面的 MCP 配置加入外部 MCP 客户端（如 Claude Code、Codex、Cursor 等支持 Streamable HTTP 的客户端），随后即可调用 `polygate_list_agents` 与 `polygate_call_agent`。
-5. 在工作台 **实时管道** 观察拓扑、会话、时间线与权限卡片；在 **设置** 中可启停网关、改端口、验票并查看短期 Token 审计。
+5. 在工作台 **实时管道** 观察拓扑、会话、时间线与权限卡片；在 **设置** 中可启停网关、改端口、验票、查看短期 Token 审计，并查看当前版本、切换自动更新或点击「检查更新」。
 
 ### 数据目录与便携运行
 
@@ -232,11 +233,23 @@ swift run -c release PolyGate
   POLYGATE_DATA_DIR=/tmp/polygate-data swift run PolyGate
   ```
 - 目录权限为 `0700`，文件权限为 `0600`；`config.json` 保存 `port` 与 `ingressToken`，`agents.json` 保存已登记的 Agent 数组。
+- `updates/` 保存更新暂存目录、辅助安装脚本、安装日志与安装结果文件。
+
+### 应用更新
+
+打包后的应用会在启动后延迟检查，并默认每 24 小时查询一次 GitHub 最新正式 Release（跳过 prerelease 与 draft）：
+
+- 仅使用正式稳定版，资产固定为 `PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`，资产 URL 必须为 `https://github.com/...`。
+- 下载后依次校验：zip 的 SHA-256 与 `SHA256SUMS.txt` 条目、`/usr/bin/ditto` 解压后包内 `PolyGate.app` 的 bundle id（`dev.polygate.app`）、`CFBundleShortVersionString`、`LSMinimumSystemVersion`、`lipo` 当前架构与 `codesign --verify --deep --strict`；校验过程不执行下载包中的代码。
+- 校验通过后，仅当没有进行中的调用时启动辅助脚本：等待旧进程退出（最长 60 秒），在目标 `.app` 同目录备份原应用、复制新应用并再次验签、原位替换并自动重启；失败时回滚并保留原应用，重启后设置页显示失败原因。结果记录在数据目录 `updates/install-result.txt`，成功结果由新版本读取后删除，失败结果保留以抑制同一版本的自动重试。
+- 更新包保留数据目录（包括 `POLYGATE_DATA_DIR` 覆盖值）。应用必须位于当前用户可写目录（如 `/Applications` 或 `~/Applications`），且不能是开发构建；只读位置或开发构建会禁用自动更新并显示原因，不会请求管理员权限或提权安装。
+- 设置页「检查更新」会立即执行同一流程，无论自动更新开关是否开启，发现新版本都会下载、校验、安装并重启；自动检查发现安装失败过的同一版本会跳过，手动检查会清除失败标记后重试。
+- 当前 `v0.1.1` 及更早版本不包含更新器，需先通过 `.pkg`/`.zip` 手动安装一次带更新器的版本，之后才能自动更新。更新完整性依赖 HTTPS、Release 同源 `SHA256SUMS.txt` 与本地签名校验，不引入 Sparkle 与 Apple Developer ID；发布者身份依赖 GitHub 仓库权限与 TLS。
 
 ## CI 与发布
 
 - **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15-intel` runner，切换到 Xcode 26.3（Swift 6.2.4）执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`、zip 与 `.pkg`，校验双架构、ad-hoc 签名、`.pkg` 载荷（应用架构、版本、`/Applications` 安装位置、许可协议）与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
-- **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.pkg`、`PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 默认安装最新正式 Release。
+- **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.pkg`、`PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 与内置自动更新器默认使用最新正式 Release，更新器并用其中的 `SHA256SUMS.txt` 校验下载的 zip。
 - **发布新版本**：
 
   ```bash
@@ -293,6 +306,7 @@ swift run -c release PolyGate
 - 网关为明文 HTTP 且仅监听回环地址，不适用于跨主机访问。
 - 策略标记为不支持的 ACP Agent 在 `manual` 下不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现；选择 `agent-default` 时所有 Agent 都不切换，权限行为完全由 Agent 自身默认配置决定。选择 `mode:<id>` 时模式 id 必须由目标会话公布，否则调用在 prompt 前以 `PERMISSION_MODE_UNAVAILABLE` 失败。
 - Release 提供的 `.pkg` 与 `.app` 使用 ad-hoc 签名，未进行 Apple Developer ID 签名与公证；如遇 Gatekeeper 提示，需右键「打开」、在「隐私与安全性」中允许，或移除隔离属性。
+- 内置自动更新仅支持 GitHub 正式 Release，要求应用为带更新器的打包构建并位于当前用户可写目录；`v0.1.1` 及更早版本需手动安装首个带更新器的版本。ad-hoc 签名下更新包完整性由 HTTPS、`SHA256SUMS.txt` 与本地 `codesign --verify` 保证，不代表 Apple Developer ID 身份认证。
 - 真实 `claude-agent-acp` 集成测试默认跳过，需显式设置环境变量并安装可执行文件后运行（见[测试](#测试)）。
 
 ## 包结构与项目结构
@@ -358,12 +372,14 @@ PolyGate/
 │   │   ├── Gateway/               # GatewayError、GatewayConfig、GatewayLimits、CallerContext、MCPToolContracts、ProtocolFrame
 │   │   ├── Invocation/            # InvocationSnapshot、InvocationState、PipelineEvent、PrecheckReport、OutputBuffer、SessionItem
 │   │   ├── Permission/            # Permission、PermissionModePolicy
-│   │   └── Token/                 # TokenAuditRecord、ContextUsageSnapshot
+│   │   ├── Token/                 # TokenAuditRecord、ContextUsageSnapshot
+│   │   └── Update/                # AppVersion（x.y.z 解析与比较）
 │   ├── PolyGateCore/              # 用例编排与端口抽象
 │   │   ├── Invocation/            # InvocationCoordinator(+Run/+Lifecycle/+ModelSwitch/+Permissions)、InvokeAgent、端口/运行时/格式化、AgentObservationProbeRunner
 │   │   ├── Library/               # LibraryPorts
 │   │   ├── Ports/                 # Ports.swift：AgentSession、ModelConfigurableSession、ApprovalModeConfigurable、AgentObservationProbing、ProtocolFrameReporting、AgentRegistry、TokenVaulting、PermissionResolving、GatewayHost 端口
-│   │   └── Services/              # AgentFileStore、EventBus、PermissionBroker、TokenVault
+│   │   ├── Services/              # AgentFileStore、EventBus、PermissionBroker、TokenVault
+│   │   └── Update/                # AppUpdatePorts（AppUpdateServicing、UpdateRelease、StagedUpdate 等）
 │   ├── PolyGateAdapters/          # 外部系统适配与基础设施
 │   │   ├── ACP/
 │   │   │   ├── Protocol/          # ACPFramingBuffer、ACPModeConfigurationParser、ACPPayloadMapper、ACPSubagentOwnership、ACPWireCodec、ACPProtocolFrameFormatter/Spool
@@ -371,9 +387,10 @@ PolyGate/
 │   │   ├── Config/                # AppPaths、AtomicFileStore、ConfigStore、JSONAgentRegistry
 │   │   ├── Infrastructure/        # SystemAgentProbe、SourceBuildInstaller、LibraryOnlineFetcher、LoginShellPath
 │   │   ├── MCP/                   # GatewayHost、MCPServerHost、MCPToolExecutor、MCPTools、IngressAuthenticator、GatewayHTTPProbe、HTTPShim、PortProbe
-│   │   └── Protocol/              # ProtocolFramePayload
+│   │   ├── Protocol/              # ProtocolFramePayload
+│   │   └── Update/                # GitHubReleaseClient、UpdateChecksums、UpdatePackageVerifier、UpdateInstaller、UpdateInstallHelperScript、GitHubAppUpdater、UpdateWorkspace
 │   ├── PolyGateUI/                # SwiftUI 桌面界面
-│   │   ├── App/                   # State（AppModel+...、PipelineProjection、AppRuntime、UIModels）、Views（RootView）、Controllers（InvokeFlow、ModelCatalog、Preferences、TokenProbe）
+│   │   ├── App/                   # State（AppModel+...、PipelineProjection、AppRuntime、UIModels）、Views（RootView）、Controllers（InvokeFlow、ModelCatalog、Preferences、TokenProbe、UpdateController）
 │   │   ├── Agents/                # AgentsScreen、AgentCardView、AgentEditorSheet/State
 │   │   ├── Design/                # Theme、Controls、Content（MarkdownLiteView、CodeBlock、SyntaxHighlighting、DiffView）、Permissions/PermissionBox
 │   │   ├── Library/               # Catalog（LibraryCatalog/Data）、Models、State（LibraryStore 等）、Views
@@ -402,6 +419,7 @@ PolyGate/
 - **`agents.json`**：`AgentConfig` 数组，每项含 `id`（UUID，创建后不可变）、`name`、`command`、`arguments`、`environment`、`enabled`、`icon`、`libraryId`。
 - 数据目录可通过 `POLYGATE_DATA_DIR` 覆盖；写入采用临时文件 + 原子替换，并回读校验；外部修改 `config.json` 或 `agents.json` 后会校验并热加载，非法内容会被拒绝并保留当前配置。
 - 联网资源库目录快照包含 23 项：10 个 ACP Agent、8 个 MCP Server、5 篇文档；Agent 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），详见 `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`。
+- **`updates/`**：`staging/v<version>/` 暂存下载包与解压应用，`install-helper-<UUID>.sh`、`install.log` 与 `install-result.txt` 由辅助安装脚本创建；`install-result.txt` 记录上次安装的 `success`/`failure` 结果，成功由新版本读取后删除，失败保留以抑制同一版本的自动重试。
 
 ## 测试
 
@@ -422,6 +440,11 @@ swift test --filter ACPWireCodecTests
 swift test --filter ACPSubagentTransportTests
 swift test --filter SubagentSessionTests
 swift test --filter SubagentPresentationTests
+swift test --filter AppVersionTests
+swift test --filter UpdateControllerTests
+swift test --filter GitHubReleaseClientTests
+swift test --filter UpdatePackageVerifierTests
+swift test --filter UpdateInstallerTests
 
 # 真实 claude-agent-acp 集成测试（需本机已安装 claude-agent-acp）
 POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAgentManualApprovalModeSelection
@@ -433,6 +456,9 @@ POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAg
 - `ACPTransportTests/testRealAgentManualApprovalModeSelection` 验证真实协议帧包含 `session/set_config_option`、`configId == "mode"`、`value == "default"`，并观测 `currentMode == "default"`。
 - `ACPWireCodecTests` 与 `ACPSubagentTransportTests`（配合 `Fixtures/acp_subagent_fixture.py`）验证 ACPModel 出站编码、严格入站错误映射、`subagent_update` / `session_message` patch 语义与子代理定向取消。
 - `SubagentSessionTests` 验证根/子代理流隔离、子代理记录更新、子代理权限定向取消与终态清理；`SubagentPresentationTests` 覆盖子代理树、终态断开/状态未确认展示与取消可用条件。
+- `AppVersionTests` 验证 `v0.10.0 > v0.9.9`、`v1.2.3 == 1.2.3` 以及缺段、预发布与非数字输入被拒绝。
+- `UpdateControllerTests` 覆盖手动/自动检查、下载校验暂存、空闲闸门等待、安装重启、失败结果抑制与手动重试、关闭自动更新取消自动检查、启动读取成功/失败结果及不支持位置状态。
+- `GitHubReleaseClientTests`、`UpdatePackageVerifierTests` 与 `UpdateInstallerTests` 覆盖 Release 元数据/资产校验、`SHA256SUMS.txt` 解析、版本/架构/签名校验与安装结果文件解析清理。
 
 ## 贡献
 

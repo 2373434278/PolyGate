@@ -113,7 +113,8 @@ func makeUIHarness(
         homeDirectoryPath: FileManager.default.homeDirectoryForCurrentUser.path,
         runtime: runtime,
         textFlushInterval: textFlushInterval,
-        libraryStore: resolvedLibraryStore
+        libraryStore: resolvedLibraryStore,
+        updateService: FakeAppUpdateService()
     )
     await model.refreshAgents()
     return UITestHarness(model: model, configProvider: provider, gateway: gateway, registry: registry)
