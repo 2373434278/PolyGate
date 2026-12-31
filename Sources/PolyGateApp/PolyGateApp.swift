@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static var shutdownHandler: (@Sendable () async -> Void)?
     /// 启动完成后的外观应用回调；此时 NSApp 已就绪。
     private static var appearanceHandler: (@MainActor () -> Void)?
+    /// 启动完成后安装 macOS 菜单栏图标与拓扑面板的回调。
+    private static var menuBarHandler: (@MainActor () -> Void)?
     /// 退出收尾是否已在进行：阻止退出挂起期间的重复请求再次执行收尾或重复回复系统。
     private static var isTerminating = false
 
@@ -25,11 +27,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appearanceHandler = handler
     }
 
+    /// 注册启动后的菜单栏安装回调，由 `AppContainer` 提供菜单栏控制器。
+    static func setMenuBarHandler(_ handler: @escaping @MainActor () -> Void) {
+        menuBarHandler = handler
+    }
+
     /// 启动完成后将应用置为常规前台应用并激活，随后尽力完成一次性的窗口尺寸迁移。
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         Self.appearanceHandler?()
+        Self.menuBarHandler?()
         applyInitialWindowSizeIfNeeded()
     }
 

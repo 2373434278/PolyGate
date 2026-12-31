@@ -48,9 +48,20 @@ extension AppModel {
         return snapshots[id]
     }
 
-    /// 返回按当前可见输入缓存的拓扑图；顶部状态栏与完整拓扑画布共享同一缓存实例。
+    /// 返回按当前可见输入缓存的拓扑图；菜单栏面板与完整拓扑画布共享同一缓存实例。
     func topologyGraph() -> TopologyGraph {
         topologyGraphCache.graph(rows: rows, model: self)
+    }
+
+    /// 菜单栏紧凑拓扑摘要：排序最靠前的主路由链路，多路由时追加剩余数量；无调用时为 nil。
+    public var menuBarTopologyText: String? {
+        let routes = topologyGraph().routes
+        guard let primary = routes.first else { return nil }
+        var text = "\(primary.callerName) → PolyGate → \(primary.agentName)"
+        if routes.count > 1 {
+            text += " +\(routes.count - 1)"
+        }
+        return text
     }
 
     /// 状态栏网关胶囊文案（运行中端口 / 已停止 / 失败原因）。

@@ -69,6 +69,7 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 - **Invocation safety chain**: `TargetValidation → RecursionGuard → ConcurrencyGate → Execute`. Rejects self-calls, recursion cycles, and calls beyond `maxDepth`; returns `BUSY` when `maxConcurrent` is reached (no queueing).
 - **Credential isolation**: `TokenVault` manages short-lived invocation credentials. Every invocation gets a random 32-byte token injected into that session's `mcpServers` config so the child Agent can call back into PolyGate for nested invocations; the token is revoked on terminal state. Settings exposes audit records and token verification.
 - **Observable pipeline**: Topology graph/invocation list, invocation sessions, timeline, tool-call cards, ACP protocol-frame inspector, context usage, and permission-request progress.
+- **Menu bar topology status item**: Persistent macOS menu bar app icon; while invocations exist, the current primary route chain `caller → PolyGate → target Agent` appears beside the icon (extra routes add `+N`). Clicking the item opens a borderless topology panel centered below the status item, showing gateway state, a live invocation count summary (total, running, waiting), and a compact route topology strip; clicking a route or **Open topology** jumps to the full topology, selecting the invocation or closing the inspector.
 - **Cross-page top status bar**: Persistent below the existing header on all four pages, showing gateway state, a live invocation count summary (total, running, waiting), and a compact route topology chain `caller → PolyGate → target Agent`; clicking a route or **Open topology** jumps to the full topology with the invocation selected and the inspector open.
 - **ACP protocol layer**: ACP JSON-RPC types and Codable semantics come from vendored `ACPModel` ([`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5, Apache-2.0); strict stdio transport, process supervision, permission approval, outgoing-frame redaction, and ordering guarantees remain PolyGate-owned.
 - **Subagent observability**: Supports the ACP v1 Subagent Sessions opt-in, showing subagent hierarchy, title/description/state, capabilities and context usage, child-session timelines, and `session_message` cards; supports subagent permission requests and targeted cancellation.
@@ -223,7 +224,7 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
    ```
 3. Open **Agents** and confirm the registered local Agent command works (for example, `/opt/homebrew/bin/claude-agent-acp`), or click "Add Agent". Model probing and pre-invocation prechecks validate the command and working directory.
 4. Add the MCP config above to an external MCP client (Claude Code, Codex, Cursor, or any client supporting Streamable HTTP). You can then call `polygate_list_agents` and `polygate_call_agent`.
-5. In the workbench **Pipeline**, inspect topology, sessions, timeline, and permission cards; the persistent top status bar shows gateway state, current invocation counts, and compact route topology, and clicking a route or **Open topology** jumps to the full topology and locates the invocation. In **Settings**, start/stop the gateway, change the port, verify tokens, inspect the short-lived token audit, view the current version, toggle automatic updates, or click Check for Updates.
+5. In the workbench **Pipeline**, inspect topology, sessions, timeline, and permission cards; the macOS menu bar status item shows the primary route chain, and clicking it opens the topology panel with gateway state, current invocation counts, and compact route topology—clicking a route or **Open topology** jumps to the full topology and locates the invocation. In **Settings**, start/stop the gateway, change the port, verify tokens, inspect the short-lived token audit, view the current version, toggle automatic updates, or click Check for Updates.
 
 ### Data directory and portable runs
 
@@ -366,7 +367,8 @@ PolyGate/
 ├── Sources/
 │   ├── PolyGateApp/               # Executable entry point and composition root
 │   │   ├── PolyGateApp.swift      # @main, window config (1180×760, min 1040×680), AppDelegate
-│   │   └── AppContainer.swift     # Config -> registry -> services -> coordinator -> MCP -> gateway -> AppModel wiring
+│   │   ├── AppContainer.swift     # Config -> registry -> services -> coordinator -> MCP -> gateway -> AppModel wiring
+│   │   └── MenuBarController.swift # Menu bar status item title, centered borderless topology panel, main-window activation
 │   ├── PolyGateDomain/            # Pure domain layer, no external dependencies
 │   │   ├── Agent/                 # AgentConfig, AgentCommandIdentity, AgentObservedInfo, AgentProtocol, AgentVersion, SubagentProtocol
 │   │   ├── Gateway/               # GatewayError, GatewayConfig, GatewayLimits, CallerContext, MCPToolContracts, ProtocolFrame
@@ -390,7 +392,7 @@ PolyGate/
 │   │   ├── Protocol/              # ProtocolFramePayload
 │   │   └── Update/                # GitHubReleaseClient, UpdateChecksums, UpdatePackageVerifier, UpdateInstaller, UpdateInstallHelperScript, GitHubAppUpdater, UpdateWorkspace
 │   ├── PolyGateUI/                # SwiftUI desktop interface
-│   │   ├── App/                   # State (AppModel+..., PipelineProjection, AppRuntime, UIModels), Views (RootView, TopStatusBar), Controllers (InvokeFlow, ModelCatalog, Preferences, TokenProbe, UpdateController)
+│   │   ├── App/                   # State (AppModel+..., PipelineProjection, AppRuntime, UIModels), Views (RootView, MenuBarTopologyPanel), Controllers (InvokeFlow, ModelCatalog, Preferences, TokenProbe, UpdateController)
 │   │   ├── Agents/                # AgentsScreen, AgentCardView, AgentEditorSheet/State
 │   │   ├── Design/                # Theme, Controls, Content (MarkdownLiteView, CodeBlock, SyntaxHighlighting, DiffView), Permissions/PermissionBox
 │   │   ├── Library/               # Catalog (LibraryCatalog/Data), Models, State (LibraryStore, etc.), Views

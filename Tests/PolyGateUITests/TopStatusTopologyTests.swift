@@ -12,6 +12,7 @@ final class TopStatusTopologyTests: XCTestCase {
         ])
         let model = harness.model
         XCTAssertTrue(TopologyGraph(rows: model.rows, model: model).routes.isEmpty)
+        XCTAssertNil(model.menuBarTopologyText)
 
         model.ingest(event(1, .invocationUpdated(testSnapshot(
             id: "inv-completed",
@@ -46,6 +47,10 @@ final class TopStatusTopologyTests: XCTestCase {
         XCTAssertFalse(external.callerIsAgent)
         XCTAssertEqual(external.agentName, "Agent A")
         XCTAssertFalse(external.callerName.isEmpty)
+        XCTAssertEqual(
+            model.menuBarTopologyText,
+            "\(external.callerName) → PolyGate → \(external.agentName) +1"
+        )
 
         let child = routes[1]
         XCTAssertEqual(child.callerID, "agent:b")

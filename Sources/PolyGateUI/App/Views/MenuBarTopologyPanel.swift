@@ -1,12 +1,20 @@
 import PolyGateDomain
 import SwiftUI
 
-/// 跨页常驻的顶部状态栏：上行展示网关状态与当前调用计数摘要及“打开拓扑”，下行展示紧凑路由拓扑链。
-struct TopStatusBar: View {
+/// macOS 系统菜单栏面板：展示网关状态、当前调用计数摘要、打开完整拓扑入口与紧凑路由拓扑链。
+public struct MenuBarTopologyPanel: View {
     /// 驱动摘要、拓扑与导航的应用模型。
     @Bindable var model: AppModel
+    /// 打开并激活主窗口，用于从菜单栏面板跳转到完整拓扑。
+    private let onOpenMainWindow: () -> Void
 
-    var body: some View {
+    /// 创建菜单栏拓扑面板；`onOpenMainWindow` 在打开完整拓扑前将主窗口置前。
+    public init(model: AppModel, onOpenMainWindow: @escaping () -> Void) {
+        self.model = model
+        self.onOpenMainWindow = onOpenMainWindow
+    }
+
+    public var body: some View {
         let graph = model.topologyGraph()
         VStack(spacing: 8) {
             HStack(spacing: 6) {
@@ -20,6 +28,7 @@ struct TopStatusBar: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Button {
+                    onOpenMainWindow()
                     model.openTopology()
                 } label: {
                     HStack(spacing: 4) {
@@ -36,16 +45,18 @@ struct TopStatusBar: View {
                 .help(PGI18n.t("status_bar_open_topology"))
             }
             CompactTopologyStrip(graph: graph) { invocationID in
+                onOpenMainWindow()
                 model.openTopology(selecting: invocationID)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(
-            PGTheme.surface.opacity(0.86)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(PGTheme.border).frame(height: 1)
-                }
+        .padding(.vertical, 12)
+        .frame(width: 460)
+        .background(PGTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(PGTheme.border, lineWidth: 1)
         )
     }
 
