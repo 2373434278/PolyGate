@@ -212,4 +212,47 @@ final class UpdatePackageVerifierTests: XCTestCase {
             }
         }
     }
+
+    func testRunProcessTimeoutTerminatesChild() throws {
+        let verifier = UpdatePackageVerifier()
+        let start = ContinuousClock.now
+        do {
+            _ = try verifier.runProcess(
+                executable: "/bin/sleep",
+                arguments: ["5"],
+                captureOutput: false,
+                timeout: .milliseconds(100)
+            )
+            XCTFail("预期超时抛出 io 错误")
+        } catch let error as AppUpdateError {
+            guard case .io = error else {
+                XCTFail("错误类型不符: \(error)")
+                return
+            }
+        }
+        let elapsed = ContinuousClock.now - start
+        XCTAssertLessThan(elapsed, .seconds(2))
+    }
+
+    func testRunProcessCancellationTerminatesChild() async {
+        let verifier = UpdatePackageVerifier()
+        let task = Task {
+            try verifier.runProcess(
+                executable: "/bin/sleep",
+                arguments: ["5"],
+                captureOutput: false,
+                timeout: .seconds(5)
+            ).status
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("预期抛出 CancellationError")
+        } catch is CancellationError {
+            // 预期取消
+        } catch {
+            XCTFail("错误类型不符: \(error)")
+        }
+    }
 }

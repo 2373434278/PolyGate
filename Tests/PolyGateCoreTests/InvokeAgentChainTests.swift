@@ -328,6 +328,24 @@ final class InvokeAgentChainTests: XCTestCase {
         XCTAssertEqual(result.text, "ping")
     }
 
+    func testRuntimeSwitchGateCountsNestedBeginEnd() async throws {
+        let agentA = makeTestAgent(name: "Agent A")
+        let harness = await CoreHarness(agents: [agentA], behaviors: [agentA.id: .echo(prefix: "")])
+
+        _ = await harness.coordinator.beginRuntimeSwitch()
+        _ = await harness.coordinator.beginRuntimeSwitch()
+        await harness.coordinator.endRuntimeSwitch()
+        do {
+            _ = try await harness.coordinator.reserveSlot()
+            XCTFail("嵌套切换尚未全部结束时仍应拒绝预占")
+        } catch let error as GatewayError {
+            XCTAssertEqual(error.code, .busy)
+        }
+        await harness.coordinator.endRuntimeSwitch()
+        let ticket = try await harness.coordinator.reserveSlot()
+        await harness.coordinator.releaseReservation(ticket)
+    }
+
     // MARK: - 嵌套调用、token、级联取消
 
     private func delegateBehavior(

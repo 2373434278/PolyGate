@@ -13,6 +13,8 @@ public struct GitHubReleaseClient: Sendable {
     private static let latestReleaseURLString = "https://api.github.com/repos/\(repository)/releases/latest"
     /// `SHA256SUMS.txt` 最大允许字节数。
     private static let maxChecksumBytes = 64 * 1024
+    /// GitHub Release 响应 JSON 最大允许字节数。
+    private static let maxReleaseJSONBytes = 512 * 1024
     /// 检查更新请求超时（秒）。
     private static let checkTimeoutSeconds: TimeInterval = 15
     /// 校验和文件名。
@@ -93,7 +95,11 @@ public struct GitHubReleaseClient: Sendable {
     /// - Returns: 校验文件原始字节。
     /// - Throws: `AppUpdateError.network`、`.invalidRelease`，或任务取消时的 `CancellationError`。
     public func fetchChecksumData(for release: UpdateRelease) async throws -> Data {
-        try await fetchBoundedData(from: release.checksumURL, maxBytes: Self.maxChecksumBytes)
+        try await fetchBoundedData(
+            from: release.checksumURL,
+            maxBytes: Self.maxChecksumBytes,
+            oversizedDescription: "SHA256SUMS.txt 超过 64 KiB"
+        )
     }
 
     /// 下载 zip 更新包到指定路径，并校验字节数与发布元数据一致。
@@ -144,7 +150,11 @@ public struct GitHubReleaseClient: Sendable {
     // MARK: - 内部请求与解析
 
     /// 流式下载最多 `maxBytes` 字节；一旦超过立即中止，避免把超大响应整体读入内存。
-    private func fetchBoundedData(from url: URL, maxBytes: Int) async throws -> Data {
+    private func fetchBoundedData(
+        from url: URL,
+        maxBytes: Int,
+        oversizedDescription: String
+    ) async throws -> Data {
         let request = makeRequest(url: url)
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
@@ -164,7 +174,7 @@ public struct GitHubReleaseClient: Sendable {
             throw AppUpdateError.network("HTTP \(http.statusCode)")
         }
         if http.expectedContentLength > Int64(maxBytes) {
-            throw AppUpdateError.invalidRelease("SHA256SUMS.txt 超过 64 KiB")
+            throw AppUpdateError.invalidRelease(oversizedDescription)
         }
         var data = Data()
         if http.expectedContentLength > 0 {
@@ -173,7 +183,7 @@ public struct GitHubReleaseClient: Sendable {
         do {
             for try await byte in bytes {
                 if data.count >= maxBytes {
-                    throw AppUpdateError.invalidRelease("SHA256SUMS.txt 超过 64 KiB")
+                    throw AppUpdateError.invalidRelease(oversizedDescription)
                 }
                 data.append(byte)
             }
@@ -197,27 +207,13 @@ public struct GitHubReleaseClient: Sendable {
         return request
     }
 
-    /// 请求 JSON/校验文件内容；仅 HTTP 200 视为成功。
+    /// 请求 GitHub API JSON；使用流式上限读取，仅 HTTP 200 视为成功。
     private func fetchJSONData(from url: URL) async throws -> Data {
-        let request = makeRequest(url: url)
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            if Task.isCancelled || Self.isCancellation(error) {
-                throw CancellationError()
-            }
-            throw AppUpdateError.network(error.localizedDescription)
-        }
-        if Task.isCancelled { throw CancellationError() }
-        guard let http = response as? HTTPURLResponse else {
-            throw AppUpdateError.network("非 HTTP 响应")
-        }
-        guard http.statusCode == 200 else {
-            throw AppUpdateError.network("HTTP \(http.statusCode)")
-        }
-        return data
+        try await fetchBoundedData(
+            from: url,
+            maxBytes: Self.maxReleaseJSONBytes,
+            oversizedDescription: "GitHub Release 响应超过 512 KiB"
+        )
     }
 
     /// 资产 URL 必须是 HTTPS 且 host 为 `github.com`。

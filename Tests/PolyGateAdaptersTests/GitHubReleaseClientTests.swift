@@ -294,6 +294,24 @@ final class GitHubReleaseClientTests: XCTestCase {
         }
     }
 
+    func testFetchLatestReleaseRejectsOversizedBody() async {
+        defer { UpdateStubURLProtocol.box.reset() }
+        UpdateStubURLProtocol.box.install { _ in
+            UpdateStubResponse(
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"],
+                data: Data(repeating: 0x61, count: 1024 * 1024)
+            )
+        }
+        let client = makeClient()
+        await assertThrows({ error in
+            if case .invalidRelease = error { return true }
+            return false
+        }, {
+            try await client.fetchLatestRelease()
+        })
+    }
+
     func testFetchLatestReleaseRejectsPrereleaseAndDraft() async {
         for (prerelease, draft) in [(true, false), (false, true)] {
             defer { UpdateStubURLProtocol.box.reset() }

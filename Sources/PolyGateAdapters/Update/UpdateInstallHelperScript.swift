@@ -20,6 +20,7 @@ public enum UpdateInstallHelperScript {
     RESULT="$4"
     VERSION="$5"
     TMP=""
+    KEEP_BACKUP=0
 
     write_success() {
       printf 'success\\n%s\\n' "$VERSION" > "$RESULT" 2>/dev/null || true
@@ -43,20 +44,34 @@ public enum UpdateInstallHelperScript {
       fi
     }
 
+    on_exit() {
+      if [ "${KEEP_BACKUP:-0}" = "1" ]; then
+        return
+      fi
+      if [ -n "$TMP" ] && [ -d "$TMP" ]; then
+        if [ ! -e "$TARGET" ] && [ -d "$TMP/Old.app" ]; then
+          if /bin/mv "$TMP/Old.app" "$TARGET" >/dev/null 2>&1; then
+            cleanup_tmp
+          fi
+        elif [ -d "$TARGET" ] && [ ! -d "$TMP/Old.app" ]; then
+          cleanup_tmp
+        fi
+      fi
+    }
+
     new_app_running() {
-      old_ifs=$IFS
-      IFS='
-    '
-      for line in $(/bin/ps -axww -o command= 2>/dev/null); do
-        case "$line" in
-          *"$TARGET/Contents/MacOS/"*|*"$REAL_TARGET/Contents/MacOS/"*)
-            IFS=$old_ifs
-            return 0
-            ;;
-        esac
-      done
-      IFS=$old_ifs
-      return 1
+      /bin/ps -axww -o command= 2>/dev/null | {
+        found=0
+        while IFS= read -r line; do
+          case "$line" in
+            *"$TARGET/Contents/MacOS/"*|*"$REAL_TARGET/Contents/MacOS/"*)
+              found=1
+              break
+              ;;
+          esac
+        done
+        [ "$found" -eq 1 ]
+      }
     }
 
     # 1. 等待旧进程退出；最多 60 秒，超时不触碰原应用。
@@ -79,6 +94,10 @@ public enum UpdateInstallHelperScript {
       launch_app "$TARGET"
       exit 0
     fi
+    trap on_exit EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
 
     # 2. 复制暂存应用并再次校验代码签名。
     if ! /usr/bin/ditto "$STAGED" "$TMP/New.app" >/dev/null 2>&1; then
@@ -109,6 +128,7 @@ public enum UpdateInstallHelperScript {
         cleanup_tmp
         launch_app "$TARGET"
       else
+        KEEP_BACKUP=1
         launch_app "$TMP/Old.app"
       fi
       exit 0
@@ -118,7 +138,7 @@ public enum UpdateInstallHelperScript {
     if launch_app "$TARGET"; then
       write_success
       attempts=0
-      while [ "$attempts" -lt 50 ]; do
+      while [ "$attempts" -lt 300 ]; do
         if new_app_running; then
           cleanup_tmp
           exit 0
@@ -126,6 +146,10 @@ public enum UpdateInstallHelperScript {
         attempts=$((attempts + 1))
         /bin/sleep 0.1
       done
+      if new_app_running; then
+        cleanup_tmp
+        exit 0
+      fi
     fi
 
     # 5b. 启动失败或新进程未存活：把新应用移回临时目录、恢复旧版本并改写结果。
@@ -135,6 +159,7 @@ public enum UpdateInstallHelperScript {
       cleanup_tmp
       launch_app "$TARGET"
     else
+      KEEP_BACKUP=1
       launch_app "$TMP/Old.app"
     fi
     exit 0

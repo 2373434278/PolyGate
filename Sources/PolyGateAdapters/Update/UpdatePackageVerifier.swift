@@ -169,7 +169,8 @@ public struct UpdatePackageVerifier: Sendable {
 
     // MARK: - 子进程与系统版本
 
-    private struct ProcessOutcome {
+    /// 子进程退出状态与捕获输出。
+    struct ProcessOutcome: Sendable {
         let status: Int32
         let output: String
     }
@@ -186,38 +187,131 @@ public struct UpdatePackageVerifier: Sendable {
         }
     }
 
-    /// 以固定绝对路径启动子进程并等待退出；不经过 shell。
-    private func runProcess(
+    /// 以固定绝对路径启动子进程并在限定时间内等待退出；不经过 shell。
+    /// 任务取消或超时会终止子进程，分别抛出 `CancellationError` 或 `AppUpdateError.io`。
+    func runProcess(
         executable: String,
         arguments: [String],
-        captureOutput: Bool
+        captureOutput: Bool,
+        timeout: Duration = .seconds(120)
     ) throws -> ProcessOutcome {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
-        let pipe: Pipe?
+        let box = OutputBox()
+        let eof = DispatchSemaphore(value: 0)
+        let captureHandle: FileHandle?
         if captureOutput {
             let outputPipe = Pipe()
             process.standardOutput = outputPipe
             process.standardError = outputPipe
-            pipe = outputPipe
+            let handle = outputPipe.fileHandleForReading
+            captureHandle = handle
+            handle.readabilityHandler = { readable in
+                let chunk = readable.availableData
+                if chunk.isEmpty {
+                    readable.readabilityHandler = nil
+                    eof.signal()
+                } else {
+                    box.append(chunk)
+                }
+            }
         } else {
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
-            pipe = nil
+            captureHandle = nil
         }
         do {
             try process.run()
         } catch {
+            captureHandle?.readabilityHandler = nil
+            try? captureHandle?.close()
             throw AppUpdateError.io("无法启动 \(executable): \(error.localizedDescription)")
         }
-        let data = pipe?.fileHandleForReading.readDataToEndOfFile() ?? Data()
-        process.waitUntilExit()
+
+        let exited = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            process.waitUntilExit()
+            exited.signal()
+        }
+
+        let deadline = ContinuousClock.now + timeout
+        var cancelled = false
+        var timedOut = false
+        while true {
+            if exited.wait(timeout: .now() + .milliseconds(50)) == .success {
+                break
+            }
+            if Task.isCancelled {
+                cancelled = true
+                break
+            }
+            if ContinuousClock.now >= deadline {
+                timedOut = true
+                break
+            }
+        }
+
+        if cancelled || timedOut {
+            terminate(process, exited: exited)
+            if let captureHandle {
+                _ = eof.wait(timeout: .now() + .milliseconds(250))
+                captureHandle.readabilityHandler = nil
+                try? captureHandle.close()
+            }
+            if cancelled {
+                throw CancellationError()
+            }
+            throw AppUpdateError.io(
+                "\(URL(fileURLWithPath: executable).lastPathComponent) 执行超时"
+            )
+        }
+
+        if let captureHandle {
+            _ = eof.wait(timeout: .now() + .milliseconds(250))
+            captureHandle.readabilityHandler = nil
+            try? captureHandle.close()
+        }
         return ProcessOutcome(
             status: process.terminationStatus,
-            output: String(decoding: data, as: UTF8.self)
+            output: String(decoding: box.snapshot(), as: UTF8.self)
         )
+    }
+
+    /// 超时或取消后依次尝试 `terminate()` 与 `SIGKILL`，并等待退出信号避免僵尸进程。
+    private func terminate(_ process: Process, exited: DispatchSemaphore) {
+        guard process.isRunning else { return }
+        process.terminate()
+        if exited.wait(timeout: .now() + .milliseconds(200)) == .timedOut {
+            if process.isRunning {
+                _ = kill(process.processIdentifier, SIGKILL)
+            }
+            _ = exited.wait(timeout: .now() + .milliseconds(300))
+        }
+    }
+
+    /// 线程安全收集子进程输出，`readabilityHandler` 与调用线程共享。
+    private final class OutputBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+
+        /// 在锁内追加读取到的字节块。
+        func append(_ chunk: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            data.append(chunk)
+        }
+
+        /// 返回当前已收集数据的一份快照。
+        func snapshot() -> Data {
+            lock.lock()
+            defer { lock.unlock() }
+            return data
+        }
     }
 
     /// 当前进程编译架构对应的 lipo 架构名。

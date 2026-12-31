@@ -42,8 +42,10 @@ final class AppContainer {
     private var runtime: AppRuntime?
     /// 首次启动的异步 bootstrap 任务。持有引用仅为在容器生命周期内保持任务存活，不主动取消。
     private var bootstrapTask: Task<Void, Never>?
-    /// 防止运行时切换被并发触发：恢复流程或外部配置/限额应用进行中时拒绝后续调用。
+    /// 运行时切换或更新安装闸门持有期间为 true，拒绝并发恢复、配置或限额切换。
     private var isSwitchingRuntime = false
+    /// 更新安装流程是否已持有协调器准入闸门；仅在持有时才允许释放。
+    private var updateInstallGateHeld = false
     /// 首次 bootstrap 尚未结束（含损坏配置恢复前）时为 true，更新安装闸门返回 false。
     private var isBootstrapping = true
     /// 配置目录变化监听器；首次启动或恢复成功后创建。
@@ -130,25 +132,40 @@ final class AppContainer {
     }
 
     /// 是否可安全退出并安装更新：启动引导、运行时切换或存在未恢复致命横幅时拒绝；
-    /// 有运行时则原子关闭新调用准入并要求活动调用与预占名额均为 0；无运行时视为空闲。
+    /// 有运行时则先独占运行时切换语义以阻止并发配置/限额切换，再关闭新调用准入并确认无活动/预占调用。
     private func canInstallUpdateNow() async -> Bool {
-        guard !isBootstrapping, !isSwitchingRuntime else { return false }
+        guard !isBootstrapping else { return false }
+        if updateInstallGateHeld {
+            return true
+        }
+        guard !isSwitchingRuntime else { return false }
         guard let runtime else { return appModel.fatalBanner == nil }
+        // 先占用运行时段，await 期间其他切换入口会被 isSwitchingRuntime 拒绝。
+        isSwitchingRuntime = true
         let usage = await runtime.coordinator.concurrencyUsage()
-        guard usage.active == 0 && usage.reserved == 0 else { return false }
+        guard usage.active == 0 && usage.reserved == 0 else {
+            isSwitchingRuntime = false
+            return false
+        }
         let gated = await runtime.coordinator.beginRuntimeSwitch()
         guard gated.active == 0 && gated.reserved == 0 else {
             await runtime.coordinator.endRuntimeSwitch()
+            isSwitchingRuntime = false
             return false
         }
+        updateInstallGateHeld = true
         return true
     }
 
-    /// 安装未能开始时恢复运行时准入。
+    /// 安装未能完成或取消时恢复运行时准入与切换权限。
     private func releaseUpdateInstallGate() async {
+        guard updateInstallGateHeld else { return }
+        updateInstallGateHeld = false
         if let runtime {
             await runtime.coordinator.endRuntimeSwitch()
         }
+        isSwitchingRuntime = false
+        scheduleConfigSyncCheck()
     }
 
     /// 「恢复默认」：把损坏文件改名为 `<name>.corrupt-<timestamp>`，写默认值，重建运行时并启动网关。
