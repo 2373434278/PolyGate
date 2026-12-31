@@ -45,7 +45,10 @@ enum SubagentPresentation {
     static func stateText(for record: SubagentSessionRecord, invocationIsTerminal: Bool) -> String {
         if invocationIsTerminal {
             if case .idle(let stopReason, let error)? = record.state {
-                return "\(PGI18n.t("subagent_disconnected")) · \(PGI18n.t("subagent_last_state"))\(PGI18n.t("subagent_state_idle"))\(idleText(stopReason: stopReason, error: error))"
+                let lastStateLabel = PGI18n.t("subagent_last_state")
+                // 英文标签以 ASCII 冒号结尾时补空格；中文全角冒号后按中文排版不补空格。
+                let separator = lastStateLabel.hasSuffix(":") ? " " : ""
+                return "\(PGI18n.t("subagent_disconnected")) · \(lastStateLabel)\(separator)\(PGI18n.t("subagent_state_idle"))\(idleText(stopReason: stopReason, error: error))"
             }
             return "\(PGI18n.t("subagent_disconnected")) · \(PGI18n.t("subagent_state_unconfirmed"))"
         }

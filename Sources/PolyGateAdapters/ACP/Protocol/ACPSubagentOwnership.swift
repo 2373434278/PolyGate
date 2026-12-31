@@ -41,13 +41,33 @@ struct ACPSubagentOwnership: Equatable, Sendable {
         }
     }
 
+    /// 仅校验声明是否合法，不修改所有权（供映射前预检，避免映射失败后残留声明）。
+    func declarationError(childID: String, parentOwner: Owner) -> String? {
+        validateDeclaration(childID: childID, parentOwner: parentOwner).error
+    }
+
     /// 校验并声明（或确认已存在）一个子会话；返回协议违规文案，nil 表示成功。
     mutating func declareSubagent(childID: String, parentOwner: Owner) -> String? {
+        let result = validateDeclaration(childID: childID, parentOwner: parentOwner)
+        if let error = result.error {
+            return error
+        }
+        guard let parentID = result.parentID else {
+            return "subagent_update 缺少 sessionId"
+        }
+        parents[childID] = parentID
+        return nil
+    }
+
+    private func validateDeclaration(
+        childID: String,
+        parentOwner: Owner
+    ) -> (parentID: String?, error: String?) {
         guard let root = rootSessionID else {
-            return "subagent_update 在 session/new 之前到达"
+            return (nil, "subagent_update 在 session/new 之前到达")
         }
         guard !childID.isEmpty else {
-            return "subagent_update 缺少 sessionId"
+            return (nil, "subagent_update 缺少 sessionId")
         }
         let parentID: String
         switch parentOwner {
@@ -57,27 +77,26 @@ struct ACPSubagentOwnership: Equatable, Sendable {
             parentID = id
         }
         if childID == parentID {
-            return "subagent_update 不能声明自指子会话"
+            return (nil, "subagent_update 不能声明自指子会话")
         }
         if childID == root {
-            return "subagent_update 不能将根会话声明为子会话"
+            return (nil, "subagent_update 不能将根会话声明为子会话")
         }
         if !(parentOwner == .root), parents[parentID] == nil {
-            return "session/update 引用了未声明的子会话：\(parentID)"
+            return (nil, "session/update 引用了未声明的子会话：\(parentID)")
         }
         var cursor: String? = parentID
         var seen: Set<String> = []
         while let current = cursor {
             if current == childID {
-                return "subagent_update 不能形成子会话环"
+                return (nil, "subagent_update 不能形成子会话环")
             }
             guard seen.insert(current).inserted else { break }
             cursor = parents[current]
         }
         if let existing = parents[childID], existing != parentID {
-            return "subagent_update 不能移动已有子会话"
+            return (nil, "subagent_update 不能移动已有子会话")
         }
-        parents[childID] = parentID
-        return nil
+        return (parentID, nil)
     }
 }

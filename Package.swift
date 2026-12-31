@@ -88,7 +88,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PolyGateAdaptersTests",
-            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateAdapters", "PolyGateTestSupport"]
+            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateAdapters", "PolyGateTestSupport", "ACPModel"]
         ),
         .testTarget(
             name: "PolyGateUITests",

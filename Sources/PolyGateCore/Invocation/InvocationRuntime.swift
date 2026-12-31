@@ -36,13 +36,43 @@ struct SessionStreamState {
     var toolItems: [String: ToolCallDetail] = [:]
 }
 
-/// 会话消息在协调器内的累积状态（元数据 + 内容块）。
+/// 会话消息在协调器内的累积状态（元数据 + 有界内容缓冲）。
+/// 内容以已拼接文本的形式保存在 `OutputBuffer` 中，保持与逐块 join("\n") 一致的显示文本，
+/// 同时按输出上限截断，避免可追加 chunk 无界占用内存与复制成本。
 struct SessionMessageState {
     var senderSessionID: String?
     var recipientSessionID: String?
     var senderMessageID: String?
     var recipientMessageID: String?
-    var content: [SessionMessageBlock] = []
+    var contentBuffer: OutputBuffer?
+    var blockCount = 0
+
+    var renderedText: String { contentBuffer?.text ?? "" }
+
+    /// 整体替换内容：重置缓冲后写入新块。
+    mutating func replaceContent(_ blocks: [SessionMessageBlock], limit: Int) {
+        contentBuffer = OutputBuffer(limit: limit)
+        blockCount = 0
+        appendContent(blocks, limit: limit)
+    }
+
+    /// 追加内容块：块间以换行连接；截断后的追加不再改变文本。
+    mutating func appendContent(_ blocks: [SessionMessageBlock], limit: Int) {
+        guard !blocks.isEmpty else { return }
+        if contentBuffer == nil {
+            contentBuffer = OutputBuffer(limit: limit)
+        }
+        guard contentBuffer?.isTruncated != true else { return }
+        for block in blocks {
+            if blockCount > 0 {
+                contentBuffer?.append("\n")
+                if contentBuffer?.isTruncated == true { return }
+            }
+            contentBuffer?.append(block.text)
+            blockCount += 1
+            if contentBuffer?.isTruncated == true { return }
+        }
+    }
 }
 
 /// 单个活动调用的可变状态；所有字段仅在 `InvocationCoordinator` actor 内访问，通过整体写回 `active` 提交变更。

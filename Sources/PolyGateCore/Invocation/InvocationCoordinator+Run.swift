@@ -573,9 +573,9 @@ extension InvocationCoordinator {
         case .unchanged:
             break
         case .replace(let blocks):
-            state.content = blocks
+            state.replaceContent(blocks, limit: limits.maxOutputCharacters)
         case .append(let blocks):
-            state.content.append(contentsOf: blocks)
+            state.appendContent(blocks, limit: limits.maxOutputCharacters)
         }
         var messages = inv.sessionMessages[owner] ?? [:]
         messages[update.messageID] = state
@@ -592,7 +592,7 @@ extension InvocationCoordinator {
             id: scopedItemID("sessionmsg-\(update.messageID)", owner: owner),
             invocationID: id,
             kind: .sessionMessage,
-            text: state.content.map(\.text).joined(separator: "\n"),
+            text: state.renderedText,
             sessionID: childSessionID(owner),
             sessionMessage: metadata
         )))

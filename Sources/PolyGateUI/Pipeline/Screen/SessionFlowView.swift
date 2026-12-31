@@ -67,7 +67,7 @@ struct SessionFlowView: View {
 
     /// 根会话的会话条目；无细分上报时回退为 prompt 与最终输出两项。
     private var items: [SessionItem] {
-        let existing = model.sessionItems(for: snapshot.id).filter { $0.sessionID == nil }
+        let existing = model.rootSessionItems(for: snapshot.id)
         if !existing.isEmpty { return existing }
         // 兜底：某些 Agent 未上报细分 update 时，至少展示 prompt 与最终输出
         var fallback = [
@@ -96,10 +96,21 @@ struct SessionFlowView: View {
         return counts
     }
 
+    /// 按子会话 id 分组子会话条目，供子代理行复用。
+    private func childItemsBySession() -> [String: [SessionItem]] {
+        var grouped: [String: [SessionItem]] = [:]
+        for item in model.sessionItems(for: snapshot.id) {
+            guard let sessionID = item.sessionID else { continue }
+            grouped[sessionID, default: []].append(item)
+        }
+        return grouped
+    }
+
     var body: some View {
         let all = items
         let counts = kindCounts(all)
         let shown = filtered(from: all)
+        let childItems = childItemsBySession()
         let directChildren = model.rows.map(\.snapshot).filter { $0.parentID == snapshot.id }
         let childMap: [String: String] = rawMode
             ? [:]
@@ -123,9 +134,11 @@ struct SessionFlowView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         metaDisclosure
-                        let subagents = model.subagents(for: snapshot.id)
-                        if !subagents.isEmpty {
-                            subagentSection(subagents, childMap: childMap)
+                        if !rawMode {
+                            let subagents = model.subagents(for: snapshot.id)
+                            if !subagents.isEmpty {
+                                subagentSection(subagents, childItemsBySession: childItems, childMap: childMap)
+                            }
                         }
                         if rawMode {
                             rawTextBlock(all)
@@ -339,23 +352,31 @@ struct SessionFlowView: View {
 
     /// 子代理区：不受会话过滤器影响，按父子深度缩进展示记录及其子会话条目。
     @ViewBuilder
-    private func subagentSection(_ records: [SubagentSessionRecord], childMap: [String: String]) -> some View {
+    private func subagentSection(
+        _ records: [SubagentSessionRecord],
+        childItemsBySession: [String: [SessionItem]],
+        childMap: [String: String]
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(PGI18n.t("subagent_section_title"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(PGTheme.muted)
             ForEach(SubagentPresentation.rows(from: records)) { row in
-                subagentRow(row, childMap: childMap)
+                subagentRow(row, childItemsBySession: childItemsBySession, childMap: childMap)
             }
         }
     }
 
     /// 单个子代理卡片：标题/状态/取消按钮、描述与用量，以及归属于该子会话的消息/思考/工具/计划等条目。
     @ViewBuilder
-    private func subagentRow(_ row: SubagentRow, childMap: [String: String]) -> some View {
+    private func subagentRow(
+        _ row: SubagentRow,
+        childItemsBySession: [String: [SessionItem]],
+        childMap: [String: String]
+    ) -> some View {
         let record = row.record
         let terminal = snapshot.isTerminal
-        let childItems = model.subagentItems(for: snapshot.id, sessionID: record.id)
+        let childItems = childItemsBySession[record.id] ?? []
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(record.title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id)

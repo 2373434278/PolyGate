@@ -145,16 +145,21 @@ final class ACPSubagentTransportTests: XCTestCase {
                 XCTAssertEqual(final.patch.state, .set(.idle(stopReason: "end_turn", error: nil)))
             }
 
-            XCTAssertEqual(childUpdates.count, 4)
+            XCTAssertEqual(childUpdates.count, 5)
             XCTAssertTrue(childUpdates.allSatisfy { $0.sessionID == "child-1" })
-            if childUpdates.count == 4 {
+            if childUpdates.count == 5 {
                 XCTAssertEqual(
                     childUpdates[0].update,
                     .messageChunk(messageID: "cm1", text: "researching")
                 )
+                XCTAssertEqual(
+                    childUpdates[1].update,
+                    .unknown(kind: "agent_message_chunk", summary: "非文本内容块"),
+                    "子代理非文本内容块不得静默丢失"
+                )
 
-                guard case .toolCallDetail(let toolID, let toolUpdate) = childUpdates[1].update else {
-                    XCTFail("第二条应为子代理 toolCallDetail")
+                guard case .toolCallDetail(let toolID, let toolUpdate) = childUpdates[2].update else {
+                    XCTFail("第三条应为子代理 toolCallDetail")
                     await session.shutdown()
                     return
                 }
@@ -164,8 +169,8 @@ final class ACPSubagentTransportTests: XCTestCase {
                 XCTAssertEqual(toolUpdate.kind, "search")
                 XCTAssertEqual(toolUpdate.status, "in_progress")
 
-                guard case .sessionMessage(let messageUpdate) = childUpdates[2].update else {
-                    XCTFail("第三条应为子代理 session_message")
+                guard case .sessionMessage(let messageUpdate) = childUpdates[3].update else {
+                    XCTFail("第四条应为子代理 session_message")
                     await session.shutdown()
                     return
                 }
@@ -176,8 +181,8 @@ final class ACPSubagentTransportTests: XCTestCase {
                 XCTAssertEqual(messageUpdate.recipientMessageID, .unchanged)
                 XCTAssertEqual(messageUpdate.content, .unchanged)
 
-                guard case .sessionMessage(let chunkUpdate) = childUpdates[3].update else {
-                    XCTFail("第四条应为子代理 session_message_chunk")
+                guard case .sessionMessage(let chunkUpdate) = childUpdates[4].update else {
+                    XCTFail("第五条应为子代理 session_message_chunk")
                     await session.shutdown()
                     return
                 }

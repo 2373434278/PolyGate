@@ -178,6 +178,11 @@ extension AppModel {
         sessionItems[invocationID] ?? []
     }
 
+    /// 指定调用根会话的会话条目流（排除子会话条目）；不存在时为空数组。
+    public func rootSessionItems(for invocationID: String) -> [SessionItem] {
+        sessionItems(for: invocationID).filter { $0.sessionID == nil }
+    }
+
     /// 指定调用的子代理会话记录；不存在时为空数组。
     public func subagents(for invocationID: String) -> [SubagentSessionRecord] {
         subagents[invocationID] ?? []

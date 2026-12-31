@@ -612,4 +612,132 @@ final class SubagentSessionTests: XCTestCase {
         XCTAssertEqual(active, 0)
         XCTAssertEqual(reserved, 0)
     }
+
+    func testCancelSubagentTransitionsWaitingPermissionToPrompting() async throws {
+        let agent = makeTestAgent(name: "Child Permission Resume Agent")
+        let behavior = FakeBehavior.custom { ctx in
+            await ctx.sendEvent(.subagentUpdate(SubagentUpdateEvent(
+                sessionID: "child-1",
+                parentSessionID: "root",
+                patch: SubagentUpdatePatch(
+                    title: .set("Worker"),
+                    capabilities: .set(SubagentCapabilities(canCancel: true)),
+                    state: .set(.running)
+                )
+            )))
+            let resolution = await ctx.requestPermission(
+                "Child-only Tool",
+                [PermissionOption(optionId: "allow", name: "Allow")],
+                sessionID: "child-1"
+            )
+            let ok = resolution == .cancelled
+            return PromptOutcome(stopReason: ok ? "end_turn" : "mismatch")
+        }
+        let harness = await CoreHarness(agents: [agent], behaviors: [agent.id: behavior])
+        let idBox = ValueBox<String>()
+        let callTask = Task {
+            try await harness.invokeAgent.call(
+                InvokeAgentCommand(caller: .external, targetAgentID: agent.id, prompt: "perm-resume", cwd: "/tmp"),
+                onStarted: { id in idBox.set(id) }
+            )
+        }
+        try await harness.waitUntil {
+            let events = await harness.events()
+            let hasChildRequest = events.contains { event in
+                if case .permissionRequested(let request) = event.payload {
+                    return request.sessionID == "child-1"
+                }
+                return false
+            }
+            return hasChildRequest && idBox.get() != nil
+        }
+        let id = try XCTUnwrap(idBox.get())
+        let initialEvents = await harness.events()
+        let childRequest = try XCTUnwrap(initialEvents.compactMap { event -> PermissionRequest? in
+            if case .permissionRequested(let request) = event.payload, request.sessionID == "child-1" {
+                return request
+            }
+            return nil
+        }.first)
+        let beforeSnapshot = await harness.coordinator.snapshot(invocationID: id)
+        XCTAssertEqual(beforeSnapshot?.state, .waitingForPermission)
+
+        await harness.coordinator.cancelSubagent(invocationID: id, sessionID: "child-1")
+
+        let result = try await callTask.value
+        XCTAssertEqual(result.stopReason, "end_turn")
+        try await harness.waitUntil { await harness.coordinator.activeInvocationCount() == 0 }
+        let events = await harness.events()
+        let promptingIndex = events.firstIndex { event in
+            guard case .invocationUpdated(let snapshot) = event.payload else { return false }
+            return snapshot.id == id && snapshot.state == .prompting
+        }
+        let resolvedIndex = events.firstIndex { event in
+            guard case .permissionResolved(let permissionID, let invocationID, let resolution) = event.payload else {
+                return false
+            }
+            return permissionID == childRequest.id && invocationID == id && resolution == .cancelled
+        }
+        XCTAssertNotNil(promptingIndex, "取消最后一个待决权限后应迁回 prompting")
+        XCTAssertNotNil(resolvedIndex)
+        if let promptingIndex, let resolvedIndex {
+            XCTAssertLessThan(promptingIndex, resolvedIndex, "状态恢复发布应先于回复 Agent")
+        }
+        let finalSnapshot = await harness.coordinator.snapshot(invocationID: id)
+        XCTAssertEqual(finalSnapshot?.state, .completed)
+        let sessionMaybe = await harness.factory.lastSession()
+        let session = try XCTUnwrap(sessionMaybe)
+        let respondCalls = await session.respondCalls
+        XCTAssertEqual(respondCalls[childRequest.id], .cancelled)
+        let cancelCalled = await session.cancelCalled
+        XCTAssertFalse(cancelCalled)
+    }
+
+    func testSessionMessageContentIsBoundedByOutputLimit() async throws {
+        let agent = makeTestAgent(name: "Bounded Session Message Agent")
+        let behavior = FakeBehavior.custom { ctx in
+            func update(content: SessionMessageContentUpdate) -> AgentUpdate {
+                .sessionMessage(SessionMessageUpdate(
+                    messageID: "bounded-1",
+                    senderSessionID: .unchanged,
+                    recipientSessionID: .unchanged,
+                    senderMessageID: .unchanged,
+                    recipientMessageID: .unchanged,
+                    content: content
+                ))
+            }
+            await ctx.sendEvent(.update(update(content: .replace([
+                SessionMessageBlock(type: "text", text: "abcdefgh"),
+            ]))))
+            await ctx.sendEvent(.update(update(content: .append([
+                SessionMessageBlock(type: "text", text: "ijklmnop"),
+            ]))))
+            await ctx.sendEvent(.update(update(content: .append([
+                SessionMessageBlock(type: "text", text: "zzz"),
+            ]))))
+            return PromptOutcome(stopReason: "end_turn")
+        }
+        let harness = await CoreHarness(
+            agents: [agent],
+            behaviors: [agent.id: behavior],
+            limits: GatewayLimits(maxOutputCharacters: 12)
+        )
+        let idBox = ValueBox<String>()
+        let callTask = Task {
+            try await harness.invokeAgent.call(
+                InvokeAgentCommand(caller: .external, targetAgentID: agent.id, prompt: "bounded", cwd: "/tmp"),
+                onStarted: { id in idBox.set(id) }
+            )
+        }
+        _ = try await callTask.value
+        let id = try XCTUnwrap(idBox.get())
+        try await harness.waitUntil { await harness.coordinator.activeInvocationCount() == 0 }
+        let events = await harness.events()
+        let item = try XCTUnwrap(
+            foldedItems(events, invocationID: id).first { $0.id == "sessionmsg-bounded-1" }
+        )
+        XCTAssertEqual(String(item.text.prefix(12)), "abcdefgh\nijk")
+        XCTAssertGreaterThan(item.text.count, 12, "超出上限应附加截断标记")
+        XCTAssertFalse(item.text.contains("zzz"), "截断后的追加不得改变文本")
+    }
 }

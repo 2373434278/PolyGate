@@ -168,6 +168,10 @@ enum ACPPayloadMapper {
             throw ACPCodecError("state_update 缺少 state")
         }
         if raw.isNull { return .clear }
+        // 兼容扁平 `{"state":"running"}` 与嵌套 `{"state":{"state":"running"}}` 两种载荷。
+        if raw.stringValue != nil {
+            return .set(mapState(.object(update)))
+        }
         return .set(mapState(raw))
     }
 
@@ -234,7 +238,7 @@ enum ACPPayloadMapper {
             switch type {
             case "text":
                 if let text = object["text"]?.stringValue {
-                    return SessionMessageBlock(type: "text", text: text)
+                    return SessionMessageBlock(type: "text", text: truncateField(text))
                 }
                 return SessionMessageBlock(type: type, text: "[未知内容：\(compactJSON(raw))]")
             case "image", "audio", "resource_link", "resource":

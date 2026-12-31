@@ -95,18 +95,22 @@ public struct PipelineProjection: Sendable {
     public let sessionItemLimit: Int
     /// 单次调用协议帧条目上限。
     public let protocolFrameLimit: Int
+    /// 单次调用子代理会话记录上限；超出时丢弃最旧记录。
+    public let subagentLimit: Int
 
     /// 创建归约器并配置各集合的容量上限。
     public init(
         outputLimit: Int = 32_000,
         timelineLimit: Int = 400,
         sessionItemLimit: Int = 500,
-        protocolFrameLimit: Int = 600
+        protocolFrameLimit: Int = 600,
+        subagentLimit: Int = 256
     ) {
         self.outputLimit = outputLimit
         self.timelineLimit = timelineLimit
         self.sessionItemLimit = sessionItemLimit
         self.protocolFrameLimit = protocolFrameLimit
+        self.subagentLimit = subagentLimit
         let marker = OutputBuffer(limit: outputLimit).truncationMarker
         self.truncationMarker = marker
         self.truncationMarkerCount = marker.count
@@ -206,6 +210,9 @@ public struct PipelineProjection: Sendable {
                 list[index] = subagent
             } else {
                 list.append(subagent)
+                if list.count > subagentLimit {
+                    list.removeFirst(list.count - subagentLimit)
+                }
             }
             subagents[invocationID] = list
             revisions.subagents += 1

@@ -390,7 +390,7 @@ struct InvocationInspector: View {
     // MARK: - Tabs
 
     private func tabsBar(_ snapshot: InvocationSnapshot) -> some View {
-        let sessionCount = model.sessionItems(for: snapshot.id).count
+        let sessionCount = model.rootSessionItems(for: snapshot.id).count
         let timelineCount = model.timeline(for: snapshot.id).count
         let protocolCount = model.protocolFrames(for: snapshot.id).count
         let contextPct = contextPercentText(snapshot)

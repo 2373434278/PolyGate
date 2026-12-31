@@ -541,4 +541,47 @@ final class PipelineModelTests: XCTestCase {
         XCTAssertTrue(model.sessionItems(for: inv).isEmpty)
         await model.shutdown()
     }
+
+    func testSubagentLimitEvictsOldestAndKeepsUpsertOrder() {
+        var store = PipelineProjection(subagentLimit: 2)
+        let first = SubagentSessionRecord(id: "child-1", invocationID: "inv", parentSessionID: "root", title: "One")
+        let second = SubagentSessionRecord(id: "child-2", invocationID: "inv", parentSessionID: "root", title: "Two")
+        let third = SubagentSessionRecord(id: "child-3", invocationID: "inv", parentSessionID: "root", title: "Three")
+        store.apply(event(1, .subagentUpdated(invocationID: "inv", subagent: first)))
+        store.apply(event(2, .subagentUpdated(invocationID: "inv", subagent: second)))
+        store.apply(event(3, .subagentUpdated(invocationID: "inv", subagent: third)))
+        XCTAssertEqual(store.subagents["inv"]?.map(\.id), ["child-2", "child-3"], "超出上限应淘汰最旧记录")
+        XCTAssertEqual(store.revisions.subagents, 3)
+
+        var updatedSecond = second
+        updatedSecond.title = "Two updated"
+        store.apply(event(4, .subagentUpdated(invocationID: "inv", subagent: updatedSecond)))
+        XCTAssertEqual(store.subagents["inv"]?.map(\.id), ["child-2", "child-3"], "upsert 不改变顺序")
+        XCTAssertEqual(store.subagents["inv"]?.first?.title, "Two updated")
+        XCTAssertEqual(store.revisions.subagents, 4)
+    }
+
+    func testRootSessionItemsExcludeChildItems() async {
+        let harness = await makeUIHarness(textFlushInterval: .milliseconds(20))
+        let model = harness.model
+        let inv = "inv-root-filter"
+        model.ingest(event(1, .invocationUpdated(testSnapshot(id: inv, state: .prompting))))
+        model.ingest(event(2, .sessionItem(SessionItem(
+            id: "msg-root",
+            invocationID: inv,
+            kind: .message,
+            text: "root"
+        ))))
+        model.ingest(event(3, .sessionItem(SessionItem(
+            id: "subagent:child-1:msg-1",
+            invocationID: inv,
+            kind: .message,
+            text: "child",
+            sessionID: "child-1"
+        ))))
+        try? await waitUntil { model.sessionItems(for: inv).count == 2 }
+        XCTAssertEqual(model.rootSessionItems(for: inv).map(\.id), ["msg-root"])
+        XCTAssertEqual(model.sessionItems(for: inv).count, 2, "底层存储仍保留子会话条目")
+        await model.shutdown()
+    }
 }

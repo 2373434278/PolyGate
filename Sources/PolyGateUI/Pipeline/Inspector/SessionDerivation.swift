@@ -18,7 +18,7 @@ enum SessionDerivation {
         var consumed = Array(repeating: false, count: children.count)
         var map: [String: String] = [:]
         for item in items {
-            guard item.kind == .tool, let tool = item.tool else { continue }
+            guard item.sessionID == nil, item.kind == .tool, let tool = item.tool else { continue }
             let name = tool.name ?? ""
             guard name.hasPrefix("polygate_") || tool.kind == "mcp" else { continue }
             guard let rawInput = tool.rawInput,

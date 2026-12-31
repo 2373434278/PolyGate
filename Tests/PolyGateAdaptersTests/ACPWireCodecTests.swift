@@ -363,9 +363,35 @@ final class ACPWireCodecTests: XCTestCase {
     func testStateUpdateMapping() throws {
         XCTAssertEqual(try ACPPayloadMapper.mapStateUpdate(obj(#"{"state":null}"#)), .clear)
         XCTAssertEqual(try ACPPayloadMapper.mapStateUpdate(obj(#"{"state":{"state":"running"}}"#)), .set(.running))
+        XCTAssertEqual(try ACPPayloadMapper.mapStateUpdate(obj(#"{"state":"running"}"#)), .set(.running))
+        XCTAssertEqual(
+            try ACPPayloadMapper.mapStateUpdate(obj(#"{"state":"idle","stopReason":"end_turn"}"#)),
+            .set(.idle(stopReason: "end_turn", error: nil))
+        )
+        XCTAssertEqual(
+            try ACPPayloadMapper.mapStateUpdate(obj(#"{"state":"idle","stopReason":"custom_reason"}"#)),
+            .set(.idle(stopReason: "custom_reason", error: nil))
+        )
         assertMapperError("state_update 缺少 state") {
             _ = try ACPPayloadMapper.mapStateUpdate(obj(#"{"other":1}"#))
         }
+    }
+
+    func testRequestIDWireStringIsInjective() {
+        let candidates: [RequestId] = [
+            .int(1),
+            .int(12),
+            .string("1"),
+            .string("12"),
+            .string("i1"),
+            .string(""),
+            .string("a-b"),
+            .string("child-a"),
+        ]
+        let encodings = candidates.map(\.wireString)
+        XCTAssertEqual(Set(encodings).count, candidates.count, "整数与任意字符串的本地权限 id 片段必须互不碰撞")
+        XCTAssertEqual(RequestId.int(7).wireString, "i7")
+        XCTAssertEqual(RequestId.string("abc").wireString, "s3:abc")
     }
 
     // MARK: - 所有权校验

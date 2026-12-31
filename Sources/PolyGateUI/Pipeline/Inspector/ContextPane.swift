@@ -25,7 +25,7 @@ struct ContextPane: View {
         let contributions = estimateCache.estimate(
             invocationID: snapshot.id,
             revision: model.syncedRevisions.sessionItems,
-            items: model.sessionItems(for: snapshot.id)
+            items: model.rootSessionItems(for: snapshot.id)
         )
         let entries: [(String, Int, Color)] = [
             (PGI18n.t("prompts"), contributions[.userPrompt] ?? 0, PGTheme.accent),

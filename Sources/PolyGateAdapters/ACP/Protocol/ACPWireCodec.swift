@@ -34,11 +34,11 @@ struct ACPErrorPayload: Equatable {
 }
 
 extension RequestId {
-    /// 本地权限请求 id 使用的稳定字符串表示；整数与同形字符串不冲突。
+    /// 本地权限请求 id 使用的稳定字符串表示；整数与字符串编码加前缀且带长度，保证单射。
     var wireString: String {
         switch self {
-        case .int(let value): return String(value)
-        case .string(let value): return value
+        case .int(let value): return "i\(value)"
+        case .string(let value): return "s\(value.utf8.count):\(value)"
         }
     }
 }

@@ -29,6 +29,9 @@ extension ACPAgentSession {
         nextRequestID += 1
         let requestID = RequestId.int(id)
         let frame = ACPWireCodec.encodeRequest(id: requestID, method: method, params: params)
+        guard !frame.isEmpty else {
+            throw protocolFailureNow("无法编码 JSON-RPC 请求")
+        }
         let outcome: Result<JsonValue, GatewayError> = await withCheckedContinuation { (continuation: CheckedContinuation<Result<JsonValue, GatewayError>, Never>) in
             if let failure = self.protocolFailure ?? self.terminalError {
                 continuation.resume(returning: .failure(failure))
@@ -150,9 +153,10 @@ extension ACPAgentSession {
 
         // 每个调用的 ACP 子进程都从 JSON-RPC id 0 起步，必须带 invocationID 命名空间，
         // 否则并发调用的 "perm-0" 会在 PermissionBroker / UI 中互相覆盖。
+        // 子会话段使用 `child-` 前缀 + 字节长度 + 原值，避免与前缀省略时的歧义及根 id 冲突。
         let localID: String
         if let requestSessionID {
-            localID = "perm-\(invocationID)-\(requestSessionID)-\(id.wireString)"
+            localID = "perm-\(invocationID)-child-\(requestSessionID.utf8.count):\(requestSessionID)-\(id.wireString)"
         } else {
             localID = "perm-\(invocationID)-\(id.wireString)"
         }
@@ -203,6 +207,11 @@ extension ACPAgentSession {
                         sessionID: sessionID,
                         update: .messageChunk(messageID: chunk.messageID, text: chunk.text)
                     ))
+                } else {
+                    continuation.yield(.childUpdate(
+                        sessionID: sessionID,
+                        update: .unknown(kind: kind, summary: "非文本内容块")
+                    ))
                 }
             }
         case "agent_thought_chunk":
@@ -219,6 +228,11 @@ extension ACPAgentSession {
                     continuation.yield(.childUpdate(
                         sessionID: sessionID,
                         update: .thoughtChunk(messageID: chunk.messageID, text: chunk.text)
+                    ))
+                } else {
+                    continuation.yield(.childUpdate(
+                        sessionID: sessionID,
+                        update: .unknown(kind: kind, summary: "非文本思考块")
                     ))
                 }
             }
@@ -349,12 +363,17 @@ extension ACPAgentSession {
             }
         case "subagent_update":
             let childID = update["sessionId"]?.stringValue ?? ""
-            if let errorMessage = subagentOwnership.declareSubagent(childID: childID, parentOwner: owner) {
+            // 先校验所有权但不落库；映射失败时保持未声明状态，避免错误更新污染所有权表。
+            if let errorMessage = subagentOwnership.declarationError(childID: childID, parentOwner: owner) {
                 protocolViolation(errorMessage)
                 return
             }
             do {
                 let patch = try ACPPayloadMapper.mapSubagentUpdatePatch(update)
+                if let errorMessage = subagentOwnership.declareSubagent(childID: childID, parentOwner: owner) {
+                    protocolViolation(errorMessage)
+                    return
+                }
                 let event = SubagentUpdateEvent(
                     sessionID: childID,
                     parentSessionID: subagentOwnership.parentID(for: owner),
@@ -501,6 +520,7 @@ extension ACPAgentSession {
     /// 向 Agent 回写 JSON-RPC 错误响应；写入失败由统一写失败路径处理。
     private func sendErrorResponse(id: RequestId, code: Int, message: String) {
         let frame = ACPWireCodec.encodeErrorResponse(id: id, code: code, message: message)
+        guard !frame.isEmpty else { return }
         _ = thenWriteFrameLocked(frame)
     }
 

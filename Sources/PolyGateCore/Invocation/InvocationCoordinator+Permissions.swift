@@ -244,7 +244,25 @@ extension InvocationCoordinator {
             inv.permissionTasks[pid]?.cancel()
             inv.permissionTasks[pid] = nil
         }
-        active[id] = inv
+        // 仅当最后一个待决权限被取消后迁回 prompting，再回复 Agent，避免 Agent 立即返回时状态仍停等待权限。
+        if inv.machine.state == .waitingForPermission, inv.pendingPermissionIDs.isEmpty {
+            do {
+                try inv.machine.transition(to: .prompting)
+            } catch {
+                active[id] = inv
+                await failInvocation(
+                    invocationID: id,
+                    error: GatewayError(code: .protocolError, message: "非法状态迁移：waitingForPermission → prompting")
+                )
+                return
+            }
+            inv.snapshot.synchronizeState(from: inv.machine)
+            inv.snapshot.updatedAt = Date()
+            active[id] = inv
+            await events.publish(.invocationUpdated(inv.snapshot))
+        } else {
+            active[id] = inv
+        }
         for pid in ids {
             await session?.respondToPermission(permissionID: pid, resolution: .cancelled)
         }

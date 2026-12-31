@@ -132,4 +132,20 @@ final class SubagentPresentationTests: XCTestCase {
         XCTAssertFalse(SubagentPresentation.canCancel(unknown, invocationIsTerminal: false))
         XCTAssertFalse(SubagentPresentation.canCancel(unknown, invocationIsTerminal: true))
     }
+
+    func testEnglishTerminalIdleKeepsSpaceAfterColon() {
+        let previous = PGI18n.language
+        defer { PGI18n.language = previous }
+        PGI18n.language = .en
+
+        let text = SubagentPresentation.stateText(
+            for: record(id: "c", state: .idle(stopReason: "end_turn", error: nil)),
+            invocationIsTerminal: true
+        )
+        XCTAssertEqual(text, "Disconnected · Last state: Idle (end_turn)")
+        XCTAssertEqual(
+            SubagentPresentation.stateText(for: record(id: "c", state: .running), invocationIsTerminal: true),
+            "Disconnected · Status unconfirmed"
+        )
+    }
 }

@@ -118,6 +118,11 @@ def main():
                     "content": {"type": "text", "text": "researching"},
                 })
                 send_update("child-1", {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "cm1",
+                    "content": {"type": "image"},
+                })
+                send_update("child-1", {
                     "sessionUpdate": "tool_call",
                     "toolCallId": "t1",
                     "title": "Search",
