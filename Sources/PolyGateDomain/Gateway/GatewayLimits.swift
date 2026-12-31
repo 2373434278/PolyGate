@@ -1,12 +1,12 @@
 import Foundation
 
-/// 注入的网关限制。App 使用默认值，测试可缩短超时或压缩并发上限。
+/// 注入的网关限制。App 从 `GatewayConfig.limits` 构造（默认值即 `default`），测试可缩短超时或压缩并发上限。
 public struct GatewayLimits: Sendable, Equatable {
     /// 最大并发活动调用数。
     public var maxConcurrent: Int
     /// 调用链最大长度（含目标 Agent）。
     public var maxDepth: Int
-    /// 单次调用从开始到终态的最长持续时间。
+    /// 单次调用连续无任何可观察进展的最长空闲时间；会话事件、协议帧与权限处理会重置计时。
     public var invocationTimeout: Duration
     /// 单个权限请求等待用户响应的最长时间。
     public var permissionTimeout: Duration
@@ -52,6 +52,18 @@ public struct GatewayLimits: Sendable, Equatable {
         self.stderrTailCharacters = stderrTailCharacters
     }
 
-    /// App 使用的默认值：并发 16、深度 4、调用 300s、权限 120s、输出 32000 字符。
+    /// 由持久化的可调限额构造；未暴露的内部限额沿用默认值。
+    public init(settings: GatewayLimitSettings) {
+        self.init(
+            maxConcurrent: settings.maxConcurrent,
+            maxDepth: settings.maxDepth,
+            invocationTimeout: .seconds(settings.invocationTimeoutSeconds),
+            permissionTimeout: .seconds(settings.permissionTimeoutSeconds),
+            maxOutputCharacters: settings.maxOutputCharacters,
+            maxPromptBytes: settings.maxPromptBytes
+        )
+    }
+
+    /// App 使用的默认值：并发 16、深度 4、调用空闲 300s、权限 120s、输出 32000 字符。
     public static let `default` = GatewayLimits()
 }

@@ -5,9 +5,27 @@ import PolyGateDomain
 /// 内存 Agent 仓库假实现；供 Core / Adapters / UI 测试共用。
 public actor FakeAgentRegistry: AgentRegistry {
     private var configs: [AgentConfig]
+    private var queuedReload: Result<[AgentConfig], AgentRegistryError>?
 
     public init(_ configs: [AgentConfig] = []) {
         self.configs = configs
+    }
+
+    public func queueReload(_ result: Result<[AgentConfig], AgentRegistryError>) {
+        queuedReload = result
+    }
+
+    public func reloadFromDisk() async throws -> Bool {
+        guard let result = queuedReload else { return false }
+        queuedReload = nil
+        switch result {
+        case .failure(let error):
+            throw error
+        case .success(let newConfigs):
+            guard newConfigs != configs else { return false }
+            configs = newConfigs
+            return true
+        }
     }
 
     public func all() async -> [AgentConfig] { configs }

@@ -82,6 +82,13 @@ final class LibraryOnlineSyncTests: XCTestCase {
                   "darwin-x86_64": { "archive": "amp.tar.gz", "cmd": "./amp-acp-x64", "args": [] }
                 }
               }
+            },
+            {
+              "id": "qwen-code",
+              "version": "0.36.0",
+              "distribution": {
+                "npx": { "package": "@qwen-code/qwen-code@0.36.0", "args": ["--acp"] }
+              }
             }
           ]
         }
@@ -105,6 +112,11 @@ final class LibraryOnlineSyncTests: XCTestCase {
         XCTAssertEqual(amp?.installCommand, "./amp-acp-x64")
         #endif
         XCTAssertNil(amp?.agentArgs, "binary 安装不应改写 npx agentArgs")
+
+        let qwen = LibraryOnlineFetcher.acpRelease(for: try item("acp-qwen"), registryData: data)
+        XCTAssertEqual(qwen?.version, "0.36.0")
+        XCTAssertEqual(qwen?.installCommand, "npm install -g @qwen-code/qwen-code@0.36.0")
+        XCTAssertNil(qwen?.agentArgs)
     }
 
     func testACPRegistryReturnsNilWhenRegistryMissesItemOrVersionIsEmpty() throws {
@@ -320,7 +332,7 @@ final class LibraryOnlineSyncTests: XCTestCase {
         let ids = await fetcher.receivedIDs
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(ids, LibraryCatalog.items.map(\.id))
-        XCTAssertEqual(ids.count, 22)
+        XCTAssertEqual(ids.count, 23)
     }
 
     func testUnknownReleaseIDsAreIgnored() async throws {

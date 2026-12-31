@@ -106,6 +106,53 @@ extension AppModel {
         await startGateway()
     }
 
+    /// 「保存限额并应用」：校验草稿并写入 config.json，再请求 Composition Root 重建运行时。
+    /// 有进行中的调用或运行时/应用处理器未就绪时拒绝；应用失败保留已写入的配置并展示错误。
+    public func saveGatewayLimits() async {
+        guard !isApplyingLimits else { return }
+        guard var runtime else {
+            errorBanner = PGI18n.t("gateway_not_ready_yet")
+            return
+        }
+        guard let applyHandler = limitsApplyHandler else {
+            errorBanner = PGI18n.t("gateway_not_ready_yet")
+            return
+        }
+        guard activeInvocationCount == 0 else {
+            errorBanner = PGI18n.t("gateway_limits_active_calls_block")
+            return
+        }
+        let settings: GatewayLimitSettings
+        do {
+            settings = try limitsDraft.makeSettings()
+        } catch is GatewayLimitsDraftError {
+            errorBanner = PGI18n.t("gateway_limits_must_be_integers")
+            return
+        } catch {
+            errorBanner = PGI18n.t("gateway_limits_out_of_range")
+            return
+        }
+        var newConfig = runtime.config
+        newConfig.limits = settings
+        do {
+            try configProvider.saveConfiguration(newConfig)
+        } catch {
+            errorBanner = error.localizedDescription
+            return
+        }
+        isApplyingLimits = true
+        defer { isApplyingLimits = false }
+        runtime.config = newConfig
+        self.runtime = runtime
+        self.config = newConfig
+        if let failure = await applyHandler() {
+            errorBanner = PGI18n.t("gateway_limits_saved_but_apply_failed") + failure
+            return
+        }
+        errorBanner = nil
+        showToast(PGI18n.t("gateway_limits_saved"), kind: .success)
+    }
+
     /// 配置损坏横幅的「恢复默认」（由 Composition Root 执行改名备份 + 写默认 + 重建运行时）。
     public func recoverFromCorruption() async {
         guard let recoveryHandler else { return }

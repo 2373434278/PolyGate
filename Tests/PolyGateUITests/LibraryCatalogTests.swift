@@ -31,10 +31,10 @@ final class LibraryCatalogTests: XCTestCase {
 
     // MARK: 目录
 
-    func testCatalogHas22ItemsWithKindCountsAndUniqueIDs() {
+    func testCatalogHas23ItemsWithKindCountsAndUniqueIDs() {
         let items = LibraryCatalog.items
-        XCTAssertEqual(items.count, 22)
-        XCTAssertEqual(items.filter { $0.kind == .acp }.count, 9)
+        XCTAssertEqual(items.count, 23)
+        XCTAssertEqual(items.filter { $0.kind == .acp }.count, 10)
         XCTAssertEqual(items.filter { $0.kind == .mcp }.count, 8)
         XCTAssertEqual(items.filter { $0.kind == .doc }.count, 5)
         XCTAssertEqual(Set(items.map(\.id)).count, items.count)
@@ -42,7 +42,7 @@ final class LibraryCatalogTests: XCTestCase {
         let acpIDs = items.filter { $0.kind == .acp }.map(\.id)
         XCTAssertEqual(acpIDs, [
             "acp-claude", "acp-codex", "acp-cursor", "acp-gemini",
-            "acp-opencode", "acp-goose", "acp-cline", "acp-amp", "acp-opencodereview"
+            "acp-opencode", "acp-goose", "acp-cline", "acp-amp", "acp-qwen", "acp-opencodereview"
         ])
         let mcpIDs = items.filter { $0.kind == .mcp }.map(\.id)
         XCTAssertEqual(mcpIDs, [
@@ -91,7 +91,7 @@ final class LibraryCatalogTests: XCTestCase {
         store.query = "GITHUB" // 大小写不敏感；原型 searchText 包含 repo / url 等字段
         XCTAssertEqual(store.filteredItems(agents: agents).map(\.id), [
             "acp-claude", "acp-codex", "acp-gemini", "acp-opencode", "acp-goose", "acp-cline", "acp-amp",
-            "acp-opencodereview",
+            "acp-qwen", "acp-opencodereview",
             "mcp-github", "mcp-figma", "mcp-playwright", "mcp-filesystem", "mcp-sentry", "mcp-supabase"
         ])
 
@@ -108,7 +108,7 @@ final class LibraryCatalogTests: XCTestCase {
         XCTAssertTrue(serverIDs.contains("mcp-playwright"))
 
         store.query = "   " // 空白查询返回全部
-        XCTAssertEqual(store.filteredItems(agents: agents).count, 22)
+        XCTAssertEqual(store.filteredItems(agents: agents).count, 23)
     }
 
     func testSearchUsesANDSemanticsAcrossTokens() {
@@ -143,10 +143,10 @@ final class LibraryCatalogTests: XCTestCase {
         let agents = makeAgents()
 
         store.category = .all
-        XCTAssertEqual(store.filteredItems(agents: agents).count, 22)
+        XCTAssertEqual(store.filteredItems(agents: agents).count, 23)
 
         store.category = .acp
-        XCTAssertEqual(store.filteredItems(agents: agents).count, 9)
+        XCTAssertEqual(store.filteredItems(agents: agents).count, 10)
         XCTAssertTrue(store.filteredItems(agents: agents).allSatisfy { $0.kind == .acp })
 
         store.category = .mcp
@@ -271,15 +271,15 @@ final class LibraryCatalogTests: XCTestCase {
         let store = makeLibraryStore()
         let counts = store.counts(agents: makeAgents())
 
-        XCTAssertEqual(counts.total, 22)
-        XCTAssertEqual(counts.acp, 9)
+        XCTAssertEqual(counts.total, 23)
+        XCTAssertEqual(counts.acp, 10)
         XCTAssertEqual(counts.mcp, 8)
         XCTAssertEqual(counts.doc, 5)
         // acp-claude（启用）+ mcp-github + mcp-filesystem
         XCTAssertEqual(counts.installed, 3)
 
-        XCTAssertEqual(counts[.all], 22)
-        XCTAssertEqual(counts[.acp], 9)
+        XCTAssertEqual(counts[.all], 23)
+        XCTAssertEqual(counts[.acp], 10)
         XCTAssertEqual(counts[.mcp], 8)
         XCTAssertEqual(counts[.doc], 5)
         XCTAssertEqual(counts[.installed], 3)
@@ -325,7 +325,7 @@ final class LibraryCatalogTests: XCTestCase {
         store.clearFilters()
         XCTAssertEqual(store.query, "")
         XCTAssertEqual(store.category, .all)
-        XCTAssertEqual(store.filteredItems(agents: []).count, 22)
+        XCTAssertEqual(store.filteredItems(agents: []).count, 23)
     }
 
     func testInjectedCatalogIsUsed() {

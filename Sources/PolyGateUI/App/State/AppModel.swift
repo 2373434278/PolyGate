@@ -20,6 +20,8 @@ public final class AppModel {
     public var config: GatewayConfig?
     /// 设置页端口输入框草稿；「保存并启动」时校验并写回配置。
     public var portDraft: String = String(GatewayConfig.defaultPort)
+    /// 设置页可调网关限额输入草稿；「保存限额并应用」时校验并写回配置。
+    public var limitsDraft: GatewayLimitsDraft = GatewayLimitsDraft()
     /// 调用快照表（调用 ID → 快照），由 `PipelineProjection` 同步投影。
     public var snapshots: [String: InvocationSnapshot] = [:]
     /// 管道行（快照对应行数据），与 `snapshots` 同步更新。
@@ -42,6 +44,8 @@ public final class AppModel {
     public var errorBanner: String?
     /// 是否正在执行网关启动流程（防重入）。
     public var isStartingGateway = false
+    /// 是否正在保存并应用限额（防重入）。
+    public var isApplyingLimits = false
 
     // MARK: - 会话流 / 协议 / 上下文 / Token 审计
 
@@ -138,6 +142,8 @@ public final class AppModel {
     @ObservationIgnored public let homeDirectoryPath: String
     /// 配置损坏时由 Composition Root 注入的恢复流程。
     @ObservationIgnored public var recoveryHandler: (@MainActor () async -> Void)?
+    /// 保存限额后由 Composition Root 注入的运行时重建流程；返回 nil 表示成功，否则返回可读失败原因。
+    @ObservationIgnored public var limitsApplyHandler: (@MainActor () async -> String?)?
     /// 已装配的运行时依赖；nil 表示尚未启动或运行时不可用。
     @ObservationIgnored var runtime: AppRuntime?
     /// 事件归约内部存储，持有快照、行、时间线等原始集合与修订号。
@@ -242,6 +248,7 @@ public final class AppModel {
             self.runtime = runtime
             self.config = runtime.config
             self.portDraft = String(runtime.config.port)
+            self.limitsDraft = GatewayLimitsDraft(config: runtime.config)
         }
         self.libraryActionsController = LibraryActionsController(
             libraryStore: resolvedLibraryStore,
@@ -407,6 +414,7 @@ public final class AppModel {
         self.runtime = runtime
         self.config = runtime.config
         self.portDraft = String(runtime.config.port)
+        self.limitsDraft = GatewayLimitsDraft(config: runtime.config)
         self.store = PipelineProjection()
         self.snapshots = [:]
         self.rows = []
@@ -451,8 +459,9 @@ public final class AppModel {
         }
     }
 
-    /// 先订阅 EventBus（快照 + 实时流），再启动网关。
-    public func start() async {
+    /// 先订阅 EventBus（快照 + 实时流），再按需启动网关。
+    /// - Parameter autoStartGateway: 为 false 时只订阅事件与刷新 Agents，不自动启动网关（用于限额应用后保持原停止状态）。
+    public func start(autoStartGateway: Bool = true) async {
         guard let runtime, !didStart else { return }
         let generation = runtimeGeneration
         didStart = true
@@ -473,7 +482,9 @@ public final class AppModel {
                 self.ingest(event)
             }
         }
-        await startGateway()
+        if autoStartGateway {
+            await startGateway()
+        }
     }
 
     /// 取消全部订阅与子任务并作废运行时代际；不停止网关本身。

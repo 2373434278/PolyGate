@@ -46,6 +46,8 @@ public struct PermissionModePolicy: Sendable, Equatable {
         "acp-cursor": PermissionModePolicy(configID: "mode", modeID: nil, isSupported: false),
         // Amp：权限项 id 为 permission，但 default 不保证逐次审批，不标记为手动模式。
         "acp-amp": PermissionModePolicy(configID: "permission", modeID: nil, isSupported: false),
+        // Qwen Code：mode=default 表示每次工具调用前询问。
+        "acp-qwen": PermissionModePolicy(configID: "mode", modeID: "default", isSupported: true),
         // OpenCode：mode 是主 Agent（build/plan），不是审批级别。
         "acp-opencode": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
         // Cline：plan/act 是工作流模式，不是审批级别。
@@ -64,6 +66,7 @@ public struct PermissionModePolicy: Sendable, Equatable {
         ("acp-goose", ["goose"]),
         ("acp-cline", ["cline"]),
         ("acp-amp", ["amp-acp"]),
+        ("acp-qwen", ["qwen", "qwen-code", "@qwen-code/qwen-code"]),
         ("acp-opencodereview", ["ocr-acp"]),
     ]
 

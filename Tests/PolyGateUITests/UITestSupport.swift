@@ -15,29 +15,12 @@ final class MemoryConfigProvider: GatewayConfigurationProviding, @unchecked Send
         self.stored = config
     }
 
-    func loadConfiguration() throws -> GatewayConfig {
-        lock.lock()
-        defer { lock.unlock() }
-        return stored
-    }
-
     func saveConfiguration(_ config: GatewayConfig) throws {
         lock.lock()
         defer { lock.unlock() }
         stored = config
         saveCount += 1
     }
-
-    func recoverCorruptConfiguration() throws -> GatewayConfig {
-        lock.lock()
-        defer { lock.unlock() }
-        stored = GatewayConfig(ingressToken: "recovered-token")
-        return stored
-    }
-
-    func recoverCorruptAgents() throws {}
-
-    var configurationDataDirectoryPath: String { "/tmp/polygate-ui-tests" }
 
     func saved() -> GatewayConfig {
         lock.lock()
@@ -99,10 +82,11 @@ func makeUIHarness(
         let registry = FakeAgentRegistry(agents)
     let tokenVault = TokenVault()
     await tokenVault.addIngressToken(config.ingressToken)
-    let events = EventBus()
-    let broker = PermissionBroker(timeout: .seconds(60))
+    let limits = GatewayLimits(settings: config.limits)
+    let events = EventBus(historyLimit: limits.eventHistoryLimit)
+    let broker = PermissionBroker(timeout: limits.permissionTimeout)
     let coordinator = InvocationCoordinator(
-        limits: GatewayLimits(),
+        limits: limits,
         registry: registry,
         sessionFactory: UnusedSessionFactory(),
         tokenVault: tokenVault,
@@ -110,7 +94,6 @@ func makeUIHarness(
         permissions: broker,
         endpoint: GatewayEndpoint(port: config.port)
     )
-    let limits = GatewayLimits()
     let invokeAgent = InvokeAgent(registry: registry, coordinator: coordinator, limits: limits)
     let runtime = AppRuntime(
         eventBus: events,

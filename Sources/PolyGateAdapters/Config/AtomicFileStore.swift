@@ -91,6 +91,21 @@ enum AtomicFileStore {
                 reason: String(cString: strerror(dirErrno))
             )
         }
+        let written: Data
+        do {
+            written = try Data(contentsOf: url)
+        } catch {
+            throw ConfigStoreError.io(
+                file: url.lastPathComponent,
+                reason: "写入后回读失败：\(error.localizedDescription)"
+            )
+        }
+        guard written == data else {
+            throw ConfigStoreError.io(
+                file: url.lastPathComponent,
+                reason: "写入后回读内容不一致"
+            )
+        }
     }
 
     /// 写入全部字节并处理 EINTR/短写；失败时抛出 `ConfigStoreError.io`。

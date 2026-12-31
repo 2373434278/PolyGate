@@ -22,7 +22,7 @@ public enum SystemAgentProbe {
 
     /// 完整的可执行文件搜索目录（去重并标准化）。
     ///
-    /// `loginPath` 为 `nil` 时实时调用 `loginShellPath()`；先按冒号拆分登录 PATH 并忽略空段，再追加 `~/.local/bin`、`~/.npm-global/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/bin` 及 `~/Library/Application Support/PolyGate/agents`。目录会展开 `~` 并标准化，按首次出现去重，保持优先级顺序。
+    /// `loginPath` 为 `nil` 时实时调用 `loginShellPath()`；先按冒号拆分登录 PATH 并忽略空段，再追加 `~/.local/bin`、`~/.npm-global/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/bin` 及 `~/.polygate/agents`。目录会展开 `~` 并标准化，按首次出现去重，保持优先级顺序。
     public static func searchPaths(loginPath: String? = nil) -> [String] {
         let resolvedLogin = loginPath ?? loginShellPath()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -36,7 +36,7 @@ public enum SystemAgentProbe {
             "/usr/local/bin",
             "/usr/bin",
             "/bin",
-            "\(home)/Library/Application Support/PolyGate/agents"
+            "\(home)/.polygate/agents"
         ])
         var seen = Set<String>()
         var result: [String] = []

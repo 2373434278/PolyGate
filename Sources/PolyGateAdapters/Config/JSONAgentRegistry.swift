@@ -2,7 +2,7 @@ import Foundation
 import PolyGateCore
 import PolyGateDomain
 
-/// `agents.json` 仓库（actor）。App 只在启动时读一次文件；之后的增删改只经由此 Registry 并原子写回。
+/// `agents.json` 仓库（actor）。初始化时载入文件，支持 `reloadFromDisk()` 热加载外部修改；之后的增删改只经由此 Registry 并原子写回。
 public actor JSONAgentRegistry: AgentRegistry {
     private let fileStore: any AgentFileStore
     private var configs: [AgentConfig]
@@ -12,19 +12,25 @@ public actor JSONAgentRegistry: AgentRegistry {
     /// - Throws: 文件读取/解码失败、内容校验失败（`ConfigStoreError`）或初始文件创建失败时抛出。
     public init(configStore: any AgentFileStore) throws {
         self.fileStore = configStore
+        self.configs = []
         try configStore.ensureDirectory()
         let fileManager = FileManager.default
         if !fileManager.fileExists(atPath: configStore.agentsURL.path) {
             try configStore.atomicWrite(Data("[]".utf8), to: configStore.agentsURL)
         }
+        self.configs = try Self.loadConfigsFromDisk(fileStore: configStore)
+    }
+
+    private nonisolated static func loadConfigsFromDisk(fileStore: any AgentFileStore) throws -> [AgentConfig] {
+        let fileManager = FileManager.default
         let data: Data
         do {
-            data = try Data(contentsOf: configStore.agentsURL)
+            data = try Data(contentsOf: fileStore.agentsURL)
         } catch {
             throw ConfigStoreError.io(file: "agents.json", reason: error.localizedDescription)
         }
         do {
-            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configStore.agentsURL.path)
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileStore.agentsURL.path)
         } catch {
             throw ConfigStoreError.io(file: "agents.json", reason: error.localizedDescription)
         }
@@ -38,7 +44,7 @@ public actor JSONAgentRegistry: AgentRegistry {
             )
         }
         try Self.validateForLoad(decoded)
-        self.configs = decoded
+        return decoded
     }
 
     // MARK: - AgentRegistry
@@ -85,6 +91,15 @@ public actor JSONAgentRegistry: AgentRegistry {
             configs = previous
             throw error
         }
+    }
+
+    /// 从磁盘重新读取 `agents.json`；仅当内容与原配置不同时更新内存并返回 true。
+    /// 读取、解析或校验失败时抛出 `ConfigStoreError` 且不改动内存配置；不回写磁盘。
+    public func reloadFromDisk() async throws -> Bool {
+        let decoded = try Self.loadConfigsFromDisk(fileStore: fileStore)
+        guard decoded != configs else { return false }
+        configs = decoded
+        return true
     }
 
     /// 删除指定 id 的 Agent 配置并原子持久化；不存在时抛 `notFound`。

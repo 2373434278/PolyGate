@@ -29,6 +29,7 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
         "acp-goose": .acpRegistry(registryID: "goose"),
         "acp-cline": .acpRegistry(registryID: "cline"),
         "acp-amp": .acpRegistry(registryID: "amp-acp"),
+        "acp-qwen": .acpRegistry(registryID: "qwen-code"),
         "acp-opencodereview": .githubRelease(repo: "alibaba/open-code-review"),
 
         "mcp-github": .githubRelease(repo: "github/github-mcp-server"),
@@ -231,7 +232,7 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
 
     /// 解析 ACP Registry 文档，返回该条目对应的版本、安装命令与 npx 参数替换。
     ///
-    /// 仅处理 `sources` 中映射到 `.acpRegistry` 的条目，并要求响应可解码、存在 `id == registryID` 的 agent 条目且规范化后的 `version` 非空（仅含空白的版本视为无效）。安装命令生成规则：当前 `installCommand` 以 `npx` 开头或没有匹配当前架构的 binary 条目时优先使用有效 npx 分发；否则优先使用匹配架构且 `cmd` 非空的 binary；首选不可用时回退另一可用形式；两者都不可用时仅返回版本更新。仅在首选 npx 分支且 `agentCommand` 含 `npx` 时生成 `agentArgs`。生成命令会逐 token 做 shell 引用，但不会执行命令，也不校验包名、二进制路径、签名或来源真实性；注册表数据按不可信外部输入处理。
+    /// 仅处理 `sources` 中映射到 `.acpRegistry` 的条目，并要求响应可解码、存在 `id == registryID` 的 agent 条目且规范化后的 `version` 非空（仅含空白的版本视为无效）。安装命令生成规则：当前 `installCommand` 以 `npm install -g ` 开头且注册表提供非空有效 npx 包名时，保留全局安装方式，生成 `npm install -g <包名>@<规范化版本>`（不生成 `agentArgs`）；否则当前 `installCommand` 以 `npx` 开头或没有匹配当前架构的 binary 条目时优先使用有效 npx 分发；否则优先使用匹配架构且 `cmd` 非空的 binary；首选不可用时回退另一可用形式；两者都不可用时仅返回版本更新。仅在非全局安装的首选 npx 分支且 `agentCommand` 含 `npx` 时生成 `agentArgs`。生成命令会逐 token 做 shell 引用，但不会执行命令，也不校验包名、二进制路径、签名或来源真实性；注册表数据按不可信外部输入处理。
     ///
     /// - Parameters:
     ///   - item: 待更新的目录条目。
@@ -248,9 +249,13 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
         let currentCommand = item.installCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let prefersNpx = currentCommand.hasPrefix("npx") || binary == nil
 
+        let globalPackageName = npx.flatMap { packageNameWithoutVersion($0.package) }
+
         var command: String?
         var agentArgs: [String]?
-        if prefersNpx, let npx, !npx.package.isEmpty {
+        if currentCommand.hasPrefix("npm install -g "), let globalPackageName {
+            command = "npm install -g " + shellToken("\(globalPackageName)@\(version)")
+        } else if prefersNpx, let npx, !npx.package.isEmpty {
             let npxArgs = npx.args ?? []
             command = (["npx", "-y", npx.package] + npxArgs).map(shellToken).joined(separator: " ")
             if let agentCommand = item.agentCommand, agentCommand.contains("npx") {
@@ -278,6 +283,16 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
             if let match = binaries[key] { return match }
         }
         return nil
+    }
+
+    /// 去除 npm 包说明中的版本后缀：裁剪首尾空白，空串返回 `nil`；最后一个 `@` 不在首字符时截取之前的包名，否则原样返回。
+    private static func packageNameWithoutVersion(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let at = trimmed.lastIndex(of: "@"), at != trimmed.startIndex {
+            return String(trimmed[..<at])
+        }
+        return trimmed
     }
 
     /// 对 shell 命令中的单个 token 做最小安全引用；普通包名/参数保持可读，含元字符时用单引号隔离。

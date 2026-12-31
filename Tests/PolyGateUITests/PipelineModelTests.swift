@@ -302,6 +302,96 @@ final class PipelineModelTests: XCTestCase {
         await model.shutdown()
     }
 
+    // MARK: - 可调限额
+
+    func testSaveGatewayLimitsWritesConfigAndApplies() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        var applyCount = 0
+        var appliedConfig: GatewayConfig?
+        model.limitsApplyHandler = {
+            applyCount += 1
+            appliedConfig = model.config
+            return nil
+        }
+        model.limitsDraft.maxConcurrent = "24"
+        model.limitsDraft.maxDepth = "8"
+        model.limitsDraft.invocationTimeout = "900"
+        model.limitsDraft.permissionTimeout = "45"
+        model.limitsDraft.maxPromptBytes = "128000"
+        model.limitsDraft.maxOutputCharacters = "64000"
+
+        await model.saveGatewayLimits()
+
+        let expected = GatewayLimitSettings(
+            maxConcurrent: 24,
+            maxDepth: 8,
+            invocationTimeoutSeconds: 900,
+            permissionTimeoutSeconds: 45,
+            maxPromptBytes: 128_000,
+            maxOutputCharacters: 64_000
+        )
+        XCTAssertEqual(harness.configProvider.saves(), 1)
+        XCTAssertEqual(harness.configProvider.saved().limits, expected)
+        XCTAssertEqual(appliedConfig?.limits, expected)
+        XCTAssertEqual(applyCount, 1)
+        XCTAssertEqual(model.config?.limits, expected)
+        XCTAssertNil(model.errorBanner)
+        XCTAssertFalse(model.isApplyingLimits)
+        await model.shutdown()
+    }
+
+    func testSaveGatewayLimitsReportsApplyFailureAfterSaving() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        model.limitsApplyHandler = { "restart failed" }
+        model.limitsDraft.maxConcurrent = "32"
+
+        await model.saveGatewayLimits()
+
+        XCTAssertEqual(harness.configProvider.saves(), 1)
+        XCTAssertEqual(harness.configProvider.saved().limits.maxConcurrent, 32)
+        XCTAssertEqual(
+            model.errorBanner,
+            PGI18n.t("gateway_limits_saved_but_apply_failed") + "restart failed"
+        )
+        XCTAssertFalse(model.isApplyingLimits)
+        await model.shutdown()
+    }
+
+    func testSaveGatewayLimitsRejectsInvalidInputAndActiveCalls() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        var applyCount = 0
+        model.limitsApplyHandler = {
+            applyCount += 1
+            return nil
+        }
+
+        model.limitsDraft.maxConcurrent = "0"
+        await model.saveGatewayLimits()
+        XCTAssertEqual(harness.configProvider.saves(), 0)
+        XCTAssertEqual(applyCount, 0)
+        XCTAssertEqual(model.errorBanner, PGI18n.t("gateway_limits_out_of_range"))
+
+        model.errorBanner = nil
+        model.limitsDraft.maxConcurrent = "abc"
+        await model.saveGatewayLimits()
+        XCTAssertEqual(harness.configProvider.saves(), 0)
+        XCTAssertEqual(applyCount, 0)
+        XCTAssertEqual(model.errorBanner, PGI18n.t("gateway_limits_must_be_integers"))
+
+        model.errorBanner = nil
+        model.limitsDraft = GatewayLimitsDraft(settings: .default)
+        model.ingest(event(1, .invocationUpdated(testSnapshot(id: "active-limits", state: .prompting))))
+        XCTAssertEqual(model.activeInvocationCount, 1)
+        await model.saveGatewayLimits()
+        XCTAssertEqual(harness.configProvider.saves(), 0)
+        XCTAssertEqual(applyCount, 0)
+        XCTAssertEqual(model.errorBanner, PGI18n.t("gateway_limits_active_calls_block"))
+        await model.shutdown()
+    }
+
     func testStopThenEditPortThenSaveAndStart() async {
         let harness = await makeUIHarness()
         let model = harness.model
@@ -641,6 +731,39 @@ final class PipelineModelTests: XCTestCase {
         try? await waitUntil { model.sessionItems(for: inv).count == 2 }
         XCTAssertEqual(model.rootSessionItems(for: inv).map(\.id), ["msg-root"])
         XCTAssertEqual(model.sessionItems(for: inv).count, 2, "底层存储仍保留子会话条目")
+        await model.shutdown()
+    }
+
+    // MARK: - Agent 配置磁盘同步
+
+    func testSyncAgentsFromDiskReloadsExternalAgentsAndShowsToast() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        let external = AgentConfig(
+            id: AgentConfig.newID(),
+            name: "External",
+            command: "/bin/true"
+        )
+        await harness.registry.queueReload(.success([external]))
+
+        await model.syncAgentsFromDisk()
+
+        XCTAssertEqual(model.agents.map(\.id), [external.id])
+        XCTAssertEqual(model.toast?.text, PGI18n.t("agents_sync_applied"))
+        XCTAssertEqual(model.toast?.kind, .success)
+        await model.shutdown()
+    }
+
+    func testSyncAgentsFromDiskReportsErrorAndKeepsAgents() async {
+        let harness = await makeUIHarness()
+        let model = harness.model
+        await harness.registry.queueReload(.failure(.persistence("disk failed")))
+
+        await model.syncAgentsFromDisk()
+
+        XCTAssertTrue(model.agents.isEmpty)
+        XCTAssertTrue(model.errorBanner?.hasPrefix(PGI18n.t("agents_sync_failed")) == true)
+        XCTAssertNil(model.toast)
         await model.shutdown()
     }
 }

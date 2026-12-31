@@ -32,8 +32,9 @@ final class ConfigAndRegistryTests: XCTestCase {
     func testDataDirectoryOverrideAndDefault() {
         let override = AppPaths.dataDirectory(environment: ["POLYGATE_DATA_DIR": "/tmp/polygate-custom"])
         XCTAssertEqual(override.path, "/tmp/polygate-custom")
-        let fallback = AppPaths.dataDirectory(environment: [:])
-        XCTAssertTrue(fallback.path.hasSuffix("Library/Application Support/PolyGate"), fallback.path)
+        let home = URL(fileURLWithPath: "/Users/example", isDirectory: true)
+        let fallback = AppPaths.dataDirectory(environment: [:], home: home)
+        XCTAssertEqual(fallback.path, "/Users/example/.polygate")
     }
 
     func testConfigStoreCreatesDefaultsWithPermissionsAndTokenShape() throws {
@@ -117,6 +118,52 @@ final class ConfigAndRegistryTests: XCTestCase {
             guard let configError = error as? ConfigStoreError,
                   case .invalidConfig(let reason) = configError else {
                 return XCTFail("空 token 应返回 invalidConfig，实际：\(error)")
+            }
+            XCTAssertFalse(reason.isEmpty)
+        }
+    }
+
+    func testGatewayLimitsRoundTripDefaultsAndValidation() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        let initial = try store.loadOrCreate()
+        XCTAssertEqual(initial.limits, .default)
+
+        let custom = GatewayLimitSettings(
+            maxConcurrent: 32,
+            maxDepth: 6,
+            invocationTimeoutSeconds: 900,
+            permissionTimeoutSeconds: 45,
+            maxPromptBytes: 128_000,
+            maxOutputCharacters: 64_000
+        )
+        var updated = initial
+        updated.limits = custom
+        try store.save(updated)
+        XCTAssertEqual(try store.loadOrCreate(), updated)
+
+        // 旧版 config.json 缺少 limits 时回退默认限额。
+        var legacyObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: store.configURL)) as? [String: Any]
+        )
+        legacyObject.removeValue(forKey: "limits")
+        try JSONSerialization.data(withJSONObject: legacyObject).write(to: store.configURL)
+        XCTAssertEqual(try store.loadOrCreate().limits, .default)
+
+        // 损坏的限额字段按 corrupt 报错且不覆盖原文件。
+        let invalid = Data("{\"port\":7432,\"ingressToken\":\"token\",\"limits\":{\"maxConcurrent\":0}}".utf8)
+        try invalid.write(to: store.configURL)
+        XCTAssertThrowsError(try store.loadOrCreate()) { error in
+            XCTAssertTrue((error as? ConfigStoreError)?.isCorrupt == true)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.configURL), invalid)
+
+        var invalidToSave = GatewayConfig(port: 7432, ingressToken: "token")
+        invalidToSave.limits.maxOutputCharacters = 999
+        XCTAssertThrowsError(try store.save(invalidToSave)) { error in
+            guard let configError = error as? ConfigStoreError,
+                  case .invalidConfig(let reason) = configError else {
+                return XCTFail("限额越界应返回 invalidConfig，实际：\(error)")
             }
             XCTAssertFalse(reason.isEmpty)
         }
@@ -254,6 +301,108 @@ final class ConfigAndRegistryTests: XCTestCase {
         XCTAssertThrowsError(try JSONAgentRegistry(configStore: store)) { error in
             XCTAssertTrue((error as? ConfigStoreError)?.isCorrupt == true)
         }
+    }
+
+    func testPrepareDataDirectoryMigratesLegacyOnce() throws {
+        let home = makeTempDirectory()
+        let legacy = home.appendingPathComponent("Library/Application Support/PolyGate", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let legacyConfig = Data("{\"port\":7432}".utf8)
+        try legacyConfig.write(to: legacy.appendingPathComponent("config.json"))
+
+        let migrated = AppPaths.prepareDataDirectory(environment: [:], home: home)
+        let expected = home.appendingPathComponent(".polygate", isDirectory: true)
+        XCTAssertEqual(migrated.path, expected.path)
+        XCTAssertEqual(
+            try Data(contentsOf: expected.appendingPathComponent("config.json")),
+            legacyConfig,
+            "旧目录内容应整体迁移到新目录"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path), "旧目录迁移后不应残留")
+
+        let again = AppPaths.prepareDataDirectory(environment: [:], home: home)
+        XCTAssertEqual(again.path, expected.path)
+
+        let secondHome = makeTempDirectory()
+        let secondLegacy = secondHome.appendingPathComponent("Library/Application Support/PolyGate", isDirectory: true)
+        try FileManager.default.createDirectory(at: secondLegacy, withIntermediateDirectories: true)
+        try legacyConfig.write(to: secondLegacy.appendingPathComponent("config.json"))
+
+        let overridden = AppPaths.prepareDataDirectory(
+            environment: ["POLYGATE_DATA_DIR": "/tmp/polygate-override"],
+            home: secondHome
+        )
+        XCTAssertEqual(overridden.path, "/tmp/polygate-override")
+        XCTAssertEqual(
+            try Data(contentsOf: secondLegacy.appendingPathComponent("config.json")),
+            legacyConfig,
+            "设置覆盖目录时不应迁移或改动旧目录"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondLegacy.path))
+    }
+
+    func testLoadExistingConfigurationRejectsMissingAndCorruptWithoutOverwriting() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+
+        XCTAssertThrowsError(try store.loadExistingConfiguration()) { error in
+            guard let storeError = error as? ConfigStoreError else {
+                return XCTFail("应为 ConfigStoreError：\(error)")
+            }
+            XCTAssertFalse(storeError.isCorrupt)
+            XCTAssertEqual(storeError.fileName, "config.json")
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: store.configURL.path),
+            "读取缺失配置不应创建 config.json"
+        )
+
+        let corrupt = Data("{ this is not valid json".utf8)
+        try corrupt.write(to: store.configURL)
+        XCTAssertThrowsError(try store.loadExistingConfiguration()) { error in
+            guard let storeError = error as? ConfigStoreError else {
+                return XCTFail("应为 ConfigStoreError：\(error)")
+            }
+            XCTAssertTrue(storeError.isCorrupt)
+            XCTAssertEqual(storeError.fileName, "config.json")
+        }
+        XCTAssertEqual(try Data(contentsOf: store.configURL), corrupt, "损坏文件不得被覆盖")
+    }
+
+    func testAgentRegistryReloadFromDiskPicksUpExternalChangesAndRejectsInvalid() async throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        _ = try store.loadOrCreate()
+
+        let registry1 = try JSONAgentRegistry(configStore: store)
+        let agentA = AgentConfig(id: AgentConfig.newID(), name: "Agent A", command: "/bin/true")
+        try await registry1.add(agentA)
+
+        let registry2 = try JSONAgentRegistry(configStore: store)
+        let agentB = AgentConfig(id: AgentConfig.newID(), name: "Agent B", command: "/bin/true")
+        try await registry2.add(agentB)
+
+        let changed = try await registry1.reloadFromDisk()
+        XCTAssertTrue(changed)
+        let reloaded = await registry1.all()
+        XCTAssertEqual(Set(reloaded.map(\.id)), [agentA.id, agentB.id])
+
+        let unchanged = try await registry1.reloadFromDisk()
+        XCTAssertFalse(unchanged)
+
+        let invalid = Data("{ not valid agents".utf8)
+        try invalid.write(to: store.agentsURL)
+        do {
+            _ = try await registry1.reloadFromDisk()
+            XCTFail("非法 agents.json 应抛错")
+        } catch let error as ConfigStoreError {
+            XCTAssertEqual(error.fileName, "agents.json")
+            XCTAssertTrue(error.isCorrupt)
+        } catch {
+            XCTFail("应为 ConfigStoreError：\(error)")
+        }
+        let retained = await registry1.all()
+        XCTAssertEqual(Set(retained.map(\.id)), [agentA.id, agentB.id], "重新加载失败时应保留当前 Agent 列表")
     }
 
 }

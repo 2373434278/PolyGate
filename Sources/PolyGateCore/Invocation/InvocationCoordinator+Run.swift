@@ -36,7 +36,8 @@ extension InvocationCoordinator {
         }
         if let reporter = session as? ProtocolFrameReporting {
             let publisher = events
-            await reporter.setProtocolFrameHandler { frame in
+            await reporter.setProtocolFrameHandler { [weak self] frame in
+                await self?.markInvocationActivity(id)
                 var forwarded = frame
                 forwarded.invocationID = id
                 await publisher.publish(.protocolFrame(forwarded))
@@ -59,16 +60,12 @@ extension InvocationCoordinator {
             }
         }
         inv.eventsTask = eventsTask
-        // 调用超时从子进程启动开始计
+        // 调用空闲超时从子进程启动起算；每次可观察进展刷新 lastActivityAt，由监视任务按最新时间重新计算
         let invocationTimeout = limits.invocationTimeout
+        inv.lastActivityAt = ContinuousClock.now
         let timeoutTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: invocationTimeout)
-            } catch {
-                return
-            }
             guard let self else { return }
-            await self.handleInvocationTimeout(invocationID: id)
+            await self.monitorInvocationTimeout(invocationID: id, timeout: invocationTimeout)
         }
         inv.timeoutTask = timeoutTask
         active[id] = inv
@@ -83,6 +80,7 @@ extension InvocationCoordinator {
             await failInvocation(invocationID: id, error: InvocationFormatting.mapError(error))
             return
         }
+        markInvocationActivity(id)
         guard let afterInit = active[id], !afterInit.snapshot.state.isTerminal, !afterInit.finalizing else { return }
         guard capabilities.protocolVersion == 1 else {
             await failInvocation(
@@ -140,6 +138,7 @@ extension InvocationCoordinator {
         }
         guard isActiveInvocation(id), var withSession = active[id] else { return }
         withSession.sessionID = sessionID
+        withSession.lastActivityAt = ContinuousClock.now
         active[id] = withSession
 
         // 4.2 权限模式：策略表声明支持手动审批的 Agent 必须先切到目标模式，再配置模型/发起 prompt
@@ -178,6 +177,7 @@ extension InvocationCoordinator {
                 return
             }
             guard isActiveInvocation(id) else { return }
+            markInvocationActivity(id)
             await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（手动审批）")
             guard isActiveInvocation(id) else { return }
         }
@@ -213,6 +213,7 @@ extension InvocationCoordinator {
                     )
                     return
                 }
+                markInvocationActivity(id)
             }
             guard isActiveInvocation(id), var configured = active[id] else { return }
             configured.snapshot.model = requested
@@ -281,6 +282,7 @@ extension InvocationCoordinator {
         }
         inv.snapshot.synchronizeState(from: inv.machine)
         inv.snapshot.updatedAt = Date()
+        inv.lastActivityAt = ContinuousClock.now
         active[id] = inv
         await events.publish(.invocationUpdated(inv.snapshot))
         guard let current = active[id],
@@ -295,6 +297,7 @@ extension InvocationCoordinator {
 
     /// 将单条会话事件分派到更新、子代理事件、权限请求或协议帧发布。
     private func handleSessionEvent(_ event: AgentSessionEvent, invocationID id: String) async {
+        markInvocationActivity(id)
         switch event {
         case .update(let update):
             await applyUpdate(update, owner: .root, invocationID: id)
@@ -635,10 +638,38 @@ extension InvocationCoordinator {
         return !inv.snapshot.state.isTerminal && !inv.finalizing
     }
 
-    /// 调用总超时触发：若调用仍活动则以 `.timeout` 原因取消。
-    private func handleInvocationTimeout(invocationID id: String) async {
-        guard let inv = active[id], !inv.snapshot.state.isTerminal, !inv.finalizing else { return }
-        await requestCancel(invocationID: id, reason: .timeout)
+    /// 记录一次可观察进展，刷新空闲超时计时；已取消/收尾/终态调用不更新时间戳。
+    func markInvocationActivity(_ id: String) {
+        guard var inv = active[id],
+              !inv.snapshot.state.isTerminal,
+              !inv.finalizing,
+              !inv.cancelling,
+              inv.cancelReason == nil else { return }
+        inv.lastActivityAt = ContinuousClock.now
+        active[id] = inv
+    }
+
+    /// 空闲超时监视：距最近一次可观察进展达到 `timeout` 后以 `.timeout` 原因取消；
+    /// 睡眠期间有新进展时，醒来后按最新时间戳继续等待，不重建任务。
+    private func monitorInvocationTimeout(invocationID id: String, timeout: Duration) async {
+        while !Task.isCancelled {
+            guard let inv = active[id],
+                  !inv.snapshot.state.isTerminal,
+                  !inv.finalizing,
+                  !inv.cancelling,
+                  inv.cancelReason == nil,
+                  let lastActivityAt = inv.lastActivityAt else { return }
+            let remaining = ContinuousClock.now.duration(to: lastActivityAt.advanced(by: timeout))
+            if remaining <= .zero {
+                await requestCancel(invocationID: id, reason: .timeout)
+                return
+            }
+            do {
+                try await Task.sleep(for: remaining)
+            } catch {
+                return
+            }
+        }
     }
 
     // MARK: - 辅助

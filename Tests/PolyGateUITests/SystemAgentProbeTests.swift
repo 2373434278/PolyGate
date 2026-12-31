@@ -47,6 +47,7 @@ final class SystemAgentProbeTests: XCTestCase {
         let claudeURL = try makeFile(in: loginDir, named: "claude-agent-acp", executable: true)
         try makeFile(in: loginDir, named: "codex", executable: true)
         let codexAdapterURL = try makeFile(in: extraDir, named: "codex-acp", executable: true)
+        let qwenURL = try makeFile(in: loginDir, named: "qwen", executable: true)
         try makeFile(in: loginDir, named: "cursor-agent", executable: false)
         try FileManager.default.createDirectory(
             at: loginDir.appendingPathComponent("gemini"),
@@ -58,7 +59,7 @@ final class SystemAgentProbeTests: XCTestCase {
             searchPaths: [loginDir.path, extraDir.path]
         )
 
-        XCTAssertEqual(results.count, 9, "9 个 ACP 条目都应有探测结果")
+        XCTAssertEqual(results.count, 10, "10 个 ACP 条目都应有探测结果")
         let claude = try XCTUnwrap(results["acp-claude"])
         XCTAssertEqual(claude.status, .installed)
         XCTAssertEqual(claude.adapter?.path, claudeURL.standardizedFileURL.path)
@@ -67,6 +68,10 @@ final class SystemAgentProbeTests: XCTestCase {
         let codex = try XCTUnwrap(results["acp-codex"])
         XCTAssertEqual(codex.status, .installed)
         XCTAssertEqual(codex.adapter?.path, codexAdapterURL.standardizedFileURL.path)
+
+        let qwen = try XCTUnwrap(results["acp-qwen"])
+        XCTAssertEqual(qwen.status, .installed)
+        XCTAssertEqual(qwen.adapter?.path, qwenURL.standardizedFileURL.path)
 
         XCTAssertEqual(results["acp-cursor"]?.status, .missing, "非可执行文件不算安装")
         XCTAssertEqual(results["acp-gemini"]?.status, .missing, "同名目录不算可执行文件")
@@ -129,7 +134,7 @@ final class SystemAgentProbeTests: XCTestCase {
         XCTAssertEqual(paths.prefix(2), ["/usr/bin", "/bin"])
         XCTAssertEqual(Set(paths).count, paths.count, "搜索目录不应重复")
         let managed = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/PolyGate/agents", isDirectory: true)
+            .appendingPathComponent(".polygate/agents", isDirectory: true)
             .standardizedFileURL.path
         XCTAssertTrue(paths.contains(managed))
         XCTAssertTrue(paths.contains("/opt/homebrew/bin"))
@@ -172,6 +177,7 @@ final class SystemAgentProbeTests: XCTestCase {
         let gemini = try XCTUnwrap(LibraryCatalog.find("acp-gemini"))
         let opencode = try XCTUnwrap(LibraryCatalog.find("acp-opencode"))
         let cline = try XCTUnwrap(LibraryCatalog.find("acp-cline"))
+        let qwen = try XCTUnwrap(LibraryCatalog.find("acp-qwen"))
 
         XCTAssertEqual(claude.systemLaunchArguments, [])
         XCTAssertEqual(codex.systemLaunchArguments, [])
@@ -179,6 +185,7 @@ final class SystemAgentProbeTests: XCTestCase {
         XCTAssertEqual(gemini.systemLaunchArguments, ["--acp"])
         XCTAssertEqual(opencode.systemLaunchArguments, ["acp"])
         XCTAssertEqual(cline.systemLaunchArguments, ["--acp"])
+        XCTAssertEqual(qwen.systemLaunchArguments, ["--acp"])
 
         XCTAssertEqual(LibraryCatalog.find("mcp-github")?.systemAdapterExecutables, [])
         XCTAssertEqual(LibraryCatalog.find("doc-acp-intro")?.systemAdapterExecutables, [])

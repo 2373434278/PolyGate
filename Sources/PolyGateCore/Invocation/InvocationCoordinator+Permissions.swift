@@ -100,6 +100,7 @@ extension InvocationCoordinator {
         guard inv.pendingPermissionIDs.remove(request.id) != nil else { return }
         inv.pendingPermissionRequests.removeValue(forKey: request.id)
         inv.permissionTasks[request.id] = nil
+        inv.lastActivityAt = ContinuousClock.now
         let session = inv.session
 
         switch resolution {

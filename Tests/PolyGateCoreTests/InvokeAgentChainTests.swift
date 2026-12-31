@@ -569,6 +569,26 @@ final class InvokeAgentChainTests: XCTestCase {
         }
     }
 
+    func testInvocationActivityResetsIdleTimeout() async throws {
+        let agentA = makeTestAgent(name: "Agent A")
+        // 总时长超过 invocationTimeout，但每 50ms 的进展都会刷新空闲计时
+        let limits = GatewayLimits(invocationTimeout: .milliseconds(300), permissionTimeout: .seconds(2))
+        let behavior: FakeBehavior = .custom { ctx in
+            for index in 0..<8 {
+                try await Task.sleep(for: .milliseconds(50))
+                await ctx.sendUpdate(.textDelta("tick \(index)"))
+            }
+            return PromptOutcome(stopReason: "end_turn")
+        }
+        let harness = await CoreHarness(agents: [agentA], behaviors: [agentA.id: behavior], limits: limits)
+        let result = try await harness.invokeAgent.call(
+            InvokeAgentCommand(caller: .external, targetAgentID: agentA.id, prompt: "ping")
+        )
+        XCTAssertEqual(result.text, "tick 0tick 1tick 2tick 3tick 4tick 5tick 6tick 7")
+        let snapshot = await harness.coordinator.snapshot(invocationID: result.invocationID)
+        XCTAssertEqual(snapshot?.state, .completed)
+    }
+
     // MARK: - 权限
 
     private func permissionBehavior(

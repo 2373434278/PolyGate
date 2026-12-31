@@ -143,7 +143,7 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
     /// - Parameters:
     ///   - runner: 子进程执行器，默认使用真实进程执行。
     ///   - searchPathsProvider: 工具链搜索路径来源，默认探测登录 shell PATH。
-    ///   - managedDirectory: 托管 Agents 安装目录；省略时使用 `~/Library/Application Support/PolyGate/agents`。
+    ///   - managedDirectory: 托管 Agents 安装目录；省略时使用 `~/.polygate/agents`。
     ///   - temporaryDirectory: 构建临时目录根；省略时使用系统临时目录。
     public init(
         runner: any SourceBuildCommandRunning = ProcessSourceBuildCommandRunner(),
@@ -154,7 +154,7 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
         self.runner = runner
         self.searchPathsProvider = searchPathsProvider
         self.managedDirectory = managedDirectory ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/PolyGate/agents", isDirectory: true)
+            .appendingPathComponent(".polygate/agents", isDirectory: true)
         self.temporaryDirectory = temporaryDirectory
     }
 

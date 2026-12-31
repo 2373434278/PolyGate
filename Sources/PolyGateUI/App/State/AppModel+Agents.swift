@@ -28,6 +28,23 @@ extension AppModel {
         prefetchAgentModels()
     }
 
+    /// 从磁盘重读 Agent 配置；有变化时刷新列表并提示，失败时显示错误横幅并保留现有列表。
+    public func syncAgentsFromDisk() async {
+        guard let runtime else { return }
+        let generation = runtimeGeneration
+        do {
+            let changed = try await runtime.registry.reloadFromDisk()
+            guard !Task.isCancelled, runtimeGeneration == generation else { return }
+            guard changed else { return }
+            await refreshAgents()
+            guard !Task.isCancelled, runtimeGeneration == generation else { return }
+            showToast(PGI18n.t("agents_sync_applied"), kind: .success)
+        } catch {
+            guard runtimeGeneration == generation else { return }
+            errorBanner = PGI18n.t("agents_sync_failed") + error.localizedDescription
+        }
+    }
+
     /// 校验并新增 Agent（名称、命令必填）；成功后刷新列表并返回新配置。
     /// - Throws: `AgentEditError.notReady` / `.invalid`。
     @discardableResult

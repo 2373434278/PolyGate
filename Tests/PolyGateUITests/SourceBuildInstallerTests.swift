@@ -226,7 +226,7 @@ final class SourceBuildInstallerTests: XCTestCase {
         let item = try openCodeReviewItem()
         XCTAssertEqual(item.name, "OpenCodeReview")
         XCTAssertEqual(item.kind, .acp)
-        XCTAssertEqual(item.agentCommand, "~/Library/Application Support/PolyGate/agents/ocr-acp")
+        XCTAssertEqual(item.agentCommand, "~/.polygate/agents/ocr-acp")
         let installCommand = try XCTUnwrap(item.installCommand)
         XCTAssertTrue(installCommand.contains("codeload.github.com/alibaba/open-code-review"))
 

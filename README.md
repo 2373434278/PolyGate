@@ -45,7 +45,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 ### 联网资源库
 
-内置 22 项资源（9 个 ACP Agent、8 个 MCP Server、5 篇文档），支持在线同步、搜索与源码构建：
+内置 23 项资源（10 个 ACP Agent、8 个 MCP Server、5 篇文档），支持在线同步、搜索与源码构建：
 
 ![联网资源库](docs/screenshots/library.png)
 
@@ -64,7 +64,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 ## 功能特性
 
 - **MCP 网关**：内置 Streamable HTTP MCP Server，提供 `polygate_list_agents` 与 `polygate_call_agent`；仅监听 `127.0.0.1`，入口校验 Bearer `ingressToken`。
-- **ACP Agent 调度**：支持注册任意本机 ACP Agent 命令（Claude Agent、Codex、Gemini CLI、goose 等），通过 stdio JSON-RPC 驱动 `initialize`、`session/new`、`session/prompt`。
+- **ACP Agent 调度**：支持注册任意本机 ACP Agent 命令（Claude Agent、Codex、Gemini CLI、goose、Qwen Code 等），通过 stdio JSON-RPC 驱动 `initialize`、`session/new`、`session/prompt`。
 - **手动权限审批**：对策略表内的 Agent，在 `session/new` 之后、模型配置与 `session/prompt` 之前强制切换到手动审批模式；`session/request_permission` 转成审批卡片，`selected(optionId)` 原样回传，超时取消调用。
 - **调用安全链**：`TargetValidation → RecursionGuard → ConcurrencyGate → Execute`。拒绝调用自身、循环递归与超过 `maxDepth` 的调用；达到 `maxConcurrent` 时返回 `BUSY`（不排队）。
 - **凭证隔离**：`TokenVault` 管理短期调用凭证；每次调用生成 32 字节随机 token 并注入该会话的 `mcpServers` 配置，使子 Agent 能回调 PolyGate 发起嵌套调用，终态自动撤销；设置页提供审计记录与验票。
@@ -72,7 +72,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 - **ACP 协议层**：ACP JSON-RPC 类型与 Codable 语义来自 vendored `ACPModel`（[`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5，Apache-2.0）；严格 stdio 传输、进程监管、权限审批、发送帧脱敏与顺序保证仍由 PolyGate 自有实现保留。
 - **子代理可观测性**：支持 ACP v1 Subagent Sessions opt-in，展示子代理层级、标题/描述/状态、能力与上下文用量、子会话时间线与 `session_message` 会话消息；支持子代理权限审批与定向取消。
 - **Agents 管理**：添加/编辑/删除本机 Agent，探测版本、能力与模型列表，提供 `发起调用测试`；活动调用期间锁定命令编辑与删除。
-- **联网资源库**：内置 9 个 ACP Agent、8 个 MCP Server、5 篇文档目录，支持在线同步、在线配置与源码构建安装流程。
+- **联网资源库**：内置 10 个 ACP Agent、8 个 MCP Server、5 篇文档目录，支持在线同步、在线配置与源码构建安装流程。
 - **桌面体验**：SwiftUI 单窗口工作台，简体中文 / English 双语，自动 / 浅色 / 深色外观，可折叠侧栏。
 
 ## 架构与流程
@@ -112,6 +112,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 | Gemini CLI（`acp-gemini`） | `mode` / `default` | 调用前切换到手动审批模式 |
 | goose（`acp-goose`） | `mode` / `approve` | 调用前切换到手动审批模式 |
 | Codex（`acp-codex`） | `mode` / `read-only` | 调用前切换到手动审批模式；策略标注最低版本 `2.0.0` |
+| Qwen Code（`acp-qwen`） | `mode` / `default` | 调用前切换到手动审批模式 |
 | Cursor（`acp-cursor`） | `mode` / — | 策略标记为不支持，不强制切换 |
 | Amp（`acp-amp`） | `permission` / — | 策略标记为不支持，不强制切换 |
 | OpenCode / Cline / OpenCodeReview | — | 策略标记为不支持，不强制切换 |
@@ -214,7 +215,7 @@ swift run -c release PolyGate
 
 ### 数据目录与便携运行
 
-- 默认数据目录：`~/Library/Application Support/PolyGate/`。
+- 默认数据目录：`~/.polygate/`（隐藏目录）；首次启动若只存在旧目录 `~/Library/Application Support/PolyGate/`，会自动整体迁移。
 - 可通过环境变量 `POLYGATE_DATA_DIR=/path/to/dir` 覆盖，用于测试、演示或隔离数据。例如：
   ```bash
   POLYGATE_DATA_DIR=/tmp/polygate-data swift run PolyGate
@@ -260,17 +261,17 @@ swift run -c release PolyGate
   - `ingressToken`：外部 MCP 客户端访问 PolyGate 的静态入口凭证，保存在本机 `config.json`，界面默认掩码显示。
   - 短期调用 Token：每次会话创建时由 `TokenVault` 铸造（32 字节随机值，base64url 编码），绑定 `CallerContext(source: .agent, parentInvocationID, depth)`，注入 ACP 会话的 MCP `headers.Authorization`，在调用终态撤销；审计记录可见于设置页。
 - **人工审批**：支持的 Agent 强制进入手动审批模式，`session/request_permission` 不自动允许；超时和取消都会取消调用并把结果回传 `cancelled`。
-- **资源限额**（`GatewayLimits` 默认值）：
+- **资源限额**（`GatewayLimits` 默认值；前 6 项可在设置页「可调限额」直接修改并写入 `config.json` 的 `limits`，保存后重建运行时生效；其余内部限额固定）：
 
 | 配置项 | 默认值 | 含义 |
 | --- | --- | --- |
-| `maxConcurrent` | `16` | 同时运行的调用上限 |
-| `maxDepth` | `4` | 嵌套调用最大深度 |
-| `invocationTimeout` | `300s` | 单次调用超时 |
-| `permissionTimeout` | `120s` | 权限请求等待超时 |
-| `maxPromptBytes` | `64000` | prompt 字节上限 |
-| `maxOutputCharacters` | `32000` | 输出文本字符上限 |
-| `eventHistoryLimit` | `500` | 事件历史上限 |
+| `maxConcurrent` | `16` | 同时运行的调用上限（可调，1–256） |
+| `maxDepth` | `4` | 嵌套调用最大深度（可调，1–32） |
+| `invocationTimeout` | `300s` | 单次调用无进展超时（可调，1–86400 秒；会话事件、协议帧、权限处理会重置计时） |
+| `permissionTimeout` | `120s` | 权限请求等待超时（可调，1–86400 秒） |
+| `maxPromptBytes` | `64000` | prompt 字节上限（可调，1024–16777216 B） |
+| `maxOutputCharacters` | `32000` | 输出文本字符上限（可调，1000–10000000 字符） |
+| `eventHistoryLimit` | `500` | 事件历史上限（固定） |
 | `finishedRootLimit` | `50` | 已结束根调用保留上限 |
 | `maxLineBytes` | `4 MiB` | ACP 单行帧上限 |
 | `stderrRingBytes` | `16 KiB` | stderr 环形缓冲上限 |
@@ -386,10 +387,10 @@ PolyGate/
 
 ### 配置与数据文件
 
-- **`config.json`**：`{ "port": 7432, "ingressToken": "<随机 token>" }`。端口范围 `1024...65535`，`ingressToken` 非空。
+- **`config.json`**：`{ "port": 7432, "ingressToken": "<随机 token>", "limits": { "maxConcurrent": 16, "maxDepth": 4, "invocationTimeoutSeconds": 300, "permissionTimeoutSeconds": 120, "maxPromptBytes": 64000, "maxOutputCharacters": 32000 } }`。端口范围 `1024...65535`，`ingressToken` 非空；`limits` 缺失时回退默认值，并在设置页「可调限额」中直接修改保存。
 - **`agents.json`**：`AgentConfig` 数组，每项含 `id`（UUID，创建后不可变）、`name`、`command`、`arguments`、`environment`、`enabled`、`icon`、`libraryId`。
-- 数据目录可通过 `POLYGATE_DATA_DIR` 覆盖；写入采用原子替换（临时文件 + rename）。
-- 联网资源库目录快照包含 22 项：9 个 ACP Agent、8 个 MCP Server、5 篇文档；Agent 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），详见 `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`。
+- 数据目录可通过 `POLYGATE_DATA_DIR` 覆盖；写入采用临时文件 + 原子替换，并回读校验；外部修改 `config.json` 或 `agents.json` 后会校验并热加载，非法内容会被拒绝并保留当前配置。
+- 联网资源库目录快照包含 23 项：10 个 ACP Agent、8 个 MCP Server、5 篇文档；Agent 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），详见 `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`。
 
 ## 测试
 

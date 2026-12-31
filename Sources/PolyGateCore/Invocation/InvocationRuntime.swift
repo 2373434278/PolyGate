@@ -96,6 +96,8 @@ struct ActiveInvocation {
     var sessionID: String?
     var timeoutTask: Task<Void, Never>?
     var eventsTask: Task<Void, Never>?
+    /// 最近一次可观察进展（会话事件、协议帧、权限处理或生命周期迁移）的时间；用于调用空闲超时重置。
+    var lastActivityAt: ContinuousClock.Instant?
     var permissionTasks: [String: Task<Void, Never>] = [:]
     var pendingPermissionIDs: Set<String> = []
     var pendingPermissionRequests: [String: PermissionRequest] = [:]

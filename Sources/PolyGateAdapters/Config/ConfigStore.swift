@@ -37,6 +37,16 @@ public struct ConfigStore: Sendable {
             try save(config)
             return config
         }
+        return try readValidatedConfiguration()
+    }
+
+    /// 仅读取并校验现有 `config.json`；不创建目录、不创建或覆盖文件，供热加载与限额重载使用。
+    public func loadExistingConfiguration() throws -> GatewayConfig {
+        try readValidatedConfiguration()
+    }
+
+    private func readValidatedConfiguration() throws -> GatewayConfig {
+        let fileManager = FileManager.default
         let data: Data
         do {
             data = try Data(contentsOf: configURL)
@@ -66,6 +76,11 @@ public struct ConfigStore: Sendable {
         guard !config.ingressToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ConfigStoreError.invalidConfig(reason: "ingressToken 不能为空")
         }
+        do {
+            try config.limits.validate()
+        } catch {
+            throw ConfigStoreError.invalidConfig(reason: error.localizedDescription)
+        }
     }
 
     private func validateLoaded(_ config: GatewayConfig) throws {
@@ -77,6 +92,11 @@ public struct ConfigStore: Sendable {
         }
         guard !config.ingressToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ConfigStoreError.corrupt(file: "config.json", reason: "ingressToken 不能为空")
+        }
+        do {
+            try config.limits.validate()
+        } catch {
+            throw ConfigStoreError.corrupt(file: "config.json", reason: error.localizedDescription)
         }
     }
 
@@ -126,23 +146,8 @@ public struct ConfigStore: Sendable {
 }
 
 extension ConfigStore: AgentFileStore, GatewayConfigurationProviding {
-    /// 通过 `loadOrCreate()` 读取或创建配置。
-    public func loadConfiguration() throws -> GatewayConfig {
-        try loadOrCreate()
-    }
-
     /// 通过 `save(_:)` 校验并原子保存配置。
     public func saveConfiguration(_ config: GatewayConfig) throws {
         try save(config)
-    }
-
-    /// 备份损坏的 `config.json` 并生成带新 ingress token 的默认配置。
-    public func recoverCorruptConfiguration() throws -> GatewayConfig {
-        try recoverCorruptConfig()
-    }
-
-    /// 数据目录的文件系统路径字符串。
-    public var configurationDataDirectoryPath: String {
-        dataDirectory.path
     }
 }

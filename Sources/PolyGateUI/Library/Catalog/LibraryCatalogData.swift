@@ -4,7 +4,7 @@ import PolyGateCore
 extension LibraryCatalog {
     /// 内置目录快照；条目 id 必须唯一，否则 `byID` 初始化会触发运行时崩溃。顺序即 UI 默认展示顺序。
     public static let items: [LibraryItem] = [
-        // MARK: ACP 智能体（9）
+        // MARK: ACP 智能体（10）
         LibraryItem(
             id: "acp-claude",
             name: "Claude Agent",
@@ -68,7 +68,7 @@ extension LibraryCatalog {
             installCommand: "./dist-package/cursor-agent acp",
             note: acpNote,
             agentName: "Cursor",
-            agentCommand: "~/Library/Application Support/PolyGate/agents/cursor-agent",
+            agentCommand: "~/.polygate/agents/cursor-agent",
             agentArgs: ["acp"],
             agentIcon: "cursor",
             glyph: "bot"
@@ -136,7 +136,7 @@ extension LibraryCatalog {
             installCommand: "./goose acp",
             note: acpNote,
             agentName: "goose",
-            agentCommand: "~/Library/Application Support/PolyGate/agents/goose",
+            agentCommand: "~/.polygate/agents/goose",
             agentArgs: ["acp"],
             agentIcon: "goose",
             glyph: "bot"
@@ -183,9 +183,30 @@ extension LibraryCatalog {
             installCommand: "./amp-acp",
             note: acpNote,
             agentName: "Amp",
-            agentCommand: "~/Library/Application Support/PolyGate/agents/amp-acp",
+            agentCommand: "~/.polygate/agents/amp-acp",
             agentArgs: [],
             agentIcon: "amp-color",
+            glyph: "bot"
+        ),
+        LibraryItem(
+            id: "acp-qwen",
+            name: "Qwen Code",
+            authors: ["Alibaba Qwen Team"],
+            summary: "通义千问团队的终端 AI 编程智能体，把代码理解、文件编辑与命令执行接入 ACP 会话。",
+            kind: .acp,
+            tags: ["Qwen", "Alibaba", "开源", "编码", "npm"],
+            version: "0.35.1",
+            metaTail: "Apache-2.0",
+            repo: "https://github.com/QwenLM/qwen-code",
+            website: "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
+            source: "ACP Registry",
+            licenseLabel: "Apache-2.0",
+            licenseFact: "Apache-2.0",
+            distLabel: "npm 全局安装",
+            installHint: "ACP Registry · npm 全局安装（Node.js 22+）",
+            installCommand: "npm install -g @qwen-code/qwen-code@0.35.1",
+            note: acpNote,
+            agentIcon: "qwen-color",
             glyph: "bot"
         ),
         LibraryItem(
@@ -208,7 +229,7 @@ extension LibraryCatalog {
             installCommand: "curl -L https://codeload.github.com/alibaba/open-code-review/tar.gz/refs/tags/v1.15.6 | tar -xz && make -C open-code-review-1.15.6 build && make -C open-code-review-1.15.6/acp build",
             note: "Alibaba 开源的代码评审 ACP 适配器（实验性，仅支持本地源码编译）；启动时必须通过 --ocr-binary 指向 ocr CLI。首次调用前请用 ocr config provider 与 ocr config model 配置模型和凭证；模型选择器不会配置 OCR，当前不支持会话恢复。",
             agentName: "OpenCodeReview",
-            agentCommand: "~/Library/Application Support/PolyGate/agents/ocr-acp",
+            agentCommand: "~/.polygate/agents/ocr-acp",
             agentArgs: [],
             glyph: "checkmark.seal"
         ),

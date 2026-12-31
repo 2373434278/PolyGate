@@ -35,6 +35,9 @@ public protocol AgentRegistry: Sendable {
     func update(_ config: AgentConfig) async throws
     /// 删除指定 id 的 Agent 配置并持久化；配置不存在或写入失败时抛出错误。
     func remove(id: String) async throws
+    /// 从磁盘重新读取 Agent 配置；内容与内存配置不同时更新并返回 true，否则返回 false。
+    /// - Throws: 读取、解析或校验失败时抛出。
+    func reloadFromDisk() async throws -> Bool
 }
 
 /// 单个 ACP Agent 会话（actor）。每次调用通过 `AgentSessionFactory` 创建独立实例。
@@ -220,25 +223,12 @@ public protocol GatewayControlling: Sendable {
     func currentPort() async -> Int?
 }
 
-/// 配置读写端口（由 Adapters 的 `ConfigStore` 实现）。
+/// 配置保存端口（由 Adapters 的 `ConfigStore` 实现）。
 public protocol GatewayConfigurationProviding: Sendable {
-    /// 读取网关配置；文件缺失时由实现按默认值创建。
-    /// - Returns: 当前网关配置。
-    /// - Throws: 读取、解析或默认配置写入失败时抛出。
-    func loadConfiguration() throws -> GatewayConfig
     /// 原子保存网关配置。
     /// - Parameter config: 要写入的配置。
     /// - Throws: 编码或落盘失败时抛出。
     func saveConfiguration(_ config: GatewayConfig) throws
-    /// 备份损坏的配置文件并重建默认配置。
-    /// - Returns: 重建后的配置（含新生成的 ingress token）。
-    /// - Throws: 备份或写入新文件失败时抛出。
-    func recoverCorruptConfiguration() throws -> GatewayConfig
-    /// 备份损坏的 `agents.json` 并重建为空列表。
-    /// - Throws: 备份或写入空文件失败时抛出。
-    func recoverCorruptAgents() throws
-    /// 配置数据目录的路径。
-    var configurationDataDirectoryPath: String { get }
 }
 
 /// MCP 端点定位端口：为支持 HTTP MCP 的 Agent 提供注入 URL。

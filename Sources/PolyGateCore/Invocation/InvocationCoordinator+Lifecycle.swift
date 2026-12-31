@@ -51,7 +51,7 @@ extension InvocationCoordinator {
         case .timeout:
             return (
                 .failed,
-                GatewayError(code: .timeout, message: "调用超时（\(InvocationFormatting.secondsText(limits.invocationTimeout)) 秒）")
+                GatewayError(code: .timeout, message: "调用超时（\(InvocationFormatting.secondsText(limits.invocationTimeout)) 秒无进展）")
             )
         case .permissionTimeout:
             return (

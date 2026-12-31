@@ -251,6 +251,13 @@ final class ACPModeConfigurationTests: XCTestCase {
         XCTAssertEqual(amp, PermissionModePolicy(configID: "permission", modeID: nil, isSupported: false))
         XCTAssertEqual(amp?.requiresManualApprovalMode, false)
 
+        let qwen = PermissionModePolicy.policy(for: AgentConfig(
+            name: "Qwen Code", command: "qwen", arguments: ["--acp"],
+            environment: [:], enabled: true, libraryId: "acp-qwen"
+        ))
+        XCTAssertEqual(qwen, PermissionModePolicy(configID: "mode", modeID: "default", isSupported: true))
+        XCTAssertEqual(qwen?.requiresManualApprovalMode, true)
+
         let opencode = PermissionModePolicy.policy(for: AgentConfig(
             name: "OpenCode", command: "opencode", arguments: ["acp"],
             environment: [:], enabled: true, libraryId: "acp-opencode"
@@ -382,6 +389,13 @@ final class ACPModeConfigurationTests: XCTestCase {
             environment: [:], enabled: true
         ))
         XCTAssertEqual(goose, PermissionModePolicy(configID: "mode", modeID: "approve", isSupported: true))
+
+        let qwen = PermissionModePolicy.policy(for: AgentConfig(
+            name: "Qwen Code", command: "npx",
+            arguments: ["-y", "@qwen-code/qwen-code@0.35.1", "--acp"],
+            environment: [:], enabled: true
+        ))
+        XCTAssertEqual(qwen, PermissionModePolicy(configID: "mode", modeID: "default", isSupported: true))
 
         let direct = PermissionModePolicy.policy(for: AgentConfig(
             name: "Claude", command: "/opt/homebrew/bin/claude-agent-acp",

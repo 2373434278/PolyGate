@@ -43,6 +43,7 @@ extension LibraryItem {
         case "acp-goose": return ["goose"]
         case "acp-cline": return ["cline"]
         case "acp-amp": return ["amp-acp"]
+        case "acp-qwen": return ["qwen"]
         case "acp-opencodereview": return ["ocr-acp"]
         default: return []
         }
@@ -65,6 +66,7 @@ extension LibraryItem {
         case "acp-gemini": return ["--acp"]
         case "acp-opencode": return ["acp"]
         case "acp-cline": return ["--acp"]
+        case "acp-qwen": return ["--acp"]
         default: return agentArgs
         }
     }

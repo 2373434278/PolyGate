@@ -367,7 +367,7 @@ struct SettingsScreen: View {
 
     // MARK: - Tools & limits
 
-    /// 固定限额卡片：展示启动时注入的 `GatewayLimits` 只读值与工具 surface 的输入/输出 schema 说明。
+    /// 限额与工具 schema 卡片：可调限额（写入 config.json 并重建运行时）与内部固定限制、工具 surface schema 说明。
     private var limitsCard: some View {
         let limits = model.limits
         return VStack(alignment: .leading, spacing: 10) {
@@ -401,16 +401,78 @@ struct SettingsScreen: View {
             )
 
             Rectangle().fill(PGTheme.border).frame(height: 1)
-            Text(PGI18n.t("gatewaylimits_default_injected_by_app_at_launch_read_only"))
+            Text(PGI18n.t("gateway_limits_configurable"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(PGTheme.softCaption)
+            Text(PGI18n.t("gateway_limits_scope_note"))
+                .font(.system(size: 11))
+                .foregroundStyle(PGTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], spacing: 8) {
+                limitInputCell(
+                    "maxConcurrent",
+                    text: $model.limitsDraft.maxConcurrent,
+                    desc: PGI18n.t("global_active_limit_excess_immediately_returns_busy")
+                )
+                limitInputCell(
+                    "maxDepth",
+                    text: $model.limitsDraft.maxDepth,
+                    desc: PGI18n.t("path_count_limit_external_root_call_has_depth_1")
+                )
+                limitInputCell(
+                    "invocationTimeout",
+                    text: $model.limitsDraft.invocationTimeout,
+                    desc: PGI18n.t("counted_from_subprocess_launch_timeout_failed_timeout"),
+                    suffix: PGI18n.pick("秒", "s")
+                )
+                limitInputCell(
+                    "permissionTimeout",
+                    text: $model.limitsDraft.permissionTimeout,
+                    desc: PGI18n.t("permission_timeout_is_treated_as_cancelled_cancelled"),
+                    suffix: PGI18n.pick("秒", "s")
+                )
+                limitInputCell(
+                    "maxPromptBytes",
+                    text: $model.limitsDraft.maxPromptBytes,
+                    desc: PGI18n.t("prompt_utf_8_limit_excess_prompt_too_large"),
+                    suffix: "B"
+                )
+                limitInputCell(
+                    "maxOutputCharacters",
+                    text: $model.limitsDraft.maxOutputCharacters,
+                    desc: PGI18n.t("output_is_truncated_with_a_fixed_marker_appended")
+                )
+            }
+            Text(PGI18n.t("gateway_limits_ranges_hint"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(PGTheme.faint)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 9) {
+                Button(PGI18n.t("save_limits_and_apply")) {
+                    Task { await model.saveGatewayLimits() }
+                }
+                .buttonStyle(PGPrimaryButtonStyle())
+                .disabled(model.activeInvocationCount > 0 || model.isApplyingLimits || model.fatalBanner != nil)
+                if model.isApplyingLimits {
+                    ProgressView().controlSize(.small)
+                    Text(PGI18n.t("saving"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(PGTheme.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            Text(model.activeInvocationCount > 0
+                 ? PGI18n.t("gateway_limits_active_calls_block")
+                 : PGI18n.t("gateway_limits_save_hint"))
+                .font(.system(size: 11))
+                .foregroundStyle(PGTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Rectangle().fill(PGTheme.border).frame(height: 1)
+            Text(PGI18n.t("gateway_limits_internal_fixed"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(PGTheme.softCaption)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 8)], spacing: 8) {
-                limitCell("maxConcurrent", "\(limits.maxConcurrent)", PGI18n.t("global_active_limit_excess_immediately_returns_busy"))
-                limitCell("maxDepth", "\(limits.maxDepth)", PGI18n.t("path_count_limit_external_root_call_has_depth_1"))
-                limitCell("invocationTimeout", PGI18n.t("\(limits.invocationTimeout.components.seconds) 秒"), PGI18n.t("counted_from_subprocess_launch_timeout_failed_timeout"))
-                limitCell("permissionTimeout", PGI18n.t("\(limits.permissionTimeout.components.seconds) 秒"), PGI18n.t("permission_timeout_is_treated_as_cancelled_cancelled"))
-                limitCell("maxPromptBytes", "\(formatInt(limits.maxPromptBytes)) B", PGI18n.t("prompt_utf_8_limit_excess_prompt_too_large"))
-                limitCell("maxOutputCharacters", formatInt(limits.maxOutputCharacters), PGI18n.t("output_is_truncated_with_a_fixed_marker_appended"))
                 limitCell("eventHistoryLimit", "\(limits.eventHistoryLimit)", PGI18n.t("recent_events_retained_by_eventbus"))
                 limitCell("finishedRootLimit", "\(limits.finishedRootLimit)", PGI18n.t("max_terminal_root_call_trees_retained"))
                 limitCell(PGI18n.t("single_line_stdout"), formatBytes(limits.maxLineBytes), PGI18n.t("exceeding_it_triggers_protocol_error_and_kills_the_process"))
@@ -463,6 +525,50 @@ struct SettingsScreen: View {
                 Text(value)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(PGTheme.ink)
+            }
+            Text(desc)
+                .font(.system(size: 10))
+                .foregroundStyle(PGTheme.faint)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(PGTheme.metaBackground))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(PGTheme.border, lineWidth: 1))
+    }
+
+    /// 可调限额输入单元格：标签 + 数字输入框（可选单位）+ 说明。
+    private func limitInputCell(_ name: String, text: Binding<String>, desc: String, suffix: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(name)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(PGTheme.muted)
+                Spacer(minLength: 4)
+                HStack(spacing: 4) {
+                    TextField(name, text: text)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(width: 100)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(PGTheme.metaBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(PGTheme.border, lineWidth: 1))
+                        .onChange(of: text.wrappedValue) { _, newValue in
+                            let digits = String(newValue.filter { character in
+                                character.unicodeScalars.count == 1 && character.unicodeScalars.allSatisfy {
+                                    $0.value >= 48 && $0.value <= 57
+                                }
+                            })
+                            if digits != newValue { text.wrappedValue = digits }
+                        }
+                    if let suffix {
+                        Text(suffix)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(PGTheme.muted)
+                    }
+                }
             }
             Text(desc)
                 .font(.system(size: 10))

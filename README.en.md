@@ -214,12 +214,12 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
 
 ### Data directory and portable runs
 
-- Default data directory: `~/Library/Application Support/PolyGate/`.
+- Default data directory: `~/.polygate/` (hidden directory); on first launch, an existing legacy `~/Library/Application Support/PolyGate/` directory is migrated automatically.
 - Override it with `POLYGATE_DATA_DIR=/path/to/dir` for testing, demos, or isolated data. For example:
   ```bash
   POLYGATE_DATA_DIR=/tmp/polygate-data swift run PolyGate
   ```
-- Directory permissions are `0700` and file permissions are `0600`; `config.json` stores `port` and `ingressToken`, while `agents.json` stores the array of registered Agents.
+- Directory permissions are `0700` and file permissions are `0600`; `config.json` stores `port`, `ingressToken`, and configurable limits (`limits`), while `agents.json` stores the array of registered Agents.
 
 ## CI and Releases
 
@@ -260,17 +260,17 @@ Before entering `InvocationCoordinator`, `polygate_call_agent` executes: `Target
   - `ingressToken`: Static ingress credential for external MCP clients, stored in local `config.json` and masked by default in the UI.
   - Short-lived invocation token: Minted by `TokenVault` when each session is created (32 random bytes, base64url encoded), bound to `CallerContext(source: .agent, parentInvocationID, depth)`, injected into the ACP session's MCP `headers.Authorization`, and revoked at the invocation's terminal state; audit records are visible in Settings.
 - **Human approval**: Supported Agents are forced into manual approval mode; `session/request_permission` is never auto-approved. Timeouts and cancellations cancel the invocation and return `cancelled`.
-- **Resource limits** (`GatewayLimits` defaults):
+- **Resource limits** (`GatewayLimits` defaults; the first six are editable under Settings → Configurable limits and saved to `config.json` `limits`, applied by rebuilding the runtime; the remaining internal limits are fixed):
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `maxConcurrent` | `16` | Maximum concurrent invocations |
-| `maxDepth` | `4` | Maximum nested invocation depth |
-| `invocationTimeout` | `300s` | Per-invocation timeout |
-| `permissionTimeout` | `120s` | Permission request wait timeout |
-| `maxPromptBytes` | `64000` | Prompt size limit in bytes |
-| `maxOutputCharacters` | `32000` | Output text character limit |
-| `eventHistoryLimit` | `500` | Event history limit |
+| `maxConcurrent` | `16` | Maximum concurrent invocations (editable, 1–256) |
+| `maxDepth` | `4` | Maximum nested invocation depth (editable, 1–32) |
+| `invocationTimeout` | `300s` | Per-invocation inactivity timeout (editable, 1–86400 s; reset by session events, protocol frames, or permission handling) |
+| `permissionTimeout` | `120s` | Permission request wait timeout (editable, 1–86400 s) |
+| `maxPromptBytes` | `64000` | Prompt size limit in bytes (editable, 1024–16777216 B) |
+| `maxOutputCharacters` | `32000` | Output text character limit (editable, 1000–10000000 chars) |
+| `eventHistoryLimit` | `500` | Event history limit (fixed) |
 | `finishedRootLimit` | `50` | Retained finished root invocations limit |
 | `maxLineBytes` | `4 MiB` | ACP single-line frame limit |
 | `stderrRingBytes` | `16 KiB` | stderr ring buffer limit |
@@ -386,9 +386,9 @@ PolyGate/
 
 ### Configuration and data files
 
-- **`config.json`**: `{ "port": 7432, "ingressToken": "<random token>" }`. Port range `1024...65535`, `ingressToken` must be non-empty.
+- **`config.json`**: `{ "port": 7432, "ingressToken": "<random token>", "limits": { "maxConcurrent": 16, "maxDepth": 4, "invocationTimeoutSeconds": 300, "permissionTimeoutSeconds": 120, "maxPromptBytes": 64000, "maxOutputCharacters": 32000 } }`. Port range `1024...65535`, `ingressToken` must be non-empty; missing `limits` falls back to defaults and can be edited in Settings → Configurable limits.
 - **`agents.json`**: Array of `AgentConfig`, each with `id` (UUID, immutable after creation), `name`, `command`, `arguments`, `environment`, `enabled`, `icon`, and `libraryId`.
-- The data directory can be overridden with `POLYGATE_DATA_DIR`; writes use atomic replacement (temporary file + rename).
+- The data directory can be overridden with `POLYGATE_DATA_DIR`; writes use temporary files + atomic replacement and are read back to verify. External edits to `config.json` or `agents.json` are validated and hot-reloaded; invalid writes are rejected and keep the current config.
 - The online library catalog snapshot contains 22 entries: 9 ACP Agents, 8 MCP Servers, and 5 documents. Agent icons come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); see `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`.
 
 ## Testing
