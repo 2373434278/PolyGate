@@ -55,6 +55,7 @@ actor FakeAppUpdateService: AppUpdateServicing {
     private var stagingError: AppUpdateError?
     private var installError: AppUpdateError?
     private var installResult: UpdateInstallResult?
+    private var readResultDelay: Duration?
 
     private(set) var latestReleaseCallCount = 0
     private(set) var stageCallCount = 0
@@ -102,6 +103,11 @@ actor FakeAppUpdateService: AppUpdateServicing {
         installResult = result
     }
 
+    /// 设置读取安装结果前的延迟，用于并发时序测试。
+    func setReadResultDelay(_ delay: Duration?) {
+        readResultDelay = delay
+    }
+
     func latestRelease() async throws -> UpdateRelease {
         latestReleaseCallCount += 1
         guard let release else {
@@ -131,6 +137,9 @@ actor FakeAppUpdateService: AppUpdateServicing {
 
     func readInstallResult() async -> UpdateInstallResult? {
         readResultCallCount += 1
+        if let readResultDelay {
+            try? await Task.sleep(for: readResultDelay)
+        }
         return installResult
     }
 

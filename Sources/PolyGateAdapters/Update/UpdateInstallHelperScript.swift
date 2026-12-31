@@ -114,12 +114,12 @@ public enum UpdateInstallHelperScript {
       exit 0
     fi
 
-    # 5. 启动新版本并确认新进程实际存活后再写成功结果、删除备份。
+    # 5. 启动新版本；先写成功结果避免新进程启动时读不到记录，存活确认失败由 5b 覆盖。
     if launch_app "$TARGET"; then
+      write_success
       attempts=0
       while [ "$attempts" -lt 50 ]; do
         if new_app_running; then
-          write_success
           cleanup_tmp
           exit 0
         fi

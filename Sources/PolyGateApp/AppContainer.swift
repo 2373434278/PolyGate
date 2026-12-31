@@ -134,8 +134,10 @@ final class AppContainer {
     private func canInstallUpdateNow() async -> Bool {
         guard !isBootstrapping, !isSwitchingRuntime else { return false }
         guard let runtime else { return appModel.fatalBanner == nil }
-        let usage = await runtime.coordinator.beginRuntimeSwitch()
-        guard usage.active == 0 && usage.reserved == 0 else {
+        let usage = await runtime.coordinator.concurrencyUsage()
+        guard usage.active == 0 && usage.reserved == 0 else { return false }
+        let gated = await runtime.coordinator.beginRuntimeSwitch()
+        guard gated.active == 0 && gated.reserved == 0 else {
             await runtime.coordinator.endRuntimeSwitch()
             return false
         }

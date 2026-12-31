@@ -48,6 +48,10 @@ public struct UpdateInstaller: Sendable {
         if fm.fileExists(atPath: logURL.path) {
             try? fm.removeItem(at: logURL)
         }
+        // 清理上次残留结果，保证结果文件只可能由本次安装脚本写入。
+        if fm.fileExists(atPath: workspace.resultURL.path) {
+            try? fm.removeItem(at: workspace.resultURL)
+        }
         guard fm.createFile(atPath: logURL.path, contents: nil),
               let logHandle = try? FileHandle(forWritingTo: logURL) else {
             try? fm.removeItem(at: scriptURL)

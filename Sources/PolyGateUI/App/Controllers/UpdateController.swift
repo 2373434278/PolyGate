@@ -72,6 +72,8 @@ public final class UpdateController {
     private var manualWorkTask: Task<Void, Never>?
     /// 是否有检查/下载/等待/安装流程正在执行；参与 UI 可用性计算，故保留可观察性。
     private var isOperationActive = false
+    /// `start()` 初始化期间为 true，期间禁止发起新的手动检查。
+    private var isStarting = false
     /// 当前执行中的流程是否由自动检查发起。
     @ObservationIgnored private var activeOperationIsAutomatic = false
     /// 上次安装失败的目标版本（自动检查在版本未变化时不重复下载）。
@@ -142,7 +144,7 @@ public final class UpdateController {
 
     /// 是否可发起手动检查：支持更新且当前不处于检查/准备/等待安装/安装中，且没有进行中的流程。
     public var canCheckForUpdates: Bool {
-        guard installSupport == .supported, manualWorkTask == nil, !isOperationActive else {
+        guard installSupport == .supported, manualWorkTask == nil, !isOperationActive, !isStarting else {
             return false
         }
         switch state {
@@ -181,34 +183,40 @@ public final class UpdateController {
             return
         }
 
-        if let result = await service.readInstallResult() {
-            switch result.outcome {
-            case .success:
-                if result.version == current {
-                    await service.clearInstallResult()
-                    state = .upToDate(result.version)
-                    showToast(
-                        PGI18n.pick(
-                            "已更新到 v\(result.version)",
-                            "Updated to v\(result.version)"
-                        ),
-                        .success
-                    )
-                } else {
-                    await service.clearInstallResult()
-                }
-            case .failure(let failure):
-                if result.version > current {
-                    blockedVersion = result.version
-                    blockedFailure = failure
-                    state = .failed(.install(failure, result.version))
-                } else {
-                    await service.clearInstallResult()
+        // 初始化期间禁止新的手动检查，避免读取结果/清理暂存与已启动的流程并发。
+        isStarting = true
+        defer { isStarting = false }
+        if !isOperationActive, manualWorkTask == nil {
+            if let result = await service.readInstallResult() {
+                switch result.outcome {
+                case .success:
+                    if result.version == current {
+                        await service.clearInstallResult()
+                        state = .upToDate(result.version)
+                        showToast(
+                            PGI18n.pick(
+                                "已更新到 v\(result.version)",
+                                "Updated to v\(result.version)"
+                            ),
+                            .success
+                        )
+                    } else {
+                        await service.clearInstallResult()
+                    }
+                case .failure(let failure):
+                    if result.version > current {
+                        blockedVersion = result.version
+                        blockedFailure = failure
+                        state = .failed(.install(failure, result.version))
+                    } else {
+                        await service.clearInstallResult()
+                    }
                 }
             }
-        }
 
-        await service.discardPreparedUpdate()
+            await service.discardPreparedUpdate()
+        }
+        isStarting = false
 
         if isAutoUpdateEnabled {
             startAutomaticScheduler(initialDelay: initialCheckDelay)

@@ -176,6 +176,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         let lowerHash = String(repeating: "b", count: 64)
         let textData = Data("\n\(upperHash)  \(asset)\n".utf8)
         let binaryData = Data("\n\(lowerHash) *\(asset)\n".utf8)
+        let crlfData = Data("\(upperHash)  \(asset)\r\n".utf8)
 
         XCTAssertEqual(
             try UpdateChecksums.expectedHash(forAsset: asset, in: textData),
@@ -184,6 +185,10 @@ final class UpdatePackageVerifierTests: XCTestCase {
         XCTAssertEqual(
             try UpdateChecksums.expectedHash(forAsset: asset, in: binaryData),
             lowerHash
+        )
+        XCTAssertEqual(
+            try UpdateChecksums.expectedHash(forAsset: asset, in: crlfData),
+            String(repeating: "a", count: 64)
         )
     }
 

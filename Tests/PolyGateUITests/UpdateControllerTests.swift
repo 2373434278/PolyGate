@@ -283,4 +283,71 @@ final class UpdateControllerTests: XCTestCase {
             XCTAssertEqual(readCount, 0)
         }
     }
+
+    @MainActor
+    func testManualCheckIsBlockedDuringStartupResultRead() async {
+        guard let current = AppVersion("0.1.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: AppVersion("0.2.0"))
+        await service.setReadResultDelay(.milliseconds(80))
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false)
+        )
+
+        let startTask = Task { @MainActor in
+            await controller.start()
+        }
+        await waitForUpdateCondition {
+            let count = await service.readResultCallCount
+            return count == 1
+        }
+
+        XCTAssertFalse(controller.canCheckForUpdates)
+        await controller.checkForUpdates()
+        let latestCount = await service.latestReleaseCallCount
+        let stageCount = await service.stageCallCount
+        XCTAssertEqual(latestCount, 0)
+        XCTAssertEqual(stageCount, 0)
+
+        await startTask.value
+        let discardCount = await service.discardCallCount
+        XCTAssertEqual(discardCount, 1)
+        XCTAssertTrue(controller.canCheckForUpdates)
+    }
+
+    @MainActor
+    func testStartDoesNotDiscardStagingWhileCheckIsWaitingForInstallGate() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        let gate = UpdateTestGate(isOpen: false)
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: gate
+        )
+
+        let checkTask = Task { @MainActor in
+            await controller.checkForUpdates()
+        }
+        await waitForUpdateCondition {
+            controller.state == .readyToInstall(latest)
+        }
+
+        await controller.start()
+        let discardCount = await service.discardCallCount
+        XCTAssertEqual(discardCount, 0)
+        XCTAssertEqual(controller.state, .readyToInstall(latest))
+
+        gate.set(isOpen: true)
+        await waitForUpdateCondition {
+            controller.state == .installing(latest)
+        }
+        await checkTask.value
+    }
 }

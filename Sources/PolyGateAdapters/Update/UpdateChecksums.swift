@@ -41,7 +41,7 @@ public enum UpdateChecksums {
             throw AppUpdateError.invalidRelease("SHA256SUMS.txt 不是有效 UTF-8")
         }
         var matches: [String] = []
-        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
             let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
