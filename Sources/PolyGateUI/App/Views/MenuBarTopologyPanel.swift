@@ -3,6 +3,8 @@ import SwiftUI
 
 /// macOS 系统菜单栏面板：展示网关状态、当前调用计数摘要、打开完整拓扑入口与紧凑路由拓扑链。
 public struct MenuBarTopologyPanel: View {
+    /// 面板固定宽度（点）；菜单栏控制器按同一宽度定位面板。
+    public static let panelWidth: CGFloat = 460
     /// 驱动摘要、拓扑与导航的应用模型。
     @Bindable var model: AppModel
     /// 打开并激活主窗口，用于从菜单栏面板跳转到完整拓扑。
@@ -51,7 +53,7 @@ public struct MenuBarTopologyPanel: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(width: 460)
+        .frame(width: Self.panelWidth)
         .background(PGTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(

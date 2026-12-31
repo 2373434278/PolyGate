@@ -61,7 +61,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     private func position(_ panel: NSPanel) {
         let screen = statusItem?.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
         guard let screen else { return }
-        let width = Self.panelWidth
+        let width = MenuBarTopologyPanel.panelWidth
         let contentHeight = panel.contentView?.fittingSize.height ?? 0
         let height = max(contentHeight, 1)
         let visible = screen.visibleFrame
@@ -132,6 +132,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     /// 用 Observation 追踪模型读取，在路由或调用变化时重新刷新菜单栏标题。
     private func observeModel() {
         withObservationTracking {
+            _ = PGI18n.state.language
             refreshStatusItemTitle()
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -153,8 +154,6 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         hidePanel()
     }
 
-    /// 面板固定宽度（点）。
-    private static let panelWidth: CGFloat = 460
     /// 面板顶部相对菜单栏下沿的间距。
     private static let topGap: CGFloat = 6
     /// 面板与屏幕左右边缘的最小安全间距。

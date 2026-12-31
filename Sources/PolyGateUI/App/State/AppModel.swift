@@ -561,6 +561,7 @@ public final class AppModel {
     public func openTopology(selecting invocationID: String? = nil) {
         selectedPage = .pipeline
         pipeViewMode = .topo
+        focusInvocationID = nil
         if let invocationID {
             selectInvocation(invocationID)
         } else {

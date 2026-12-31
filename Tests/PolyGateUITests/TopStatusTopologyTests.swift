@@ -73,9 +73,12 @@ final class TopStatusTopologyTests: XCTestCase {
         model.selectedPage = .settings
         model.pipeViewMode = .list
         model.selectInvocation("inv-0")
+        model.openFocus("inv-0")
+        XCTAssertEqual(model.focusInvocationID, "inv-0")
         model.openTopology()
         XCTAssertEqual(model.selectedPage, .pipeline)
         XCTAssertEqual(model.pipeViewMode, .topo)
+        XCTAssertNil(model.focusInvocationID)
         XCTAssertNil(model.selectedInvocationID)
         XCTAssertFalse(model.inspectorOpen)
 
