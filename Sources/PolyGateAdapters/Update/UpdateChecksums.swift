@@ -5,10 +5,32 @@ import PolyGateCore
 /// `SHA256SUMS.txt` 解析与 zip 流式哈希计算。
 public enum UpdateChecksums {
     /// 分块读取文件并计算 SHA-256 十六进制摘要（小写），每块 1 MiB，不整文件载入内存。
+    /// 哈希在专用串行队列执行，避免阻塞 Swift 并发线程池；每个分块检查任务取消并抛出 `CancellationError`。
     /// - Parameter fileURL: 待计算文件路径。
     /// - Returns: 64 个字符的小写十六进制摘要。
-    /// - Throws: `AppUpdateError.io`（打开或读取文件失败）。
-    public static func sha256Hex(of fileURL: URL) throws -> String {
+    /// - Throws: `AppUpdateError.io`（打开或读取文件失败）；任务取消时抛出 `CancellationError`。
+    public static func sha256Hex(of fileURL: URL) async throws -> String {
+        try Task.checkCancellation()
+        let flag = CancellationFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                let queue = DispatchQueue(label: "dev.polygate.update-checksum", qos: .utility)
+                queue.async {
+                    do {
+                        let hash = try hashFile(at: fileURL) { flag.isCancelled }
+                        continuation.resume(returning: hash)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            flag.cancel()
+        }
+    }
+
+    /// 在专用队列中分块哈希文件；每块读取前检查取消标记，取消时原样抛出 `CancellationError`。
+    private static func hashFile(at fileURL: URL, isCancelled: () -> Bool) throws -> String {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
             throw AppUpdateError.io("无法打开文件计算校验值: \(fileURL.path)")
         }
@@ -17,11 +39,19 @@ public enum UpdateChecksums {
         let chunkSize = 1024 * 1024
         do {
             while true {
+                if isCancelled() {
+                    throw CancellationError()
+                }
                 guard let data = try handle.read(upToCount: chunkSize), !data.isEmpty else { break }
                 hasher.update(data: data)
             }
+        } catch let error as CancellationError {
+            throw error
         } catch {
             throw AppUpdateError.io("读取文件计算校验值失败: \(error.localizedDescription)")
+        }
+        if isCancelled() {
+            throw CancellationError()
         }
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
@@ -37,8 +67,11 @@ public enum UpdateChecksums {
     /// - Returns: 小写期望摘要。
     /// - Throws: `AppUpdateError.invalidRelease`（内容非 UTF-8、缺失匹配条目或有重复匹配条目）。
     public static func expectedHash(forAsset assetName: String, in checksumData: Data) throws -> String {
-        guard let text = String(data: checksumData, encoding: .utf8) else {
+        guard var text = String(data: checksumData, encoding: .utf8) else {
             throw AppUpdateError.invalidRelease("SHA256SUMS.txt 不是有效 UTF-8")
+        }
+        if text.first == "\u{FEFF}" {
+            text.removeFirst()
         }
         var matches: [String] = []
         for rawLine in text.split(whereSeparator: \.isNewline) {
@@ -65,5 +98,25 @@ public enum UpdateChecksums {
             throw AppUpdateError.invalidRelease("SHA256SUMS.txt 包含重复的 \(assetName) 校验条目")
         }
         return matches[0]
+    }
+
+    /// 跨线程记录任务取消请求，供专用哈希队列在每个分块间轮询。
+    private final class CancellationFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        /// 标记任务已取消。
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+
+        /// 是否已收到取消请求。
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
     }
 }

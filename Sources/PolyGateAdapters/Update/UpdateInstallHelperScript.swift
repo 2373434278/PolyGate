@@ -60,6 +60,7 @@ public enum UpdateInstallHelperScript {
 
     on_exit() {
       if [ "${KEEP_BACKUP:-0}" = "1" ]; then
+        printf 'backup kept at %s\n' "$TMP/Old.app"
         return
       fi
       if [ -n "$TMP" ] && [ -d "$TMP" ]; then
@@ -155,9 +156,9 @@ public enum UpdateInstallHelperScript {
       exit 0
     fi
 
-    # 5. 启动新版本；先写成功结果避免新进程启动时读不到记录，存活确认失败由 5b 覆盖。
+    # 5. 先写成功结果（避免新进程启动时读不到记录），再启动；存活确认失败由 5b 覆盖。
+    write_success
     if launch_app "$TARGET"; then
-      write_success
       attempts=0
       while [ "$attempts" -lt 300 ]; do
         if new_app_running; then

@@ -52,7 +52,8 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertEqual(installCount, 1)
         XCTAssertEqual(pid, getpid())
         XCTAssertEqual(recorder.relaunchCount, 1)
-        XCTAssertEqual(gate.releaseCount, 0)
+        // 预检取得并释放一次租约；安装成功后最终租约保持持有直至进程退出。
+        XCTAssertEqual(gate.releaseCount, 1)
     }
 
     @MainActor
@@ -75,7 +76,7 @@ final class UpdateControllerTests: XCTestCase {
         await controller.checkForUpdates()
 
         XCTAssertEqual(controller.state, .failed(.service(.installer("脚本启动失败"))))
-        XCTAssertEqual(gate.releaseCount, 1)
+        XCTAssertEqual(gate.releaseCount, 2)
         XCTAssertEqual(recorder.relaunchCount, 0)
         XCTAssertEqual(
             controller.statusText,
@@ -351,6 +352,33 @@ final class UpdateControllerTests: XCTestCase {
             controller.state == .installing(latest)
         }
         await checkTask.value
+    }
+
+    @MainActor
+    func testBlockedInstallGateAbortsBeforeStaging() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        let gate = UpdateTestGate(isOpen: false)
+        gate.setAvailability(.blocked)
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: gate
+        )
+
+        await controller.checkForUpdates()
+
+        XCTAssertEqual(controller.state, .idle)
+        let latestCount = await service.latestReleaseCallCount
+        let stageCount = await service.stageCallCount
+        let installCount = await service.installCallCount
+        XCTAssertEqual(latestCount, 1)
+        XCTAssertEqual(stageCount, 0)
+        XCTAssertEqual(installCount, 0)
+        XCTAssertEqual(gate.releaseCount, 0)
     }
 
     @MainActor

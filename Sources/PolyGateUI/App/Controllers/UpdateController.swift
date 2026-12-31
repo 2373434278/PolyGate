@@ -341,6 +341,21 @@ public final class UpdateController {
                 }
             }
 
+            // 预检安装闸门：当前启动会话若明确阻止安装（无运行时且存在未恢复致命横幅），
+            // 不下载整套更新；真正安装前还会重新获取租约。
+            let precheck = await canInstallNow()
+            switch precheck {
+            case .blocked:
+                await service.discardPreparedUpdate()
+                state = .idle
+                return
+            case .available(let lease):
+                await lease.release()
+            case .busy:
+                break
+            }
+            try Task.checkCancellation()
+
             state = .preparing(latest.version)
             let staged = try await service.stage(latest)
             try Task.checkCancellation()

@@ -101,7 +101,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         let temp = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let zipURL = try makeAppZip(in: temp, version: "0.2.0")
-        let hash = try UpdateChecksums.sha256Hex(of: zipURL)
+        let hash = try await UpdateChecksums.sha256Hex(of: zipURL)
         let extraction = temp.appendingPathComponent("extracted", isDirectory: true)
 
         let appURL = try await UpdatePackageVerifier().verify(
@@ -124,7 +124,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         let temp = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let zipURL = try makeAppZip(in: temp, version: "0.2.0")
-        let originalHash = try UpdateChecksums.sha256Hex(of: zipURL)
+        let originalHash = try await UpdateChecksums.sha256Hex(of: zipURL)
         let tampered = temp.appendingPathComponent("tampered.zip")
         try FileManager.default.copyItem(at: zipURL, to: tampered)
         let handle = try FileHandle(forWritingTo: tampered)
@@ -154,7 +154,7 @@ final class UpdatePackageVerifierTests: XCTestCase {
         let temp = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let zipURL = try makeAppZip(in: temp, version: "0.2.0")
-        let hash = try UpdateChecksums.sha256Hex(of: zipURL)
+        let hash = try await UpdateChecksums.sha256Hex(of: zipURL)
         let extraction = temp.appendingPathComponent("extracted", isDirectory: true)
 
         await assertVerifyThrows({ error in
@@ -177,6 +177,8 @@ final class UpdatePackageVerifierTests: XCTestCase {
         let textData = Data("\n\(upperHash)  \(asset)\n".utf8)
         let binaryData = Data("\n\(lowerHash) *\(asset)\n".utf8)
         let crlfData = Data("\(upperHash)  \(asset)\r\n".utf8)
+        var bomData = Data([0xEF, 0xBB, 0xBF])
+        bomData.append(Data("\(upperHash)  \(asset)\n".utf8))
 
         XCTAssertEqual(
             try UpdateChecksums.expectedHash(forAsset: asset, in: textData),
@@ -188,6 +190,10 @@ final class UpdatePackageVerifierTests: XCTestCase {
         )
         XCTAssertEqual(
             try UpdateChecksums.expectedHash(forAsset: asset, in: crlfData),
+            String(repeating: "a", count: 64)
+        )
+        XCTAssertEqual(
+            try UpdateChecksums.expectedHash(forAsset: asset, in: bomData),
             String(repeating: "a", count: 64)
         )
     }

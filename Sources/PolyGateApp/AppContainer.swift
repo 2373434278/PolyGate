@@ -44,6 +44,8 @@ final class AppContainer {
     private var bootstrapTask: Task<Void, Never>?
     /// 运行时切换或更新安装闸门持有期间为 true，拒绝并发恢复、配置或限额切换。
     private var isSwitchingRuntime = false
+    /// 更新安装闸门探活期间为 true；仅用于阻止并发运行时段切换，不对外表示为运行时切换。
+    private var isAcquiringInstallGate = false
     /// 更新安装流程是否已持有协调器准入闸门；仅在持有时才允许释放。
     private var updateInstallGateHeld = false
     /// 当前生效的更新安装租约弱引用；调用方丢弃结果时租约自动归还闸门。
@@ -139,7 +141,7 @@ final class AppContainer {
             guard let activeInstallLease else { return .busy }
             return .available(activeInstallLease)
         }
-        guard !isSwitchingRuntime else { return .busy }
+        guard !isSwitchingRuntime, !isAcquiringInstallGate else { return .busy }
         guard let runtime else {
             guard appModel.fatalBanner == nil else { return .blocked }
             // 启动失败且无未恢复横幅时没有活动调用；仍记录占用状态并发出租约，
@@ -147,19 +149,19 @@ final class AppContainer {
             isSwitchingRuntime = true
             return acquireInstallLease()
         }
-        // 先占用运行时段，await 期间其他切换入口会被 isSwitchingRuntime 拒绝。
-        isSwitchingRuntime = true
+        // 探活阶段只占用独立标记，不把运行时切换状态暴露给配置/限额路径。
+        isAcquiringInstallGate = true
+        defer { isAcquiringInstallGate = false }
         let usage = await runtime.coordinator.concurrencyUsage()
         guard usage.active == 0 && usage.reserved == 0 else {
-            isSwitchingRuntime = false
             return .busy
         }
         let gated = await runtime.coordinator.beginRuntimeSwitch()
         guard gated.active == 0 && gated.reserved == 0 else {
             await runtime.coordinator.endRuntimeSwitch()
-            isSwitchingRuntime = false
             return .busy
         }
+        isSwitchingRuntime = true
         return acquireInstallLease()
     }
 
@@ -189,7 +191,7 @@ final class AppContainer {
 
     /// 「恢复默认」：把损坏文件改名为 `<name>.corrupt-<timestamp>`，写默认值，重建运行时并启动网关。
     private func recover(model: AppModel, fileName: String?) async {
-        guard !isSwitchingRuntime else { return }
+        guard !isSwitchingRuntime, !isAcquiringInstallGate else { return }
         isSwitchingRuntime = true
         defer { isSwitchingRuntime = false }
         do {
@@ -223,6 +225,12 @@ final class AppContainer {
     /// 保存限额后重建运行时并应用新的 `config.limits`；返回 nil 表示成功，否则返回可读失败原因。
     /// 若有进行中的调用、运行时未就绪或正在切换运行时则拒绝；建新运行时会保持网关原有运行状态。
     private func reloadRuntimeForLimits() async -> String? {
+        while isAcquiringInstallGate {
+            if Task.isCancelled {
+                return PGI18n.t("runtime_not_ready_yet")
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         guard !isSwitchingRuntime, let runtime else { return PGI18n.t("runtime_not_ready_yet") }
         isSwitchingRuntime = true
         defer {
@@ -290,7 +298,11 @@ final class AppContainer {
     /// 处理配置目录变化：重读并校验 `config.json`，非法内容拒绝应用并显示横幅；
     /// 有进行中调用时排队等待全部结束后再应用外部配置；最后同步 `agents.json`。
     private func processConfigDirectoryChange() async {
-        guard !isSwitchingRuntime, runtime != nil, appModel.fatalBanner == nil else { return }
+        guard !isSwitchingRuntime, !isAcquiringInstallGate else {
+            scheduleConfigSyncCheck()
+            return
+        }
+        guard runtime != nil, appModel.fatalBanner == nil else { return }
         let latest: GatewayConfig
         do {
             latest = try configStore.loadExistingConfiguration()
@@ -304,7 +316,12 @@ final class AppContainer {
             pendingConfigDrainTask = nil
         } else {
             let activeCount = await runtime?.coordinator.activeInvocationCount() ?? 0
-            guard !isSwitchingRuntime, appModel.fatalBanner == nil else { return }
+            guard !isSwitchingRuntime, !isAcquiringInstallGate, appModel.fatalBanner == nil else {
+                if isSwitchingRuntime || isAcquiringInstallGate {
+                    scheduleConfigSyncCheck()
+                }
+                return
+            }
             let refreshed: GatewayConfig
             do {
                 refreshed = try configStore.loadExistingConfiguration()
@@ -397,7 +414,12 @@ final class AppContainer {
 
     /// 应用外部 `config.json` 变更：重建运行时并保持网关原有运行状态；失败保留旧运行时并显示横幅。
     private func applyExternalConfig(_ config: GatewayConfig) async {
-        guard !isSwitchingRuntime, appModel.fatalBanner == nil, appModel.config != config else { return }
+        guard !isSwitchingRuntime, !isAcquiringInstallGate, appModel.fatalBanner == nil, appModel.config != config else {
+            if isSwitchingRuntime || isAcquiringInstallGate {
+                scheduleConfigSyncCheck()
+            }
+            return
+        }
         pendingConfigDrainTask?.cancel()
         pendingConfigDrainTask = nil
         isSwitchingRuntime = true

@@ -40,7 +40,7 @@ public struct UpdatePackageVerifier: Sendable {
         try Task.checkCancellation()
 
         // 1. 哈希校验
-        let actualHash = try UpdateChecksums.sha256Hex(of: zipURL)
+        let actualHash = try await UpdateChecksums.sha256Hex(of: zipURL)
         guard actualHash.lowercased() == expectedHash.lowercased() else {
             throw AppUpdateError.checksumMismatch
         }
@@ -294,8 +294,13 @@ public struct UpdatePackageVerifier: Sendable {
             cancelled = true
         }
         if let captureHandle {
-            // 子进程已退出；确定性等待管道 EOF，避免固定短超时在负载下截断输出。
-            eof.wait()
+            // 子进程已退出；确定性等待管道 EOF，但设置上限，避免孙进程占用管道导致永远挂起。
+            if eof.wait(timeout: .now() + .seconds(5)) == .timedOut {
+                captureHandle.readabilityHandler = nil
+                try? captureHandle.close()
+                state.resume(.failure(AppUpdateError.io("读取子进程输出超时")))
+                return
+            }
             captureHandle.readabilityHandler = nil
             try? captureHandle.close()
         }
