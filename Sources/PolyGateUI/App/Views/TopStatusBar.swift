@@ -58,14 +58,14 @@ struct TopStatusBar: View {
         }
     }
 
-    /// 调用计数摘要：始终展示总调用数，非零时追加运行中与待授权片段，以中点分隔。
+    /// 调用计数摘要：始终展示总调用数，非零时追加运行中与待授权片段，以中点分隔；英文单复数由动态规则处理。
     private var summaryText: String {
-        var parts = ["\(model.snapshots.count) \(PGI18n.t("status_bar_calls_unit"))"]
+        var parts = [PGI18n.t("\(model.snapshots.count) 次调用")]
         if model.runningCount > 0 {
-            parts.append("\(model.runningCount) \(PGI18n.t("status_bar_running_unit"))")
+            parts.append(PGI18n.t("\(model.runningCount) 个运行中"))
         }
         if model.waitingCount > 0 {
-            parts.append("\(model.waitingCount) \(PGI18n.t("status_bar_waiting_unit"))")
+            parts.append(PGI18n.t("\(model.waitingCount) 个待授权"))
         }
         return parts.joined(separator: " · ")
     }

@@ -294,6 +294,9 @@ final class EnglishCatalog: @unchecked Sendable {
             let r = translated(label)
             return r != label ? "Copied " + r : "Copied " + label
         }
+        if let m = captures(#"^(\d+) 次调用$"#, trimmed) {
+            return m[1] + (m[1] == "1" ? " call" : " calls")
+        }
         if let m = captures(#"^(\d+) 个运行中$"#, trimmed) {
             return m[1] + (m[1] == "1" ? " running call" : " running calls")
         }
