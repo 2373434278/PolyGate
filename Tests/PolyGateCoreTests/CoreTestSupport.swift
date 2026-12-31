@@ -12,8 +12,17 @@ struct FakePromptContext: Sendable {
     let prompt: String
     let mcpServers: [MCPServerConfig]
     let sendUpdate: @Sendable (AgentUpdate) async -> Void
-    let requestPermission: @Sendable (String, [PermissionOption]) async -> PermissionResolution
+    let permissionHandler: @Sendable (String, [PermissionOption], String?) async -> PermissionResolution
+    let sendEvent: @Sendable (AgentSessionEvent) async -> Void
     let sendProtocolFrame: @Sendable (ProtocolFrame) async -> Void
+
+    func requestPermission(
+        _ title: String,
+        _ options: [PermissionOption],
+        sessionID: String? = nil
+    ) async -> PermissionResolution {
+        await permissionHandler(title, options, sessionID)
+    }
 }
 
 enum FakeBehavior: Sendable {
@@ -39,7 +48,9 @@ actor FakeAgentSession: AgentSession {
 
     private(set) var recordedMCPServers: [MCPServerConfig] = []
     private(set) var cancelCalled = false
+    private(set) var cancelSubagentCalls: [String] = []
     private(set) var forceKillCalled = false
+    private(set) var shutdownCalled = false
     private(set) var promptCallCount = 0
     private(set) var respondCalls: [String: PermissionResolution] = [:]
 
@@ -95,9 +106,12 @@ actor FakeAgentSession: AgentSession {
                 sendUpdate: { [weak self] update in
                     await self?.emit(update)
                 },
-                requestPermission: { [weak self] title, options in
+                permissionHandler: { [weak self] title, options, sessionID in
                     guard let self else { return .cancelled }
-                    return await self.requestPermission(title: title, options: options)
+                    return await self.requestPermission(title: title, options: options, sessionID: sessionID)
+                },
+                sendEvent: { [weak self] event in
+                    await self?.sendEvent(event)
                 },
                 sendProtocolFrame: { [weak self] frame in
                     await self?.emitProtocolFrame(frame)
@@ -119,7 +133,12 @@ actor FakeAgentSession: AgentSession {
         resumeHangWithCancellation()
     }
 
+    func cancelSubagent(sessionID: String) async {
+        cancelSubagentCalls.append(sessionID)
+    }
+
     func shutdown() async {
+        shutdownCalled = true
         finished = true
         resumeHangWithCancellation()
         for (_, cont) in permissionContinuations {
@@ -146,6 +165,11 @@ actor FakeAgentSession: AgentSession {
         continuation.yield(.update(update))
     }
 
+    /// 供测试主动注入任意会话事件（子代理更新、权限请求等）。
+    func sendEvent(_ event: AgentSessionEvent) async {
+        continuation.yield(event)
+    }
+
     private func emit(_ update: AgentUpdate) async {
         continuation.yield(.update(update))
     }
@@ -154,7 +178,11 @@ actor FakeAgentSession: AgentSession {
         continuation.yield(.protocolFrame(frame))
     }
 
-    private func requestPermission(title: String, options: [PermissionOption]) async -> PermissionResolution {
+    private func requestPermission(
+        title: String,
+        options: [PermissionOption],
+        sessionID: String?
+    ) async -> PermissionResolution {
         let permissionID = UUID().uuidString.lowercased()
         return await withCheckedContinuation { (cont: CheckedContinuation<PermissionResolution, Never>) in
             permissionContinuations[permissionID] = cont
@@ -162,7 +190,8 @@ actor FakeAgentSession: AgentSession {
                 id: permissionID,
                 invocationID: invocationID,
                 toolCallTitle: title,
-                options: options
+                options: options,
+                sessionID: sessionID
             )))
         }
     }
@@ -236,6 +265,10 @@ actor ConfigurableFakeSession: AgentSession, ModelConfigurableSession, Permissio
 
     func cancel(sessionID: String) async {
         await base.cancel(sessionID: sessionID)
+    }
+
+    func cancelSubagent(sessionID: String) async {
+        await base.cancelSubagent(sessionID: sessionID)
     }
 
     func shutdown() async {

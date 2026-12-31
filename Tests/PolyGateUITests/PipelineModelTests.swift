@@ -417,4 +417,128 @@ final class PipelineModelTests: XCTestCase {
         XCTAssertEqual(created?.environment, [:])
         await model.shutdown()
     }
+
+    // MARK: - 子代理记录与会话消息
+
+    func testSubagentProjectionUpsertOrderAndClearRevisions() {
+        var store = PipelineProjection()
+        let rec1 = SubagentSessionRecord(
+            id: "child-1",
+            invocationID: "inv-1",
+            parentSessionID: "root",
+            title: "First",
+            capabilities: SubagentCapabilities(canCancel: true),
+            state: .running
+        )
+        let rec1Updated = SubagentSessionRecord(
+            id: "child-1",
+            invocationID: "inv-1",
+            parentSessionID: "root",
+            title: "First updated",
+            capabilities: SubagentCapabilities(canCancel: true),
+            state: .idle(stopReason: "end_turn", error: nil)
+        )
+        let rec2 = SubagentSessionRecord(
+            id: "child-2",
+            invocationID: "inv-1",
+            parentSessionID: "root",
+            title: "Second",
+            state: .requiresAction
+        )
+
+        store.apply(event(1, .subagentUpdated(invocationID: "inv-1", subagent: rec1)))
+        XCTAssertEqual(store.revisions.subagents, 1)
+        XCTAssertEqual(store.subagents["inv-1"]?.map(\.id), ["child-1"])
+
+        store.apply(event(2, .subagentUpdated(invocationID: "inv-1", subagent: rec2)))
+        XCTAssertEqual(store.revisions.subagents, 2)
+        XCTAssertEqual(store.subagents["inv-1"]?.map(\.id), ["child-1", "child-2"])
+
+        store.apply(event(3, .subagentUpdated(invocationID: "inv-1", subagent: rec1Updated)))
+        XCTAssertEqual(store.revisions.subagents, 3)
+        XCTAssertEqual(store.subagents["inv-1"]?.map(\.id), ["child-1", "child-2"], "同 id upsert 保持首次出现顺序")
+        XCTAssertEqual(store.subagents["inv-1"]?.first?.title, "First updated")
+        XCTAssertEqual(store.subagents["inv-1"]?.first?.state, .idle(stopReason: "end_turn", error: nil))
+
+        store.apply(event(4, .cleared(invocationIDs: ["inv-unknown"])))
+        XCTAssertEqual(store.revisions.subagents, 3, "清除不存在的调用不推进子代理修订号")
+
+        store.apply(event(5, .cleared(invocationIDs: ["inv-1"])))
+        XCTAssertEqual(store.revisions.subagents, 4)
+        XCTAssertNil(store.subagents["inv-1"])
+    }
+
+    func testAppModelSyncsSubagentsAndSubagentItems() async {
+        let harness = await makeUIHarness(textFlushInterval: .milliseconds(20))
+        let model = harness.model
+        let inv = "inv-sub"
+        let child1 = SubagentSessionRecord(
+            id: "child-1",
+            invocationID: inv,
+            parentSessionID: "root",
+            title: "Researcher",
+            capabilities: SubagentCapabilities(canCancel: true),
+            state: .running
+        )
+        let child2 = SubagentSessionRecord(
+            id: "child-2",
+            invocationID: inv,
+            parentSessionID: "root",
+            title: "Writer",
+            state: .requiresAction
+        )
+        model.ingest(event(1, .invocationUpdated(testSnapshot(id: inv, state: .prompting))))
+        model.ingest(event(2, .subagentUpdated(invocationID: inv, subagent: child1)))
+        model.ingest(event(3, .subagentUpdated(invocationID: inv, subagent: child2)))
+
+        var updatedChild1 = child1
+        updatedChild1.title = "Researcher v2"
+        updatedChild1.state = .idle(stopReason: "end_turn", error: nil)
+        model.ingest(event(4, .subagentUpdated(invocationID: inv, subagent: updatedChild1)))
+        XCTAssertEqual(model.subagents(for: inv).map(\.id), ["child-1", "child-2"])
+        XCTAssertEqual(model.subagents(for: inv).first?.title, "Researcher v2")
+        XCTAssertEqual(model.subagents(for: inv).first?.state, .idle(stopReason: "end_turn", error: nil))
+        XCTAssertTrue(model.subagents(for: "missing").isEmpty)
+
+        let childItem = SessionItem(
+            id: "subagent:child-1:msg-1",
+            invocationID: inv,
+            kind: .message,
+            text: "child text",
+            sessionID: "child-1"
+        )
+        let rootItem = SessionItem(id: "msg-root", invocationID: inv, kind: .message, text: "root text")
+        let rootMessageItem = SessionItem(
+            id: "sessionmsg-m1",
+            invocationID: inv,
+            kind: .sessionMessage,
+            text: "Please investigate",
+            sessionMessage: SessionMessageMetadata(
+                messageID: "m1",
+                senderSessionID: "root",
+                recipientSessionID: "child-1"
+            )
+        )
+        model.ingest(event(5, .sessionItem(childItem)))
+        model.ingest(event(6, .sessionItem(rootItem)))
+        model.ingest(event(7, .sessionItem(rootMessageItem)))
+        try? await waitUntil { model.sessionItems(for: inv).count == 3 }
+
+        XCTAssertEqual(model.subagentItems(for: inv, sessionID: "child-1").map(\.id), ["subagent:child-1:msg-1"])
+        XCTAssertTrue(model.subagentItems(for: inv, sessionID: "child-2").isEmpty)
+        XCTAssertEqual(
+            model.sessionItems(for: inv).filter { $0.sessionID == nil }.map(\.id),
+            ["msg-root", "sessionmsg-m1"]
+        )
+        XCTAssertEqual(
+            model.sessionItems(for: inv).first { $0.kind == .sessionMessage }?.sessionMessage?.senderSessionID,
+            "root"
+        )
+
+        model.ingest(event(8, .cleared(invocationIDs: [inv])))
+        XCTAssertTrue(model.subagents(for: inv).isEmpty)
+        XCTAssertTrue(model.subagentItems(for: inv, sessionID: "child-1").isEmpty)
+        XCTAssertTrue(model.sessionItems(for: inv).isEmpty)
+        await model.shutdown()
+    }
 }

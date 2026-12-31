@@ -30,13 +30,22 @@ public struct PermissionRequest: Codable, Sendable, Equatable, Identifiable {
     public var toolCallTitle: String
     /// Agent 提供的可选解决选项。
     public var options: [PermissionOption]
+    /// 发起请求的子会话 id；nil 表示根会话。
+    public let sessionID: String?
 
     /// 创建权限请求视图模型。
-    public init(id: String, invocationID: String, toolCallTitle: String, options: [PermissionOption]) {
+    public init(
+        id: String,
+        invocationID: String,
+        toolCallTitle: String,
+        options: [PermissionOption],
+        sessionID: String? = nil
+    ) {
         self.id = id
         self.invocationID = invocationID
         self.toolCallTitle = toolCallTitle
         self.options = options
+        self.sessionID = sessionID
     }
 
     /// 为 Agent 提供的某个选项构造解决结果；选项不在请求列表中时返回 nil。

@@ -77,6 +77,8 @@ actor ScriptedSession: AgentSession {
         resumeHang()
     }
 
+    func cancelSubagent(sessionID: String) async {}
+
     func shutdown() async {
         finished = true
         resumeHang()

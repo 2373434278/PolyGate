@@ -689,5 +689,22 @@
   "acp_opencodereview_source": "GitHub · ACP source",
   "acp_opencodereview_dist_label": "Build from source (Go)",
   "acp_opencodereview_install_hint": "Build from source · pinned GitHub v1.15.6 release tag; builds the ocr CLI and ocr-acp adapter (requires Go 1.26+ and make)",
-  "acp_opencodereview_note": "Alibaba's open-source code review ACP adapter (experimental, local source build only); startup requires --ocr-binary pointing to the ocr CLI. Configure a model and credentials with ocr config provider and ocr config model before first use; the model selector does not configure OCR, and session resume is not supported yet."
+  "acp_opencodereview_note": "Alibaba's open-source code review ACP adapter (experimental, local source build only); startup requires --ocr-binary pointing to the ocr CLI. Configure a model and credentials with ocr config provider and ocr config model before first use; the model selector does not configure OCR, and session resume is not supported yet.",
+  "subagent_section_title": "Subagents",
+  "subagent_cancel": "Cancel subagent",
+  "subagent_disconnected": "Disconnected",
+  "subagent_last_state": "Last state:",
+  "subagent_state_running": "Running",
+  "subagent_state_requires_action": "Requires action",
+  "subagent_state_idle": "Idle",
+  "subagent_state_unobservable": "State unavailable",
+  "subagent_state_unconfirmed": "Status unconfirmed",
+  "subagent_state_other": "Unknown state",
+  "subagent_context": "Context",
+  "session_message_id": "Message ID",
+  "session_message_sender": "Sender",
+  "session_message_recipient": "Recipient",
+  "session_message_sender_message": "Sender message",
+  "session_message_recipient_message": "Recipient message",
+  "session_message_empty": "(empty message)"
 }

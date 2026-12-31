@@ -107,6 +107,8 @@ enum SessionDerivation {
                 chars[.other, default: 0] += item.text.count
             case .notice:
                 chars[.other, default: 0] += item.text.count + (item.noticeDetail?.count ?? 0)
+            case .sessionMessage:
+                chars[.other, default: 0] += item.text.count
             }
         }
         return chars.mapValues { $0 / 4 }

@@ -689,5 +689,22 @@
   "acp_opencodereview_source": "GitHub · ACP 源码",
   "acp_opencodereview_dist_label": "源码构建（Go）",
   "acp_opencodereview_install_hint": "源码构建 · 固定 GitHub v1.15.6 发布标签，构建 ocr CLI 与 ocr-acp 适配器（需要 Go 1.26+ 与 make）",
-  "acp_opencodereview_note": "Alibaba 开源的代码评审 ACP 适配器（实验性，仅支持本地源码编译）；启动时必须通过 --ocr-binary 指向 ocr CLI。首次调用前请用 ocr config provider 与 ocr config model 配置模型和凭证；模型选择器不会配置 OCR，当前不支持会话恢复。"
+  "acp_opencodereview_note": "Alibaba 开源的代码评审 ACP 适配器（实验性，仅支持本地源码编译）；启动时必须通过 --ocr-binary 指向 ocr CLI。首次调用前请用 ocr config provider 与 ocr config model 配置模型和凭证；模型选择器不会配置 OCR，当前不支持会话恢复。",
+  "subagent_section_title": "子代理",
+  "subagent_cancel": "取消子代理",
+  "subagent_disconnected": "连接已断开",
+  "subagent_last_state": "最后状态：",
+  "subagent_state_running": "运行中",
+  "subagent_state_requires_action": "需要操作",
+  "subagent_state_idle": "空闲",
+  "subagent_state_unobservable": "状态不可观测",
+  "subagent_state_unconfirmed": "状态未确认",
+  "subagent_state_other": "未知状态",
+  "subagent_context": "上下文",
+  "session_message_id": "消息 ID",
+  "session_message_sender": "发送方",
+  "session_message_recipient": "接收方",
+  "session_message_sender_message": "发送方消息",
+  "session_message_recipient_message": "接收方消息",
+  "session_message_empty": "（空消息）"
 }

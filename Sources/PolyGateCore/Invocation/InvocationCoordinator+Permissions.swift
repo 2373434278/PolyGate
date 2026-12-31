@@ -11,7 +11,8 @@ extension InvocationCoordinator {
             id: rawRequest.id,
             invocationID: id,
             toolCallTitle: rawRequest.toolCallTitle,
-            options: rawRequest.options
+            options: rawRequest.options,
+            sessionID: rawRequest.sessionID
         )
         guard var inv = active[id],
               !inv.snapshot.state.isTerminal,
@@ -60,7 +61,8 @@ extension InvocationCoordinator {
             invocationID: id,
             kind: .permission,
             text: request.toolCallTitle,
-            permissionID: request.id
+            permissionID: request.id,
+            sessionID: request.sessionID
         )))
         guard isActiveInvocation(id) else {
             await finalizeGhostPermission(request, invocationID: id)
@@ -174,7 +176,8 @@ extension InvocationCoordinator {
             kind: .permission,
             text: request.toolCallTitle,
             permissionID: request.id,
-            permissionResolution: resolution
+            permissionResolution: resolution,
+            sessionID: request.sessionID
         )))
     }
 
@@ -223,5 +226,42 @@ extension InvocationCoordinator {
         if !ids.isEmpty {
             await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（调用结束）")
         }
+    }
+
+    /// 仅取消属于指定子会话的待决权限：先回复 Agent `cancelled`，再解除代理等待并逐个发布解析事件。
+    /// 不触碰根会话或其他子会话的待决权限，也不调用根权限代理的整调用取消。
+    func cancelPendingPermissions(for id: String, sessionID: String) async {
+        guard var inv = active[id] else { return }
+        let ids = inv.pendingPermissionIDs
+            .filter { inv.pendingPermissionRequests[$0]?.sessionID == sessionID }
+            .sorted()
+        guard !ids.isEmpty else { return }
+        let requests = inv.pendingPermissionRequests
+        let session = inv.session
+        for pid in ids {
+            inv.pendingPermissionIDs.remove(pid)
+            inv.pendingPermissionRequests.removeValue(forKey: pid)
+            inv.permissionTasks[pid]?.cancel()
+            inv.permissionTasks[pid] = nil
+        }
+        active[id] = inv
+        for pid in ids {
+            await session?.respondToPermission(permissionID: pid, resolution: .cancelled)
+        }
+        for pid in ids {
+            await permissions.resolve(permissionID: pid, resolution: .cancelled)
+        }
+        for pid in ids {
+            let request = requests[pid] ?? PermissionRequest(
+                id: pid,
+                invocationID: id,
+                toolCallTitle: "权限请求",
+                options: [],
+                sessionID: sessionID
+            )
+            await publishPermissionSessionItem(request, resolution: .cancelled)
+            await events.publish(.permissionResolved(permissionID: pid, invocationID: id, resolution: .cancelled))
+        }
+        await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（子代理取消）")
     }
 }

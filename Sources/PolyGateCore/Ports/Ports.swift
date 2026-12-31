@@ -63,6 +63,8 @@ public protocol AgentSession: Actor {
     func respondToPermission(permissionID: String, resolution: PermissionResolution) async
     /// 发送 ACP `session/cancel` 通知（不阻塞等待进程收尾）。
     func cancel(sessionID: String) async
+    /// 仅向指定子会话发送 `session/cancel` 通知；不改变根调用取消状态。
+    func cancelSubagent(sessionID: String) async
     /// 关闭序列：等待收尾 → stdin.close → terminate → kill。
     func shutdown() async
     /// App 退出兜底：直接强制结束子进程。

@@ -21,6 +21,12 @@ extension AppModel {
         await runtime.coordinator.cancel(invocationID: id)
     }
 
+    /// 取消指定子代理会话；能力不支持或调用已终态时协调器侧为空操作。
+    public func cancelSubagent(invocationID: String, sessionID: String) async {
+        guard let runtime else { return }
+        await runtime.coordinator.cancelSubagent(invocationID: invocationID, sessionID: sessionID)
+    }
+
     /// 清除管道中所有已结束的调用。
     public func clearFinished() async {
         guard let runtime else { return }

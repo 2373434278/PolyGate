@@ -37,6 +37,8 @@ public struct PipelineCollectionRevisions: Equatable, Sendable {
     public var protocolFrames = 0
     /// 上下文用量集合的修订号。
     public var contextUsage = 0
+    /// 子代理会话集合的修订号。
+    public var subagents = 0
     /// 已观测 Agent 能力集合的修订号。
     public var observedAgents = 0
     /// token 审计记录集合的修订号。
@@ -68,6 +70,8 @@ public struct PipelineProjection: Sendable {
     public private(set) var protocolFrames: [String: [ProtocolFrame]] = [:]
     /// 上下文用量（按调用）。
     public private(set) var contextUsage: [String: ContextUsageSnapshot] = [:]
+    /// 子代理会话记录（按调用归集，保持首次出现顺序）。
+    public private(set) var subagents: [String: [SubagentSessionRecord]] = [:]
     /// Agents 页观测到的运行时能力（按 agent id）。
     public private(set) var observedAgents: [String: AgentObservedInfo] = [:]
     /// 短期 token 审计记录（按记录 id）。
@@ -196,6 +200,16 @@ public struct PipelineProjection: Sendable {
             contextUsage[invocationID] = usage
             revisions.contextUsage += 1
 
+        case .subagentUpdated(let invocationID, let subagent):
+            var list = subagents[invocationID] ?? []
+            if let index = list.firstIndex(where: { $0.id == subagent.id }) {
+                list[index] = subagent
+            } else {
+                list.append(subagent)
+            }
+            subagents[invocationID] = list
+            revisions.subagents += 1
+
         case .protocolFrame(let frame):
             guard let invocationID = frame.invocationID else { break }
             var list = protocolFrames[invocationID] ?? []
@@ -259,6 +273,7 @@ public struct PipelineProjection: Sendable {
             var sessionItemsChanged = false
             var protocolFramesChanged = false
             var contextUsageChanged = false
+            var subagentsChanged = false
             for id in removed {
                 if snapshots.removeValue(forKey: id) != nil { snapshotsChanged = true }
                 if pendingText.removeValue(forKey: id) != nil { pendingCounts.removeValue(forKey: id) }
@@ -267,6 +282,7 @@ public struct PipelineProjection: Sendable {
                 if sessionItems.removeValue(forKey: id) != nil { sessionItemsChanged = true }
                 if protocolFrames.removeValue(forKey: id) != nil { protocolFramesChanged = true }
                 if contextUsage.removeValue(forKey: id) != nil { contextUsageChanged = true }
+                if subagents.removeValue(forKey: id) != nil { subagentsChanged = true }
                 outputCounts.removeValue(forKey: id)
             }
             let beforeOrderCount = creationOrder.count
@@ -279,6 +295,7 @@ public struct PipelineProjection: Sendable {
             if sessionItemsChanged { revisions.sessionItems += 1 }
             if protocolFramesChanged { revisions.protocolFrames += 1 }
             if contextUsageChanged { revisions.contextUsage += 1 }
+            if subagentsChanged { revisions.subagents += 1 }
             if pendingPermissions.count != beforePermissions { revisions.permissions += 1 }
 
         case .gatewayStatus:

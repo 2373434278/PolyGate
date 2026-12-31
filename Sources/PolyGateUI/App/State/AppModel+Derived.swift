@@ -178,6 +178,16 @@ extension AppModel {
         sessionItems[invocationID] ?? []
     }
 
+    /// 指定调用的子代理会话记录；不存在时为空数组。
+    public func subagents(for invocationID: String) -> [SubagentSessionRecord] {
+        subagents[invocationID] ?? []
+    }
+
+    /// 指定调用下某个子代理会话的会话流条目。
+    public func subagentItems(for invocationID: String, sessionID: String) -> [SessionItem] {
+        sessionItems(for: invocationID).filter { $0.sessionID == sessionID }
+    }
+
     /// 指定调用的协议帧记录；不存在时为空数组。
     public func protocolFrames(for invocationID: String) -> [ProtocolFrame] {
         protocolFrames[invocationID] ?? []

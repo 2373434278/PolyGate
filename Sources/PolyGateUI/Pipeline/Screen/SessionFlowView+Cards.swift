@@ -157,6 +157,74 @@ extension SessionFlowView {
         .shadow(color: Color.black.opacity(0.04), radius: 5, x: 0, y: 2)
     }
 
+    /// 会话消息卡片：展示消息元数据与正文；空内容显示占位。
+    func sessionMessageCard(_ item: SessionItem) -> some View {
+        let metadata = item.sessionMessage
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(PGTheme.runningSoft)
+                    .frame(width: 22, height: 22)
+                    .overlay(
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PGTheme.accent)
+                    )
+                if let metadata {
+                    Text(metadata.messageID)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(PGTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text(shortTime(item.timestamp))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(PGTheme.faint)
+            }
+            if let metadata {
+                VStack(alignment: .leading, spacing: 2) {
+                    sessionMessageMetadataLine("session_message_id", metadata.messageID)
+                    if let sender = metadata.senderSessionID {
+                        sessionMessageMetadataLine("session_message_sender", sender)
+                    }
+                    if let recipient = metadata.recipientSessionID {
+                        sessionMessageMetadataLine("session_message_recipient", recipient)
+                    }
+                    if let senderMessage = metadata.senderMessageID {
+                        sessionMessageMetadataLine("session_message_sender_message", senderMessage)
+                    }
+                    if let recipientMessage = metadata.recipientMessageID {
+                        sessionMessageMetadataLine("session_message_recipient_message", recipientMessage)
+                    }
+                }
+            }
+            Text(item.text.isEmpty ? PGI18n.t("session_message_empty") : item.text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(PGTheme.ink)
+                .textSelection(.enabled)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(PGTheme.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(PGTheme.border, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.04), radius: 5, x: 0, y: 2)
+    }
+
+    private func sessionMessageMetadataLine(_ labelKey: String, _ value: String) -> some View {
+        Text("\(PGI18n.t(labelKey)): \(value)")
+            .font(.system(size: 9.5, design: .monospaced))
+            .foregroundStyle(PGTheme.faint)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+    }
+
     /// 计划卡片：展示完成进度条及各步骤状态与高优先级标记。
     func planCard(_ item: SessionItem) -> some View {
         let steps = item.planSteps ?? []

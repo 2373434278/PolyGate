@@ -19,9 +19,17 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.0"),
-        .package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.30.0")
+        .package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.30.0"),
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0")
     ],
     targets: [
+        .target(
+            name: "ACPModel",
+            dependencies: [
+                .product(name: "Collections", package: "swift-collections")
+            ],
+            path: "Vendor/ACPModel/Sources"
+        ),
         .target(
             name: "PolyGateDomain",
             swiftSettings: noDynamicActorIsolation
@@ -36,6 +44,7 @@ let package = Package(
             dependencies: [
                 "PolyGateDomain",
                 "PolyGateCore",
+                "ACPModel",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "Hummingbird", package: "hummingbird")
             ],

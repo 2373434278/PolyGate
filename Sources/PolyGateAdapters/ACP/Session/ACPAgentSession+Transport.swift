@@ -189,44 +189,35 @@ extension ACPAgentSession {
         }
         if trimmed.isEmpty { return }
 
-        let parsed: Any
+        let inbound: ACPInboundMessage
         do {
-            parsed = try JSONSerialization.jsonObject(with: Data(trimmed))
+            inbound = try ACPWireCodec.decodeInbound(Data(trimmed))
+        } catch let error as ACPCodecError {
+            // 旧实现仅在 JSON 语法合法后才记录收到的协议帧；非法 JSON 不记录。
+            if error.isValidJSON {
+                emitProtocolFrame(direction: .receive, payload: Data(trimmed))
+            }
+            if let responseID = error.responseID {
+                handleMissingResultResponse(id: responseID, message: error.message)
+                return
+            }
+            protocolViolation(error.message)
+            return
         } catch {
             protocolViolation("stdout 帧不是合法 JSON")
             return
         }
         emitProtocolFrame(direction: .receive, payload: Data(trimmed))
-        guard let dict = parsed as? [String: Any] else {
-            protocolViolation("stdout 帧不是 JSON 对象")
-            return
-        }
-        guard let version = dict["jsonrpc"] as? String, version == "2.0" else {
-            protocolViolation("JSON-RPC 帧缺少 jsonrpc: \"2.0\"")
-            return
-        }
-        let method = dict["method"] as? String
-        let rawID = dict["id"]
-        let hasID = rawID != nil && !(rawID is NSNull)
 
-        if let method {
-            if hasID {
-                guard let id = JSONRPCID.parse(rawID) else {
-                    protocolViolation("JSON-RPC 请求 id 非法")
-                    return
-                }
-                handleIncomingRequest(id: id, method: method, params: dict["params"] as? [String: Any] ?? [:])
-            } else {
-                handleNotification(method: method, params: dict["params"] as? [String: Any] ?? [:])
-            }
-        } else if hasID {
-            guard let id = JSONRPCID.parse(rawID) else {
-                protocolViolation("JSON-RPC 响应 id 非法")
-                return
-            }
-            handleResponse(id: id, dict: dict)
-        } else {
-            protocolViolation("JSON-RPC 帧缺少 method 与 id")
+        switch inbound {
+        case .request(let id, let method, let params):
+            handleIncomingRequest(id: id, method: method, params: params ?? .object([:]))
+        case .notification(let method, let params):
+            handleNotification(method: method, params: params ?? .object([:]))
+        case .response(let id, let result):
+            handleResponse(id: id, result: result)
+        case .error(let id, let error):
+            handleErrorResponse(id: id, error: error)
         }
     }
 

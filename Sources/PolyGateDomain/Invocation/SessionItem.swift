@@ -16,6 +16,7 @@ public enum SessionItemKind: String, Codable, Sendable, Equatable {
     case permission
     /// 会话通知。
     case notice
+    case sessionMessage
 }
 
 /// 工具调用涉及的文件位置。
@@ -161,6 +162,10 @@ public struct SessionItem: Codable, Sendable, Equatable, Identifiable {
     public var noticeSeverity: String?
     /// `kind == .notice` 时的通知详情；无详情时为 nil。
     public var noticeDetail: String?
+    /// 所属会话；nil 表示根会话转录，非 nil 表示子会话 id。
+    public let sessionID: String?
+    /// `kind == .sessionMessage` 时的消息元数据。
+    public let sessionMessage: SessionMessageMetadata?
 
     /// 创建会话条目；其余字段按类型按需填充，默认空文本、当前时间。
     public init(
@@ -175,7 +180,9 @@ public struct SessionItem: Codable, Sendable, Equatable, Identifiable {
         permissionID: String? = nil,
         permissionResolution: PermissionResolution? = nil,
         noticeSeverity: String? = nil,
-        noticeDetail: String? = nil
+        noticeDetail: String? = nil,
+        sessionID: String? = nil,
+        sessionMessage: SessionMessageMetadata? = nil
     ) {
         self.id = id
         self.invocationID = invocationID
@@ -189,5 +196,7 @@ public struct SessionItem: Codable, Sendable, Equatable, Identifiable {
         self.permissionResolution = permissionResolution
         self.noticeSeverity = noticeSeverity
         self.noticeDetail = noticeDetail
+        self.sessionID = sessionID
+        self.sessionMessage = sessionMessage
     }
 }

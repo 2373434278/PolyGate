@@ -21,6 +21,30 @@ enum InvocationCancelReason: Sendable, Equatable {
     case shutdown
 }
 
+/// 会话流状态所属会话：根会话或某个子会话。
+enum SessionStreamOwner: Hashable, Sendable {
+    case root
+    case child(String)
+}
+
+/// 每个会话所有者独立的流式线程与工具合并状态。
+struct SessionStreamState {
+    var currentMessageItemID: String?
+    var currentMessageThread: String?
+    var currentThoughtItemID: String?
+    var currentThoughtThread: String?
+    var toolItems: [String: ToolCallDetail] = [:]
+}
+
+/// 会话消息在协调器内的累积状态（元数据 + 内容块）。
+struct SessionMessageState {
+    var senderSessionID: String?
+    var recipientSessionID: String?
+    var senderMessageID: String?
+    var recipientMessageID: String?
+    var content: [SessionMessageBlock] = []
+}
+
 /// 单个活动调用的可变状态；所有字段仅在 `InvocationCoordinator` actor 内访问，通过整体写回 `active` 提交变更。
 struct ActiveInvocation {
     let id: String
@@ -53,11 +77,12 @@ struct ActiveInvocation {
     var finalizing = false
     // 会话流条目的增量缓冲（按调用隔离，复用 OutputBuffer 的计数缓存与截断逻辑）
     var sessionBuffers: [String: OutputBuffer] = [:]
-    var currentMessageItemID: String?
-    var currentMessageThread: String?
-    var currentThoughtItemID: String?
-    var currentThoughtThread: String?
-    var toolItems: [String: ToolCallDetail] = [:]
+    /// 根会话与各子会话各自独立的当前消息/思考线程与工具合并状态。
+    var streamStates: [SessionStreamOwner: SessionStreamState] = [:]
+    /// 子代理会话记录（按 child sessionId 索引）。
+    var subagents: [String: SubagentSessionRecord] = [:]
+    /// 根/子会话的会话消息累积状态（owner → messageId → 状态）。
+    var sessionMessages: [SessionStreamOwner: [String: SessionMessageState]] = [:]
     var observedInfo: AgentObservedInfo?
 
     /// 追加文本增量；先释放快照中共享的旧字符串，避免每次追加都整段复制。
@@ -80,6 +105,13 @@ struct ActiveInvocation {
     mutating func appendSessionPiece(_ itemID: String, _ piece: String) -> String? {
         guard sessionBuffers[itemID]?.append(piece) == true else { return nil }
         return sessionBuffers[itemID]?.text
+    }
+
+    /// 就地修改指定会话所有者的流状态；状态不存在时以空状态创建。
+    mutating func mutateStreamState(_ owner: SessionStreamOwner, _ body: (inout SessionStreamState) -> Void) {
+        var state = streamStates[owner] ?? SessionStreamState()
+        body(&state)
+        streamStates[owner] = state
     }
 }
 

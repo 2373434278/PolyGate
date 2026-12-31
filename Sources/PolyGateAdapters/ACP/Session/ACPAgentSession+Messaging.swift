@@ -1,3 +1,4 @@
+import ACPModel
 import Foundation
 import os
 import PolyGateCore
@@ -9,11 +10,15 @@ extension ACPAgentSession {
     /// 发送一次 JSON-RPC 请求并等待匹配响应。
     /// - Parameters:
     ///   - method: JSON-RPC 方法名。
-    ///   - params: 请求参数对象。
-    /// - Returns: 反序列化后的响应 `result`；`null` 结果返回 `NSNull`。
-    /// - Parameter rpcErrorCode: 收到 JSON-RPC 错误时使用的错误码；为 nil 时按 `.protocolError` 映射。
-    /// - Throws: 已有协议/终态错误、无法编码、写帧失败或收到 JSON-RPC 错误时抛出 `GatewayError`。
-    func requestResult(method: String, params: [String: Any], rpcErrorCode: GatewayErrorCode? = nil) async throws -> Any {
+    ///   - params: 请求参数（JSON 值）。
+    ///   - rpcErrorCode: 收到 JSON-RPC 错误时使用的错误码；为 nil 时按 `.protocolError` 映射。
+    /// - Returns: 反序列化后的响应 `result`。
+    /// - Throws: 已有协议/终态错误、写帧失败或收到 JSON-RPC 错误时抛出 `GatewayError`。
+    func requestResult(
+        method: String,
+        params: JsonValue,
+        rpcErrorCode: GatewayErrorCode? = nil
+    ) async throws -> JsonValue {
         if let failure = protocolFailure ?? terminalError {
             throw failure
         }
@@ -22,96 +27,77 @@ extension ACPAgentSession {
         }
         let id = nextRequestID
         nextRequestID += 1
-        let frame: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        ]
-        guard let line = encodeFrame(frame) else {
-            throw protocolFailureNow("无法编码 JSON-RPC 请求")
-        }
-        let outcome: Result<Data, GatewayError> = await withCheckedContinuation { (continuation: CheckedContinuation<Result<Data, GatewayError>, Never>) in
+        let requestID = RequestId.int(id)
+        let frame = ACPWireCodec.encodeRequest(id: requestID, method: method, params: params)
+        let outcome: Result<JsonValue, GatewayError> = await withCheckedContinuation { (continuation: CheckedContinuation<Result<JsonValue, GatewayError>, Never>) in
             if let failure = self.protocolFailure ?? self.terminalError {
                 continuation.resume(returning: .failure(failure))
                 return
             }
-            self.pending[id] = (continuation, method, rpcErrorCode)
-            if !self.writeLineLocked(line) {
-                if let entry = self.pending.removeValue(forKey: id) {
+            self.pending[requestID] = (continuation, method, rpcErrorCode)
+            if !self.thenWriteFrameLocked(frame) {
+                if let entry = self.pending.removeValue(forKey: requestID) {
                     entry.continuation.resume(returning: .failure(self.exitError()))
                 }
             }
         }
         switch outcome {
-        case .success(let data):
-            if data.isEmpty {
-                return NSNull()
-            }
-            return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        case .success(let result):
+            return result
         case .failure(let error):
             throw error
         }
     }
 
-    /// 完成与整数 id 对应的待决请求；未知 id 静默忽略。
-    /// JSON-RPC 错误会按请求方法映射错误码，且 `session/prompt` 的失败同样会结束事件流。
-    func handleResponse(id: JSONRPCID, dict: [String: Any]) {
-        guard case .int(let numericID) = id,
-              let entry = pending.removeValue(forKey: numericID) else {
+    /// 完成与 id 对应的成功响应；未知 id 静默忽略。
+    func handleResponse(id: RequestId, result: JsonValue) {
+        guard let entry = pending.removeValue(forKey: id) else {
             // 未知 id 的响应：忽略（可能已取消或超时）
             return
         }
+        entry.continuation.resume(returning: .success(result))
+        if entry.method == "session/prompt" {
+            // prompt 响应到达：结束事件流，协调器排空此前所有 update 后再做终态迁移
+            finishEventsIfNeeded()
+        }
+    }
 
-        if let rawError = dict["error"], !(rawError is NSNull) {
-            let errorDict = rawError as? [String: Any]
-            let code = (errorDict?["code"] as? NSNumber)?.intValue ?? -32000
-            let message = errorDict?["message"] as? String ?? "未知 JSON-RPC 错误"
-            let gatewayCode: GatewayErrorCode
-            if entry.method == "session/prompt" {
-                gatewayCode = .agentError
-            } else {
-                gatewayCode = entry.rpcErrorCode ?? .protocolError
-            }
-            let error = GatewayError(
-                code: gatewayCode,
-                message: "JSON-RPC error \(code): \(message)",
-                stderrTail: stderrTailOrNil()
-            )
-            entry.continuation.resume(returning: .failure(error))
-            if entry.method == "session/prompt" {
-                // prompt 响应到达：结束事件流，协调器排空此前所有 update 后再做终态迁移
-                finishEventsIfNeeded()
-            }
+    /// 完成与 id 对应的 JSON-RPC 错误响应；未知 id 静默忽略。
+    /// JSON-RPC 错误会按请求方法映射错误码，且 `session/prompt` 的失败同样会结束事件流。
+    func handleErrorResponse(id: RequestId, error: ACPErrorPayload) {
+        guard let entry = pending.removeValue(forKey: id) else {
             return
         }
-
-        guard let result = dict["result"] else {
-            protocolViolation("JSON-RPC 响应缺少 result")
-            let failure = protocolFailure ?? GatewayError(code: .protocolError, message: "JSON-RPC 响应缺少 result")
-            entry.continuation.resume(returning: .failure(failure))
-            return
-        }
-
-        if result is NSNull {
-            entry.continuation.resume(returning: .success(Data()))
-        } else if JSONSerialization.isValidJSONObject(result) || result is String || result is NSNumber,
-                  let data = try? JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]) {
-            entry.continuation.resume(returning: .success(data))
+        let gatewayCode: GatewayErrorCode
+        if entry.method == "session/prompt" {
+            gatewayCode = .agentError
         } else {
-            protocolViolation("JSON-RPC result 无法序列化")
-            let failure = protocolFailure ?? GatewayError(code: .protocolError, message: "JSON-RPC result 无法序列化")
-            entry.continuation.resume(returning: .failure(failure))
+            gatewayCode = entry.rpcErrorCode ?? .protocolError
         }
+        let gatewayError = GatewayError(
+            code: gatewayCode,
+            message: "JSON-RPC error \(error.code): \(error.message)",
+            stderrTail: stderrTailOrNil()
+        )
+        entry.continuation.resume(returning: .failure(gatewayError))
         if entry.method == "session/prompt" {
             finishEventsIfNeeded()
         }
     }
 
+    /// 处理响应缺少 `result` 的协议违规：仅当 id 对应待决请求时终止会话并完成该 pending；
+    /// 未知 id 按既有规则忽略。
+    func handleMissingResultResponse(id: RequestId, message: String) {
+        guard let entry = pending.removeValue(forKey: id) else { return }
+        protocolViolation(message)
+        let failure = protocolFailure ?? GatewayError(code: .protocolError, message: message)
+        entry.continuation.resume(returning: .failure(failure))
+    }
+
     // MARK: - 服务端请求 / 通知（Agent → PolyGate）
 
     /// 处理 Agent 发来的服务端请求；仅支持 `session/request_permission`，其余方法一律返回 `-32601`。
-    func handleIncomingRequest(id: JSONRPCID, method: String, params: [String: Any]) {
+    func handleIncomingRequest(id: RequestId, method: String, params: JsonValue) {
         switch method {
         case "session/request_permission":
             handlePermissionRequest(id: id, params: params)
@@ -122,165 +108,336 @@ extension ACPAgentSession {
     }
 
     /// 校验权限请求的 `options` 并生成本地权限请求事件；本地 id 带 `invocationID` 命名空间，
-    /// 避免不同调用中相同的 `perm-0` 相互覆盖，同时保存原始 JSON-RPC id 用于应答。
-    private func handlePermissionRequest(id: JSONRPCID, params: [String: Any]) {
-        let toolCall = params["toolCall"] as? [String: Any]
-        let title = (toolCall?["title"] as? String)
-            ?? (toolCall?["toolCallId"] as? String)
+    /// 子会话请求额外带 child sessionId 前缀，同时保存原始 JSON-RPC id 用于应答。
+    private func handlePermissionRequest(id: RequestId, params: JsonValue) {
+        let paramsObject = params.objectValue ?? [:]
+        let toolCall = paramsObject["toolCall"]?.objectValue
+        let title = toolCall?["title"]?.stringValue
+            ?? toolCall?["toolCallId"]?.stringValue
             ?? "toolCall"
-        guard let rawOptions = params["options"] as? [[String: Any]] else {
+        guard let rawOptionValues = paramsObject["options"]?.arrayValue else {
             sendErrorResponse(id: id, code: -32602, message: "Invalid params: options")
             return
         }
-        var options: [PermissionOption] = []
-        for raw in rawOptions {
-            guard let optionId = raw["optionId"] as? String,
-                  let name = raw["name"] as? String else { continue }
-            options.append(PermissionOption(optionId: optionId, name: name, kind: raw["kind"] as? String))
+        var rawOptions: [[String: JsonValue]] = []
+        rawOptions.reserveCapacity(rawOptionValues.count)
+        for rawOption in rawOptionValues {
+            guard let object = rawOption.objectValue else {
+                sendErrorResponse(id: id, code: -32602, message: "Invalid params: options")
+                return
+            }
+            rawOptions.append(object)
         }
+        var options: [PolyGateDomain.PermissionOption] = []
+        for raw in rawOptions {
+            guard let optionId = raw["optionId"]?.stringValue,
+                  let name = raw["name"]?.stringValue else { continue }
+            options.append(PolyGateDomain.PermissionOption(optionId: optionId, name: name, kind: raw["kind"]?.stringValue))
+        }
+
+        let rawSessionID = paramsObject["sessionId"]?.stringValue
+        var requestSessionID: String?
+        if let rawSessionID, !rawSessionID.isEmpty {
+            if rawSessionID == subagentOwnership.rootSessionID {
+                requestSessionID = nil
+            } else if subagentOwnership.isDeclaredChild(rawSessionID) {
+                requestSessionID = rawSessionID
+            } else {
+                protocolViolation("session/request_permission 引用了未声明的子会话：\(rawSessionID)")
+                return
+            }
+        }
+
         // 每个调用的 ACP 子进程都从 JSON-RPC id 0 起步，必须带 invocationID 命名空间，
         // 否则并发调用的 "perm-0" 会在 PermissionBroker / UI 中互相覆盖。
-        let localID = "perm-\(invocationID)-\(id.stringValue)"
+        let localID: String
+        if let requestSessionID {
+            localID = "perm-\(invocationID)-\(requestSessionID)-\(id.wireString)"
+        } else {
+            localID = "perm-\(invocationID)-\(id.wireString)"
+        }
         pendingPermissionIDs[localID] = id
         let request = PermissionRequest(
             id: localID,
             invocationID: invocationID,
             toolCallTitle: title,
-            options: options
+            options: options,
+            sessionID: requestSessionID
         )
         yieldReliableEvent(.permissionRequested(request))
     }
 
     /// 处理 Agent 通知；仅解析 `session/update`，将其中的 `sessionUpdate` 类型映射为会话事件。
     /// 未知通知记录调试日志后忽略；结构缺失关键字段视为协议违规。
-    func handleNotification(method: String, params: [String: Any]) {
+    func handleNotification(method: String, params: JsonValue) {
         guard method == "session/update" else {
             logger.debug("ignored ACP notification \(method, privacy: .public)")
             return
         }
-        guard let update = params["update"] as? [String: Any],
-              let kind = update["sessionUpdate"] as? String else {
+        guard let paramsObject = params.objectValue,
+              let update = paramsObject["update"]?.objectValue,
+              let kind = update["sessionUpdate"]?.stringValue else {
             protocolViolation("session/update 缺少 update/sessionUpdate 字段")
             return
         }
+        let outerSessionID = paramsObject["sessionId"]?.stringValue
+        guard let owner = subagentOwnership.owner(forOuterSessionID: outerSessionID) else {
+            protocolViolation("session/update 引用了未声明的子会话：\(outerSessionID ?? "")")
+            return
+        }
+
         switch kind {
         case "agent_message_chunk":
-            if let content = update["content"] as? [String: Any],
-               content["type"] as? String == "text",
-               let text = content["text"] as? String {
-                let messageID = update["messageId"] as? String
-                continuation.yield(.update(.textDelta(text)))
-                continuation.yield(.update(.messageChunk(messageID: messageID, text: text)))
-            } else {
-                continuation.yield(.update(.unknown(kind: kind, summary: "非文本内容块")))
+            let chunk = ACPPayloadMapper.extractTextChunk(update)
+            switch owner {
+            case .root:
+                if let chunk {
+                    continuation.yield(.update(.textDelta(chunk.text)))
+                    continuation.yield(.update(.messageChunk(messageID: chunk.messageID, text: chunk.text)))
+                } else {
+                    continuation.yield(.update(.unknown(kind: kind, summary: "非文本内容块")))
+                }
+            case .child(let sessionID):
+                if let chunk {
+                    continuation.yield(.childUpdate(
+                        sessionID: sessionID,
+                        update: .messageChunk(messageID: chunk.messageID, text: chunk.text)
+                    ))
+                }
             }
         case "agent_thought_chunk":
-            if let content = update["content"] as? [String: Any],
-               content["type"] as? String == "text",
-               let text = content["text"] as? String {
-                let messageID = update["messageId"] as? String
-                continuation.yield(.update(.thoughtChunk(messageID: messageID, text: text)))
-            } else {
-                continuation.yield(.update(.unknown(kind: kind, summary: "非文本思考块")))
+            let chunk = ACPPayloadMapper.extractTextChunk(update)
+            switch owner {
+            case .root:
+                if let chunk {
+                    continuation.yield(.update(.thoughtChunk(messageID: chunk.messageID, text: chunk.text)))
+                } else {
+                    continuation.yield(.update(.unknown(kind: kind, summary: "非文本思考块")))
+                }
+            case .child(let sessionID):
+                if let chunk {
+                    continuation.yield(.childUpdate(
+                        sessionID: sessionID,
+                        update: .thoughtChunk(messageID: chunk.messageID, text: chunk.text)
+                    ))
+                }
             }
         case "tool_call", "tool_call_update":
-            guard let toolCallID = update["toolCallId"] as? String else {
-                protocolViolation("\(kind) 缺少 toolCallId")
+            guard let toolCallID = update["toolCallId"]?.stringValue, !toolCallID.isEmpty else {
+                protocolViolation("\(kind) 缺少 toolCallId 字段")
                 return
             }
-            let contentInfo = ACPMessageContentParser.parseToolContent(update["content"] as? [[String: Any]])
-            let locations = ACPMessageContentParser.parseLocations(update["locations"] as? [[String: Any]])
-            let payload = ToolCallUpdatePayload(
-                title: update["title"] as? String,
-                name: update["name"] as? String,
-                kind: update["kind"] as? String,
-                status: update["status"] as? String,
-                rawInput: ACPMessageContentParser.jsonText(update["rawInput"]),
-                rawOutput: ACPMessageContentParser.jsonText(update["rawOutput"]),
-                contentText: contentInfo.text,
-                diffPath: contentInfo.diff?.path,
-                diffOld: contentInfo.diff?.oldText,
-                diffNew: contentInfo.diff?.newText,
-                locations: locations
-            )
-            continuation.yield(.update(.toolCallDetail(id: toolCallID, update: payload)))
+            let payload = ACPPayloadMapper.mapToolCallUpdate(update)
+            switch owner {
+            case .root:
+                continuation.yield(.update(.toolCallDetail(id: toolCallID, update: payload)))
+            case .child(let sessionID):
+                continuation.yield(.childUpdate(
+                    sessionID: sessionID,
+                    update: .toolCallDetail(id: toolCallID, update: payload)
+                ))
+            }
         case "plan":
-            let rawEntries = update["entries"] as? [[String: Any]] ?? []
-            let entries = rawEntries.map { entry in
-                PlanStepInfo(
-                    content: entry["content"] as? String ?? "",
-                    priority: entry["priority"] as? String,
-                    status: entry["status"] as? String
-                )
+            let entries = ACPPayloadMapper.mapPlanEntries(update)
+            switch owner {
+            case .root:
+                continuation.yield(.update(.planEntries(entries)))
+            case .child(let sessionID):
+                continuation.yield(.childUpdate(sessionID: sessionID, update: .planEntries(entries)))
             }
-            continuation.yield(.update(.planEntries(entries)))
         case "usage_update":
-            let used = (update["used"] as? NSNumber)?.intValue ?? 0
-            let size = (update["size"] as? NSNumber)?.intValue ?? 0
-            let meta = update["_meta"] as? [String: Any] ?? [:]
-            var model: String?
-            for key in meta.keys.sorted() where key.lowercased().contains("model") {
-                if let value = meta[key] as? String { model = value; break }
-            }
-            let cost = update["cost"] as? [String: Any]
-            let amount = (cost?["amount"] as? NSNumber)?.doubleValue
-            let currency = cost?["currency"] as? String
-            if size > 0 {
-                continuation.yield(.update(.contextUsage(
-                    used: used,
-                    size: size,
-                    model: model,
-                    costAmount: amount,
-                    currency: currency
-                )))
+            if let usage = ACPPayloadMapper.mapUsage(update) {
+                switch owner {
+                case .root:
+                    continuation.yield(.update(.contextUsage(
+                        used: usage.used,
+                        size: usage.size,
+                        model: usage.model,
+                        costAmount: usage.costAmount,
+                        currency: usage.currency
+                    )))
+                case .child(let sessionID):
+                    continuation.yield(.childUpdate(
+                        sessionID: sessionID,
+                        update: .contextUsage(
+                            used: usage.used,
+                            size: usage.size,
+                            model: usage.model,
+                            costAmount: usage.costAmount,
+                            currency: usage.currency
+                        )
+                    ))
+                }
             }
         case "notice":
-            let severity = update["severity"] as? String ?? "info"
-            let title = update["title"] as? String ?? "通知"
-            let detail = update["description"] as? String
-            continuation.yield(.update(.notice(severity: severity, title: title, detail: detail)))
+            let notice = ACPPayloadMapper.mapNotice(update)
+            switch owner {
+            case .root:
+                continuation.yield(.update(.notice(
+                    severity: notice.severity,
+                    title: notice.title,
+                    detail: notice.detail
+                )))
+            case .child(let sessionID):
+                continuation.yield(.childUpdate(
+                    sessionID: sessionID,
+                    update: .notice(severity: notice.severity, title: notice.title, detail: notice.detail)
+                ))
+            }
         case "config_option_update":
-            let rawOptions = update["configOptions"] as? [[String: Any]]
-                ?? update["options"] as? [[String: Any]]
-                ?? []
-            var parsed: AgentObservedInfo?
-            if ACPModeConfigurationParser.allowsModeConfigurationParsing(policy: permissionModePolicy),
-               let modeConfig = ACPModeConfigurationParser.parseModeConfiguration(
-                   from: rawOptions,
-                   policy: permissionModePolicy
-               ) {
-                let modeObserved = applyModeConfiguration(modeConfig)
-                parsed = (parsed ?? AgentObservedInfo()).merging(modeObserved)
-            }
-            for option in rawOptions {
-                if let modelInfo = ACPModeConfigurationParser.parseModelConfig(option) {
-                    modelConfigID = modelInfo.configID
-                    parsed = (parsed ?? AgentObservedInfo()).merging(modelInfo.info)
-                }
-            }
-            if let parsed {
-                let merged = (observedInfo ?? AgentObservedInfo()).merging(parsed)
-                observedInfo = merged
-                continuation.yield(.update(.observed(merged)))
+            switch owner {
+            case .root:
+                applyConfigOptionUpdate(update)
+            case .child(let sessionID):
+                let summary = childConfigUpdateSummary(update)
+                continuation.yield(.childUpdate(
+                    sessionID: sessionID,
+                    update: .unknown(kind: kind, summary: summary)
+                ))
             }
         case "current_mode_update":
-            if let mode = update["currentModeId"] as? String, !mode.isEmpty {
-                if modeConfiguration != nil {
-                    modeConfiguration?.currentModeID = mode
-                }
-                let observed = AgentObservedInfo(currentMode: mode)
-                let merged = (observedInfo ?? AgentObservedInfo()).merging(observed)
-                observedInfo = merged
-                continuation.yield(.update(.observed(merged)))
+            switch owner {
+            case .root:
+                applyCurrentModeUpdate(update)
+            case .child(let sessionID):
+                let summary = childConfigUpdateSummary(update)
+                continuation.yield(.childUpdate(
+                    sessionID: sessionID,
+                    update: .unknown(kind: kind, summary: summary)
+                ))
             }
-        case "session_info_update", "available_commands_update",
-             "user_message_chunk":
+        case "session_info_update", "available_commands_update", "user_message_chunk":
             // 这些更新不改变快照或会话条目，记录到协议帧即可。
             break
+        case "session_message":
+            do {
+                let message = try ACPPayloadMapper.mapSessionMessage(update)
+                switch owner {
+                case .root:
+                    continuation.yield(.update(.sessionMessage(message)))
+                case .child(let sessionID):
+                    continuation.yield(.childUpdate(
+                        sessionID: sessionID,
+                        update: .sessionMessage(message)
+                    ))
+                }
+            } catch let error as ACPCodecError {
+                protocolViolation(error.message)
+                return
+            } catch {
+                protocolViolation("session_message 字段非法")
+                return
+            }
+        case "session_message_chunk":
+            do {
+                let message = try ACPPayloadMapper.mapSessionMessageChunk(update)
+                switch owner {
+                case .root:
+                    continuation.yield(.update(.sessionMessage(message)))
+                case .child(let sessionID):
+                    continuation.yield(.childUpdate(
+                        sessionID: sessionID,
+                        update: .sessionMessage(message)
+                    ))
+                }
+            } catch let error as ACPCodecError {
+                protocolViolation(error.message)
+                return
+            } catch {
+                protocolViolation("session_message_chunk 缺少 content")
+                return
+            }
+        case "subagent_update":
+            let childID = update["sessionId"]?.stringValue ?? ""
+            if let errorMessage = subagentOwnership.declareSubagent(childID: childID, parentOwner: owner) {
+                protocolViolation(errorMessage)
+                return
+            }
+            do {
+                let patch = try ACPPayloadMapper.mapSubagentUpdatePatch(update)
+                let event = SubagentUpdateEvent(
+                    sessionID: childID,
+                    parentSessionID: subagentOwnership.parentID(for: owner),
+                    patch: patch
+                )
+                continuation.yield(.subagentUpdate(event))
+            } catch let error as ACPCodecError {
+                protocolViolation(error.message)
+                return
+            } catch {
+                protocolViolation("subagent_update 字段非法")
+                return
+            }
+        case "state_update":
+            guard case .child(let sessionID) = owner else { break }
+            do {
+                let patch = try ACPPayloadMapper.mapStateUpdate(update)
+                continuation.yield(.childUpdate(sessionID: sessionID, update: .state(patch)))
+            } catch let error as ACPCodecError {
+                protocolViolation(error.message)
+                return
+            } catch {
+                protocolViolation("state_update 缺少 state")
+                return
+            }
         default:
-            let keys = update.keys.sorted().joined(separator: ",")
-            continuation.yield(.update(.unknown(kind: kind, summary: "字段：\(keys)")))
+            let summary = ACPPayloadMapper.compactJSON(.object(update))
+            switch owner {
+            case .root:
+                continuation.yield(.update(.unknown(kind: kind, summary: summary)))
+            case .child(let sessionID):
+                continuation.yield(.childUpdate(
+                    sessionID: sessionID,
+                    update: .unknown(kind: kind, summary: summary)
+                ))
+            }
         }
+    }
+
+    /// 根会话配置项更新：沿用既有模式/模型解析并发布 `.observed`。
+    private func applyConfigOptionUpdate(_ update: [String: JsonValue]) {
+        let dict = ACPWireCodec.foundationObject(from: .object(update)) as? [String: Any] ?? [:]
+        let rawOptions = dict["configOptions"] as? [[String: Any]]
+            ?? dict["options"] as? [[String: Any]]
+            ?? []
+        var parsed: AgentObservedInfo?
+        if ACPModeConfigurationParser.allowsModeConfigurationParsing(policy: permissionModePolicy),
+           let modeConfig = ACPModeConfigurationParser.parseModeConfiguration(
+               from: rawOptions,
+               policy: permissionModePolicy
+           ) {
+            let modeObserved = applyModeConfiguration(modeConfig)
+            parsed = (parsed ?? AgentObservedInfo()).merging(modeObserved)
+        }
+        for option in rawOptions {
+            if let modelInfo = ACPModeConfigurationParser.parseModelConfig(option) {
+                modelConfigID = modelInfo.configID
+                parsed = (parsed ?? AgentObservedInfo()).merging(modelInfo.info)
+            }
+        }
+        if let parsed {
+            let merged = (observedInfo ?? AgentObservedInfo()).merging(parsed)
+            observedInfo = merged
+            continuation.yield(.update(.observed(merged)))
+        }
+    }
+
+    /// 根会话当前模式更新：沿用既有 observed 合并逻辑。
+    private func applyCurrentModeUpdate(_ update: [String: JsonValue]) {
+        guard let mode = update["currentModeId"]?.stringValue, !mode.isEmpty else { return }
+        if modeConfiguration != nil {
+            modeConfiguration?.currentModeID = mode
+        }
+        let observed = AgentObservedInfo(currentMode: mode)
+        let merged = (observedInfo ?? AgentObservedInfo()).merging(observed)
+        observedInfo = merged
+        continuation.yield(.update(.observed(merged)))
+    }
+
+    /// 子会话只读配置更新摘要：不修改根配置，仅展示紧凑 JSON。
+    private func childConfigUpdateSummary(_ update: [String: JsonValue]) -> String {
+        let payload = ACPPayloadMapper.compactJSON(.object(update))
+        return "子会话只读配置更新：\(payload)"
     }
 
     // MARK: - 协议帧记录
@@ -342,34 +499,17 @@ extension ACPAgentSession {
     }
 
     /// 向 Agent 回写 JSON-RPC 错误响应；写入失败由统一写失败路径处理。
-    private func sendErrorResponse(id: JSONRPCID, code: Int, message: String) {
-        _ = writeFrameLocked([
-            "jsonrpc": "2.0",
-            "id": id.rawValue,
-            "error": [
-                "code": code,
-                "message": message
-            ]
-        ])
+    private func sendErrorResponse(id: RequestId, code: Int, message: String) {
+        let frame = ACPWireCodec.encodeErrorResponse(id: id, code: code, message: message)
+        _ = thenWriteFrameLocked(frame)
     }
 
     // MARK: - 写帧
 
-    /// 将帧字典编码为单行 JSON 并追加换行；对象不合法或编码失败时返回 `nil`。
-    private func encodeFrame(_ frame: [String: Any]) -> Data? {
-        guard JSONSerialization.isValidJSONObject(frame),
-              let data = try? JSONSerialization.data(withJSONObject: frame, options: []) else {
-            logger.error("failed to encode ACP frame")
-            return nil
-        }
-        var line = data
+    /// 给已编码帧追加换行并写入；记录发送帧（脱敏与截断由协议帧构建器统一处理）。
+    func thenWriteFrameLocked(_ frame: Data) -> Bool {
+        var line = frame
         line.append(0x0A)
-        return line
-    }
-
-    /// 编码并写入一个 JSON-RPC 帧；编码失败返回 `false`。
-    func writeFrameLocked(_ frame: [String: Any]) -> Bool {
-        guard let line = encodeFrame(frame) else { return false }
         return writeLineLocked(line)
     }
 

@@ -47,6 +47,8 @@ public final class AppModel {
 
     /// 每个调用的会话条目流（调用 ID → 条目列表）。
     public var sessionItems: [String: [SessionItem]] = [:]
+    /// 每个调用的子代理会话记录（调用 ID → 记录列表，保持首次出现顺序）。
+    public var subagents: [String: [SubagentSessionRecord]] = [:]
     /// 每个调用的 ACP 协议帧记录（调用 ID → 帧列表）。
     public var protocolFrames: [String: [ProtocolFrame]] = [:]
     /// 每个调用的上下文用量快照（调用 ID → 快照）。
@@ -425,6 +427,7 @@ public final class AppModel {
         self.isProbing = false
         self.toast = nil
         self.sessionItems = [:]
+        self.subagents = [:]
         self.protocolFrames = [:]
         self.contextUsage = [:]
         self.tokenAudits = []

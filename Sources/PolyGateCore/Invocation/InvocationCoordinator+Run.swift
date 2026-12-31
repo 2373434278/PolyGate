@@ -293,11 +293,15 @@ extension InvocationCoordinator {
 
     // MARK: - 会话事件
 
-    /// 将单条会话事件分派到更新、权限请求或协议帧发布。
+    /// 将单条会话事件分派到更新、子代理事件、权限请求或协议帧发布。
     private func handleSessionEvent(_ event: AgentSessionEvent, invocationID id: String) async {
         switch event {
         case .update(let update):
-            await handleUpdate(update, invocationID: id)
+            await applyUpdate(update, owner: .root, invocationID: id)
+        case .subagentUpdate(let event):
+            await handleSubagentUpdate(event, invocationID: id)
+        case .childUpdate(let sessionID, let update):
+            await handleChildUpdate(update, sessionID: sessionID, invocationID: id)
         case .permissionRequested(let request):
             await handlePermissionRequest(request, invocationID: id)
         case .protocolFrame(var frame):
@@ -306,11 +310,78 @@ extension InvocationCoordinator {
         }
     }
 
+    /// 应用子代理更新 patch：首次声明创建记录，后续仅允许同父子会话内的字段 patch/clear。
+    private func handleSubagentUpdate(_ event: SubagentUpdateEvent, invocationID id: String) async {
+        guard isOpenInvocation(id), var inv = active[id] else { return }
+        if let existing = inv.subagents[event.sessionID], existing.parentSessionID != event.parentSessionID {
+            return
+        }
+        var record = inv.subagents[event.sessionID] ?? SubagentSessionRecord(
+            id: event.sessionID,
+            invocationID: id,
+            parentSessionID: event.parentSessionID
+        )
+        applySubagentPatch(event.patch.title, to: &record.title)
+        applySubagentPatch(event.patch.description, to: &record.description)
+        applySubagentPatch(event.patch.capabilities, to: &record.capabilities)
+        applySubagentPatch(event.patch.state, to: &record.state)
+        applySubagentPatch(event.patch.cwd, to: &record.cwd)
+        applySubagentPatch(event.patch.additionalDirectories, to: &record.additionalDirectories)
+        record.updatedAt = Date()
+        inv.subagents[event.sessionID] = record
+        active[id] = inv
+        await events.publish(.subagentUpdated(invocationID: id, subagent: record))
+    }
+
+    /// 处理归属于某个子会话的内部更新：状态/用量写记录，其余转为子会话流条目。
+    private func handleChildUpdate(_ update: SubagentChildUpdate, sessionID: String, invocationID id: String) async {
+        guard isOpenInvocation(id) else { return }
+        switch update {
+        case .state(let patch):
+            guard var inv = active[id], var record = inv.subagents[sessionID] else { return }
+            applySubagentPatch(patch, to: &record.state)
+            record.updatedAt = Date()
+            inv.subagents[sessionID] = record
+            active[id] = inv
+            await events.publish(.subagentUpdated(invocationID: id, subagent: record))
+        case .contextUsage(let used, let size, let model, let costAmount, let currency):
+            guard var inv = active[id], var record = inv.subagents[sessionID] else { return }
+            record.contextUsage = ContextUsageSnapshot(
+                used: used,
+                size: size,
+                model: model,
+                costAmount: costAmount,
+                currency: currency,
+                updatedAt: Date()
+            )
+            record.updatedAt = Date()
+            inv.subagents[sessionID] = record
+            active[id] = inv
+            await events.publish(.subagentUpdated(invocationID: id, subagent: record))
+        case .sessionMessage(let message):
+            await applySessionMessage(message, owner: .child(sessionID), invocationID: id)
+        case .messageChunk(let messageID, let text):
+            await applyUpdate(.messageChunk(messageID: messageID, text: text), owner: .child(sessionID), invocationID: id)
+        case .thoughtChunk(let messageID, let text):
+            await applyUpdate(.thoughtChunk(messageID: messageID, text: text), owner: .child(sessionID), invocationID: id)
+        case .toolCallDetail(let toolID, let payload):
+            await applyUpdate(.toolCallDetail(id: toolID, update: payload), owner: .child(sessionID), invocationID: id)
+        case .planEntries(let entries):
+            await applyUpdate(.planEntries(entries), owner: .child(sessionID), invocationID: id)
+        case .notice(let severity, let title, let detail):
+            await applyUpdate(.notice(severity: severity, title: title, detail: detail), owner: .child(sessionID), invocationID: id)
+        case .unknown(let kind, let summary):
+            await applyUpdate(.unknown(kind: kind, summary: summary), owner: .child(sessionID), invocationID: id)
+        }
+    }
+
     /// 把文本/思考/工具/计划/用量等会话更新写入调用快照并发布对应事件；终态后到达的更新被丢弃。
-    private func handleUpdate(_ update: AgentUpdate, invocationID id: String) async {
+    /// 线程与工具合并状态按会话所有者隔离，子会话条目的 id 带 `subagent:<sessionID>:` 前缀。
+    private func applyUpdate(_ update: AgentUpdate, owner: SessionStreamOwner, invocationID id: String) async {
         guard isOpenInvocation(id) else { return }
         switch update {
         case .textDelta(let delta):
+            guard case .root = owner else { return }
             guard active[id]?.appendOutputText(delta) == true else { return }
             let deltaCount = delta.count
             active[id]?.snapshot.updatedAt = Date()
@@ -324,52 +395,73 @@ extension InvocationCoordinator {
                 )))
             }
         case .messageChunk(let messageID, let piece):
-            let existingID = active[id]?.currentMessageItemID
-            let existingThread = active[id]?.currentMessageThread
+            guard var inv = active[id] else { return }
+            let existingID = inv.streamStates[owner]?.currentMessageItemID
+            let existingThread = inv.streamStates[owner]?.currentMessageThread
             let itemID: String
             if existingID == nil || existingThread != messageID {
-                itemID = "msg-\(InvocationFormatting.shortID())"
-                active[id]?.currentMessageItemID = itemID
-                active[id]?.currentMessageThread = messageID
-                active[id]?.ensureSessionBuffer(itemID, limit: limits.maxOutputCharacters)
+                itemID = scopedItemID("msg-\(InvocationFormatting.shortID())", owner: owner)
+                inv.mutateStreamState(owner) { state in
+                    state.currentMessageItemID = itemID
+                    state.currentMessageThread = messageID
+                    state.currentThoughtItemID = nil
+                    state.currentThoughtThread = nil
+                }
+                inv.ensureSessionBuffer(itemID, limit: limits.maxOutputCharacters)
             } else {
                 itemID = existingID!
+                inv.mutateStreamState(owner) { state in
+                    state.currentThoughtItemID = nil
+                    state.currentThoughtThread = nil
+                }
             }
-            active[id]?.currentThoughtItemID = nil
-            active[id]?.currentThoughtThread = nil
-            guard let text = active[id]?.appendSessionPiece(itemID, piece) else { return }
+            let text = inv.appendSessionPiece(itemID, piece)
+            active[id] = inv
+            guard let text else { return }
             await events.publish(.sessionItem(SessionItem(
                 id: itemID,
                 invocationID: id,
                 kind: .message,
                 text: text,
-                messageID: messageID
+                messageID: messageID,
+                sessionID: childSessionID(owner)
             )))
         case .thoughtChunk(let messageID, let piece):
-            let existingID = active[id]?.currentThoughtItemID
-            let existingThread = active[id]?.currentThoughtThread
+            guard var inv = active[id] else { return }
+            let existingID = inv.streamStates[owner]?.currentThoughtItemID
+            let existingThread = inv.streamStates[owner]?.currentThoughtThread
             let itemID: String
             if existingID == nil || existingThread != messageID {
-                itemID = "thought-\(InvocationFormatting.shortID())"
-                active[id]?.currentThoughtItemID = itemID
-                active[id]?.currentThoughtThread = messageID
-                active[id]?.ensureSessionBuffer(itemID, limit: limits.maxOutputCharacters)
+                itemID = scopedItemID("thought-\(InvocationFormatting.shortID())", owner: owner)
+                inv.mutateStreamState(owner) { state in
+                    state.currentThoughtItemID = itemID
+                    state.currentThoughtThread = messageID
+                    state.currentMessageItemID = nil
+                    state.currentMessageThread = nil
+                }
+                inv.ensureSessionBuffer(itemID, limit: limits.maxOutputCharacters)
             } else {
                 itemID = existingID!
+                inv.mutateStreamState(owner) { state in
+                    state.currentMessageItemID = nil
+                    state.currentMessageThread = nil
+                }
             }
-            active[id]?.currentMessageItemID = nil
-            active[id]?.currentMessageThread = nil
-            guard let text = active[id]?.appendSessionPiece(itemID, piece) else { return }
+            let text = inv.appendSessionPiece(itemID, piece)
+            active[id] = inv
+            guard let text else { return }
             await events.publish(.sessionItem(SessionItem(
                 id: itemID,
                 invocationID: id,
                 kind: .thought,
                 text: text,
-                messageID: messageID
+                messageID: messageID,
+                sessionID: childSessionID(owner)
             )))
         case .toolCallDetail(let toolID, let payload):
-            guard var current = active[id], !current.snapshot.state.isTerminal, !current.finalizing else { return }
-            let existing = current.toolItems[toolID]
+            guard var current = active[id] else { return }
+            var state = current.streamStates[owner] ?? SessionStreamState()
+            let existing = state.toolItems[toolID]
             let base = existing ?? ToolCallDetail(id: toolID, title: "toolCall")
             let detail = base.merging(
                 name: payload.name,
@@ -384,18 +476,20 @@ extension InvocationCoordinator {
                 diffNew: payload.diffNew,
                 locations: payload.locations
             )
-            current.toolItems[toolID] = detail
-            current.currentMessageItemID = nil
-            current.currentMessageThread = nil
-            current.currentThoughtItemID = nil
-            current.currentThoughtThread = nil
+            state.toolItems[toolID] = detail
+            state.currentMessageItemID = nil
+            state.currentMessageThread = nil
+            state.currentThoughtItemID = nil
+            state.currentThoughtThread = nil
+            current.streamStates[owner] = state
             active[id] = current
             await events.publish(.sessionItem(SessionItem(
-                id: "tool-\(toolID)",
+                id: scopedItemID("tool-\(toolID)", owner: owner),
                 invocationID: id,
                 kind: .tool,
                 text: detail.title,
-                tool: detail
+                tool: detail,
+                sessionID: childSessionID(owner)
             )))
             let statusChanged = payload.status != nil && payload.status != existing?.status
             if existing == nil || statusChanged {
@@ -406,15 +500,17 @@ extension InvocationCoordinator {
         case .planEntries(let entries):
             let plan = entries
             await events.publish(.sessionItem(SessionItem(
-                id: "plan",
+                id: scopedItemID("plan", owner: owner),
                 invocationID: id,
                 kind: .plan,
                 text: "计划更新",
-                planSteps: plan
+                planSteps: plan,
+                sessionID: childSessionID(owner)
             )))
             let summary = plan.map(\.content).filter { !$0.isEmpty }.joined(separator: "；")
             await publishTimeline(id, kind: .plan, text: "plan：\(summary.isEmpty ? "计划更新" : summary)")
         case .contextUsage(let used, let size, let model, let costAmount, let currency):
+            guard case .root = owner else { return }
             await events.publish(.contextUsage(
                 invocationID: id,
                 usage: ContextUsageSnapshot(
@@ -432,6 +528,7 @@ extension InvocationCoordinator {
                 await applyDefaultObservedModel(model, invocationID: id)
             }
         case .observed(let info):
+            guard case .root = owner else { return }
             guard let agentID = active[id]?.target.id else { return }
             let merged = (active[id]?.observedInfo ?? AgentObservedInfo()).merging(info)
             active[id]?.observedInfo = merged
@@ -442,16 +539,93 @@ extension InvocationCoordinator {
             }
         case .notice(let severity, let title, let detail):
             await events.publish(.sessionItem(SessionItem(
-                id: "notice-\(InvocationFormatting.shortID())",
+                id: scopedItemID("notice-\(InvocationFormatting.shortID())", owner: owner),
                 invocationID: id,
                 kind: .notice,
                 text: title,
                 noticeSeverity: severity,
-                noticeDetail: detail
+                noticeDetail: detail,
+                sessionID: childSessionID(owner)
             )))
             await publishTimeline(id, kind: .update, text: "notice（\(severity)）：\(title)")
+        case .sessionMessage(let update):
+            await applySessionMessage(update, owner: owner, invocationID: id)
         case .unknown(let kind, let summary):
-            await publishTimeline(id, kind: .update, text: "未知 session/update（\(kind)）：\(summary)")
+            let prefix: String
+            if case .child(let sessionID) = owner {
+                prefix = "[子会话 \(sessionID)] "
+            } else {
+                prefix = ""
+            }
+            await publishTimeline(id, kind: .update, text: "\(prefix)未知 session/update（\(kind)）：\(summary)")
+        }
+    }
+
+    /// 会话消息 upsert：按 owner 与 messageId 累加/替换元数据和内容块，发布同 id 覆盖的 `sessionMessage` 条目。
+    private func applySessionMessage(_ update: SessionMessageUpdate, owner: SessionStreamOwner, invocationID id: String) async {
+        guard isOpenInvocation(id), var inv = active[id] else { return }
+        var state = inv.sessionMessages[owner]?[update.messageID] ?? SessionMessageState()
+        applySubagentPatch(update.senderSessionID, to: &state.senderSessionID)
+        applySubagentPatch(update.recipientSessionID, to: &state.recipientSessionID)
+        applySubagentPatch(update.senderMessageID, to: &state.senderMessageID)
+        applySubagentPatch(update.recipientMessageID, to: &state.recipientMessageID)
+        switch update.content {
+        case .unchanged:
+            break
+        case .replace(let blocks):
+            state.content = blocks
+        case .append(let blocks):
+            state.content.append(contentsOf: blocks)
+        }
+        var messages = inv.sessionMessages[owner] ?? [:]
+        messages[update.messageID] = state
+        inv.sessionMessages[owner] = messages
+        active[id] = inv
+        let metadata = SessionMessageMetadata(
+            messageID: update.messageID,
+            senderSessionID: state.senderSessionID,
+            recipientSessionID: state.recipientSessionID,
+            senderMessageID: state.senderMessageID,
+            recipientMessageID: state.recipientMessageID
+        )
+        await events.publish(.sessionItem(SessionItem(
+            id: scopedItemID("sessionmsg-\(update.messageID)", owner: owner),
+            invocationID: id,
+            kind: .sessionMessage,
+            text: state.content.map(\.text).joined(separator: "\n"),
+            sessionID: childSessionID(owner),
+            sessionMessage: metadata
+        )))
+    }
+
+    /// 给 item id 加上子会话命名空间前缀；根会话保持原 id。
+    private func scopedItemID(_ base: String, owner: SessionStreamOwner) -> String {
+        switch owner {
+        case .root:
+            return base
+        case .child(let sessionID):
+            return "subagent:\(sessionID):\(base)"
+        }
+    }
+
+    /// 子会话所有者对应的 sessionID；根会话返回 nil。
+    private func childSessionID(_ owner: SessionStreamOwner) -> String? {
+        if case .child(let sessionID) = owner { return sessionID }
+        return nil
+    }
+
+    /// 将 patch 应用到可选字段。
+    private func applySubagentPatch<Value: Sendable & Equatable>(
+        _ patch: SubagentPatch<Value>,
+        to value: inout Value?
+    ) {
+        switch patch {
+        case .unchanged:
+            break
+        case .clear:
+            value = nil
+        case .set(let newValue):
+            value = newValue
         }
     }
 

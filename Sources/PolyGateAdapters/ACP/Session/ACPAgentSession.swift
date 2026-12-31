@@ -1,3 +1,4 @@
+import ACPModel
 import Foundation
 import os
 import PolyGateCore
@@ -69,10 +70,12 @@ public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigu
     var observedInfo: AgentObservedInfo?
     /// 下一个 JSON-RPC 请求 id；从 1 开始单调递增。
     var nextRequestID = 1
-    /// 按整数 JSON-RPC id 索引的待决请求；保存 continuation、method 与可选错误码以便映射错误并完成收尾。
-    var pending: [Int: (continuation: CheckedContinuation<Result<Data, GatewayError>, Never>, method: String, rpcErrorCode: GatewayErrorCode?)] = [:]
+    /// 按 JSON-RPC id 索引的待决请求；保存 continuation、method 与可选错误码以便映射错误并完成收尾。
+    var pending: [RequestId: (continuation: CheckedContinuation<Result<JsonValue, GatewayError>, Never>, method: String, rpcErrorCode: GatewayErrorCode?)] = [:]
     /// 本地权限请求 id（带 invocationID 命名空间）到对端原始 JSON-RPC id 的映射；应答或会话失败时清理。
-    var pendingPermissionIDs: [String: JSONRPCID] = [:]
+    var pendingPermissionIDs: [String: RequestId] = [:]
+    /// 子代理会话所有权表：父会话与已声明子会话映射。
+    var subagentOwnership = ACPSubagentOwnership()
     /// stdout/stderr 后台读取任务；保留引用以避免被提前释放，并便于生命周期管理。
     var readerTasks: [Task<Void, Never>] = []
     /// `events` 流是否已 `finish()`；保证事件流只结束一次。

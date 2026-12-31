@@ -76,6 +76,7 @@ extension AppModel {
         if revisions.timelines != syncedRevisions.timelines { timelines = store.timelines }
         if revisions.permissions != syncedRevisions.permissions { pendingPermissions = store.pendingPermissions }
         if revisions.sessionItems != syncedRevisions.sessionItems { sessionItems = store.sessionItems }
+        if revisions.subagents != syncedRevisions.subagents { subagents = store.subagents }
         if revisions.protocolFrames != syncedRevisions.protocolFrames { protocolFrames = store.protocolFrames }
         if revisions.contextUsage != syncedRevisions.contextUsage { contextUsage = store.contextUsage }
         if revisions.observedAgents != syncedRevisions.observedAgents { observedAgents = store.observedAgents }

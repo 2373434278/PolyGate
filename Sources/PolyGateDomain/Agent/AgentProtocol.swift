@@ -65,6 +65,8 @@ public enum AgentUpdate: Sendable, Equatable {
     case notice(severity: String, title: String, detail: String?)
     /// 未识别的更新类型，保留原始 `kind` 与摘要文本。
     case unknown(kind: String, summary: String)
+    /// 根会话转录中的 `session_message` / `session_message_chunk` 更新。
+    case sessionMessage(SessionMessageUpdate)
 }
 
 /// `tool_call` / `tool_call_update` 解析后的原始载荷（字段为 nil 表示本次更新未提供）。
@@ -124,6 +126,10 @@ public struct ToolCallUpdatePayload: Sendable, Equatable {
 public enum AgentSessionEvent: Sendable, Equatable {
     /// 归一化后的会话更新。
     case update(AgentUpdate)
+    /// 子代理声明或字段 patch。
+    case subagentUpdate(SubagentUpdateEvent)
+    /// 已声明子代理的子会话更新。
+    case childUpdate(sessionID: String, update: SubagentChildUpdate)
     /// Agent 发起权限请求。
     case permissionRequested(PermissionRequest)
     /// 需要记录到检查器的原始协议帧。

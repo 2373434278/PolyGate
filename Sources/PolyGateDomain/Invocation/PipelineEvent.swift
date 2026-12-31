@@ -71,6 +71,8 @@ public enum PipelineEventPayload: Sendable, Equatable {
     case sessionItem(SessionItem)
     /// 上下文用量更新。
     case contextUsage(invocationID: String, usage: ContextUsageSnapshot)
+    /// 子代理会话记录创建或字段更新（同 id 覆盖）。
+    case subagentUpdated(invocationID: String, subagent: SubagentSessionRecord)
     /// 检查器「协议」页的原始 JSON-RPC 帧。
     case protocolFrame(ProtocolFrame)
     /// 从 ACP 初始化/建会话观测到的 Agent 运行时能力。

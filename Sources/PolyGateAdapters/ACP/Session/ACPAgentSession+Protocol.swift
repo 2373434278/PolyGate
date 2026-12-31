@@ -1,3 +1,4 @@
+import ACPModel
 import Foundation
 import PolyGateCore
 import PolyGateDomain
@@ -15,44 +16,47 @@ extension ACPAgentSession {
     /// - Returns: 协议版本为 1 且包含是否支持 HTTP MCP 的 `AgentCapabilities`。
     /// - Throws: 响应非对象、缺少 `protocolVersion` 或版本不为 1 时抛出 `.protocolError`；
     ///   同时会把观察到的 Agent 信息合并进 `observedInfo` 并发出 `.observed` 事件。
-    public func initialize() async throws -> AgentCapabilities {
-        let params: [String: Any] = [
-            "protocolVersion": 1,
-            "clientCapabilities": [String: Any](),
-            "clientInfo": [
-                "name": "PolyGate",
-                "version": "0.1.0"
-            ]
-        ]
-        let result = try await requestResult(method: "initialize", params: params)
-        guard let dict = result as? [String: Any] else {
+    /// 显式声明 v1 与 subagents opt-in；不声明 fs/terminal，也不使用会补默认 `terminal:false` 的 SDK 类型。
+    static let initializeParams: JsonValue = .object([
+        "protocolVersion": .int(1),
+        "clientCapabilities": .object([
+            "subagents": .object([:])
+        ]),
+        "clientInfo": .object([
+            "name": .string("PolyGate"),
+            "version": .string("0.1.0")
+        ])
+    ])
+
+    public func initialize() async throws -> PolyGateDomain.AgentCapabilities {
+        let result = try await requestResult(method: "initialize", params: Self.initializeParams)
+        guard let dict = result.objectValue else {
             throw protocolFailureNow("initialize 响应不是 JSON 对象")
         }
-        guard let versionNumber = dict["protocolVersion"] as? NSNumber else {
+        guard let version = dict["protocolVersion"]?.intValue else {
             throw protocolFailureNow("initialize 响应缺少 protocolVersion")
         }
-        let version = versionNumber.intValue
         guard version == 1 else {
             throw protocolFailureNow("不支持的 ACP 协议版本：\(version)（仅支持 1）")
         }
-        let agentCapabilities = dict["agentCapabilities"] as? [String: Any]
-        let mcpCapabilities = agentCapabilities?["mcpCapabilities"] as? [String: Any]
-        let promptCapabilities = agentCapabilities?["promptCapabilities"] as? [String: Any]
-        let supportsHTTP = (mcpCapabilities?["http"] as? NSNumber)?.boolValue ?? false
-        let agentInfo = dict["agentInfo"] as? [String: Any]
+        let agentCapabilities = dict["agentCapabilities"]?.objectValue
+        let mcpCapabilities = agentCapabilities?["mcpCapabilities"]?.objectValue
+        let promptCapabilities = agentCapabilities?["promptCapabilities"]?.objectValue
+        let supportsHTTP = mcpCapabilities?["http"]?.boolValue ?? false
+        let agentInfo = dict["agentInfo"]?.objectValue
         let observed = AgentObservedInfo(
             supportsHTTPMCP: supportsHTTP,
-            promptImage: (promptCapabilities?["image"] as? NSNumber)?.boolValue,
-            embeddedContext: (promptCapabilities?["embeddedContext"] as? NSNumber)?.boolValue,
-            loadSession: (agentCapabilities?["loadSession"] as? NSNumber)?.boolValue,
+            promptImage: promptCapabilities?["image"]?.boolValue,
+            embeddedContext: promptCapabilities?["embeddedContext"]?.boolValue,
+            loadSession: agentCapabilities?["loadSession"]?.boolValue,
             protocolVersion: version,
-            agentName: agentInfo?["name"] as? String,
-            agentVersion: agentInfo?["version"] as? String
+            agentName: agentInfo?["name"]?.stringValue,
+            agentVersion: agentInfo?["version"]?.stringValue
         )
         let merged = (observedInfo ?? AgentObservedInfo()).merging(observed)
         observedInfo = merged
         continuation.yield(.update(.observed(merged)))
-        return AgentCapabilities(protocolVersion: version, supportsHTTPMCP: supportsHTTP)
+        return PolyGateDomain.AgentCapabilities(protocolVersion: version, supportsHTTPMCP: supportsHTTP)
     }
 
     /// 调用 `session/new` 创建 ACP 会话。
@@ -63,31 +67,42 @@ extension ACPAgentSession {
     /// - Returns: 非空的 ACP `sessionId`。
     /// - Throws: 响应缺少或为空 `sessionId` 时抛出 `.protocolError`；成功后解析 modes/模型配置并发布 `.observed`。
     public func newSession(cwd: String, mcpServers: [MCPServerConfig]) async throws -> String {
-        // ACP v1 McpServerHttp.headers 是 [{name, value}] 数组（非对象）。
-        let serverValues: [[String: Any]] = mcpServers.map { server in
-            let headers: [[String: String]] = server.headers
-                .sorted { $0.key < $1.key }
-                .map { ["name": $0.key, "value": $0.value] }
-            return [
-                "type": server.type,
-                "name": server.name,
-                "url": server.url,
-                "headers": headers
-            ]
+        let serverValues: [JsonValue] = mcpServers.map { server in
+            let sortedHeaders = server.headers.sorted { $0.key < $1.key }
+            if server.type == "http" {
+                let httpServer = McpServer.http(HttpMcpServer(
+                    name: server.name,
+                    url: server.url,
+                    headers: sortedHeaders.map { HttpHeader(name: $0.key, value: $0.value) }
+                ))
+                return ACPWireCodec.jsonValue(httpServer)
+            }
+            // 非 http 类型保持既有域契约允许的原始对象编码。
+            return .object([
+                "type": .string(server.type),
+                "name": .string(server.name),
+                "url": .string(server.url),
+                "headers": .array(sortedHeaders.map { header in
+                    .object([
+                        "name": .string(header.key),
+                        "value": .string(header.value)
+                    ])
+                })
+            ])
         }
-        let result = try await requestResult(
-            method: "session/new",
-            params: [
-                "cwd": cwd,
-                "mcpServers": serverValues
-            ]
-        )
-        guard let dict = result as? [String: Any],
-              let sessionID = dict["sessionId"] as? String,
+        let params: JsonValue = .object([
+            "cwd": .string(cwd),
+            "mcpServers": .array(serverValues)
+        ])
+        let result = try await requestResult(method: "session/new", params: params)
+        guard let resultObject = result.objectValue,
+              let sessionID = resultObject["sessionId"]?.stringValue,
               !sessionID.isEmpty else {
             throw protocolFailureNow("session/new 响应缺少 sessionId")
         }
         currentSessionID = sessionID
+        subagentOwnership.setRootSessionID(sessionID)
+        let dict = ACPWireCodec.foundationObject(from: result) as? [String: Any] ?? [:]
         let modesDict = dict["modes"] as? [String: Any]
         let modeObserved: AgentObservedInfo?
         if ACPModeConfigurationParser.allowsModeConfigurationParsing(policy: permissionModePolicy),
@@ -120,17 +135,21 @@ extension ACPAgentSession {
 
     /// ACP `session/set_config_option`：切换当前会话模型（仅本次会话生效）。
     public func setSessionModel(sessionID: String, modelID: String) async throws {
+        let request = SetSessionConfigOptionRequest(
+            sessionId: SessionId(value: sessionID),
+            configId: SessionConfigId(value: modelConfigID),
+            value: .string(modelID)
+        )
         let result = try await requestResult(
             method: "session/set_config_option",
-            params: [
-                "sessionId": sessionID,
-                "configId": modelConfigID,
-                "value": modelID
-            ],
+            params: ACPWireCodec.jsonValue(request),
             rpcErrorCode: .modelUnavailable
         )
         let expectedModelID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let dict = result as? [String: Any],
+        let dict = result.objectValue.flatMap {
+            ACPWireCodec.foundationObject(from: .object($0)) as? [String: Any]
+        }
+        guard let dict,
               let modelInfo = ACPModeConfigurationParser.parseModelConfig(dict) else {
             throw GatewayError(
                 code: .modelUnavailable,
@@ -183,32 +202,29 @@ extension ACPAgentSession {
             )
         }
         let method: String
-        let result: Any
+        let params: JsonValue
         if let configID = configuration.configID, !configID.isEmpty {
             method = "session/set_config_option"
-            result = try await requestResult(
-                method: method,
-                params: [
-                    "sessionId": sessionID,
-                    "configId": configID,
-                    "value": selected.id
-                ],
-                rpcErrorCode: .permissionModeUnavailable
-            )
+            params = ACPWireCodec.jsonValue(SetSessionConfigOptionRequest(
+                sessionId: SessionId(value: sessionID),
+                configId: SessionConfigId(value: configID),
+                value: .string(selected.id)
+            ))
         } else {
             method = "session/set_mode"
-            result = try await requestResult(
-                method: method,
-                params: [
-                    "sessionId": sessionID,
-                    "modeId": selected.id
-                ],
-                rpcErrorCode: .permissionModeUnavailable
-            )
+            params = ACPWireCodec.jsonValue(SetSessionModeRequest(
+                sessionId: SessionId(value: sessionID),
+                modeId: SessionModeId(value: selected.id)
+            ))
         }
+        let result = try await requestResult(
+            method: method,
+            params: params,
+            rpcErrorCode: .permissionModeUnavailable
+        )
         let expectedConfigID = configuration.configID ?? policy.configID
         let responseConfig = try ACPModeConfigurationParser.validateModeSwitchResponse(
-            result: result,
+            result: ACPWireCodec.foundationObject(from: result),
             method: method,
             expectedConfigID: expectedConfigID,
             expectedModeID: selected.id
@@ -242,20 +258,15 @@ extension ACPAgentSession {
     /// - Returns: 包含 Agent 返回的 `stopReason` 的结果。
     /// - Throws: 响应缺少 `stopReason` 时抛出 `.protocolError`；传输/协议失败时抛出对应 `GatewayError`。
     public func prompt(sessionID: String, text: String) async throws -> PromptOutcome {
+        let request = PromptRequest(
+            sessionId: SessionId(value: sessionID),
+            prompt: [.text(TextContent(text: text))]
+        )
         let result = try await requestResult(
             method: "session/prompt",
-            params: [
-                "sessionId": sessionID,
-                "prompt": [
-                    [
-                        "type": "text",
-                        "text": text
-                    ]
-                ]
-            ]
+            params: ACPWireCodec.jsonValue(request)
         )
-        guard let dict = result as? [String: Any],
-              let stopReason = dict["stopReason"] as? String else {
+        guard let stopReason = result.objectValue?["stopReason"]?.stringValue else {
             throw protocolFailureNow("session/prompt 响应缺少 stopReason")
         }
         return PromptOutcome(stopReason: stopReason)
@@ -270,19 +281,19 @@ extension ACPAgentSession {
         guard let originalID = pendingPermissionIDs.removeValue(forKey: permissionID) else {
             return
         }
-        let outcome: [String: Any]
+        let outcome: RequestPermissionOutcome
         switch resolution {
         case .selected(let optionId):
-            outcome = ["outcome": "selected", "optionId": optionId]
+            outcome = .selected(PermissionOptionId(value: optionId))
         case .cancelled:
-            outcome = ["outcome": "cancelled"]
+            outcome = .cancelled
         }
-        let frame: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": originalID.rawValue,
-            "result": ["outcome": outcome]
-        ]
-        _ = writeFrameLocked(frame)
+        let response = RequestPermissionResponse(outcome: outcome)
+        let frame = ACPWireCodec.encodeResponse(
+            id: originalID,
+            result: ACPWireCodec.jsonValue(response)
+        )
+        _ = thenWriteFrameLocked(frame)
     }
 
     /// 标记调用已取消，并尽力发送 `session/cancel` 通知。
@@ -290,10 +301,20 @@ extension ACPAgentSession {
     public func cancel(sessionID: String) async {
         cancelRequested = true
         guard !processExited, protocolFailure == nil, !stdinClosed else { return }
-        _ = writeFrameLocked([
-            "jsonrpc": "2.0",
-            "method": "session/cancel",
-            "params": ["sessionId": sessionID]
-        ])
+        _ = sendCancelNotificationLocked(sessionID: sessionID)
+    }
+
+    /// 仅取消指定子代理会话：不设置根取消标志、不结束事件流、不改变根调用状态。
+    public func cancelSubagent(sessionID: String) async {
+        guard !processExited, protocolFailure == nil, !stdinClosed else { return }
+        _ = sendCancelNotificationLocked(sessionID: sessionID)
+    }
+
+    private func sendCancelNotificationLocked(sessionID: String) -> Bool {
+        let params = ACPWireCodec.jsonValue(
+            CancelNotification(sessionId: SessionId(value: sessionID))
+        )
+        let frame = ACPWireCodec.encodeNotification(method: "session/cancel", params: params)
+        return thenWriteFrameLocked(frame)
     }
 }

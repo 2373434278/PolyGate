@@ -313,6 +313,26 @@ public actor InvocationCoordinator {
         await requestCancel(invocationID: invocationID, reason: .userCancelled)
     }
 
+    /// 取消已声明支持取消的子代理会话：先结束该子会话的待决权限，再发送 `session/cancel`。
+    /// 不修改根调用的取消/终态状态，不结束根事件流；调用已终态、正在取消/收尾或记录不支持取消时为空操作。
+    public func cancelSubagent(invocationID: String, sessionID: String) async {
+        guard let inv = active[invocationID],
+              !inv.snapshot.state.isTerminal,
+              !inv.finalizing,
+              !inv.cancelling,
+              inv.cancelReason == nil,
+              let record = inv.subagents[sessionID],
+              record.capabilities?.canCancel == true else { return }
+        await cancelPendingPermissions(for: invocationID, sessionID: sessionID)
+        guard let current = active[invocationID],
+              !current.snapshot.state.isTerminal,
+              !current.finalizing,
+              !current.cancelling,
+              current.cancelReason == nil,
+              let session = current.session else { return }
+        await session.cancelSubagent(sessionID: sessionID)
+    }
+
     /// 清除没有任何活动后代的终态根树；返回被删除的全部调用 id（根 + 后代）并发布 `.cleared`。
     @discardableResult
     public func clearFinished() async -> Set<String> {

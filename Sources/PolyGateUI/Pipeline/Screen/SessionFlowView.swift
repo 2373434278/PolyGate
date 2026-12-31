@@ -33,7 +33,7 @@ enum SessionFilter: String, CaseIterable, Identifiable {
     func matches(_ kind: SessionItemKind) -> Bool {
         switch self {
         case .all: return true
-        case .messages: return kind == .userPrompt || kind == .message
+        case .messages: return kind == .userPrompt || kind == .message || kind == .sessionMessage
         case .thoughts: return kind == .thought
         case .tools: return kind == .tool
         case .plans: return kind == .plan
@@ -65,9 +65,9 @@ struct SessionFlowView: View {
     /// 工具条目显式展开/收起覆盖值；缺省展开策略由工具状态决定。
     @State var expandedTools: [String: Bool] = [:]
 
-    /// 当前调用的会话条目；无细分上报时回退为 prompt 与最终输出两项。
+    /// 根会话的会话条目；无细分上报时回退为 prompt 与最终输出两项。
     private var items: [SessionItem] {
-        let existing = model.sessionItems(for: snapshot.id)
+        let existing = model.sessionItems(for: snapshot.id).filter { $0.sessionID == nil }
         if !existing.isEmpty { return existing }
         // 兜底：某些 Agent 未上报细分 update 时，至少展示 prompt 与最终输出
         var fallback = [
@@ -123,6 +123,10 @@ struct SessionFlowView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         metaDisclosure
+                        let subagents = model.subagents(for: snapshot.id)
+                        if !subagents.isEmpty {
+                            subagentSection(subagents, childMap: childMap)
+                        }
                         if rawMode {
                             rawTextBlock(all)
                         } else if shown.isEmpty {
@@ -209,7 +213,7 @@ struct SessionFlowView: View {
     private func countFor(_ filter: SessionFilter, counts: [SessionItemKind: Int], total: Int) -> Int? {
         switch filter {
         case .all: return total
-        case .messages: return (counts[.message] ?? 0) + (counts[.userPrompt] ?? 0)
+        case .messages: return (counts[.message] ?? 0) + (counts[.userPrompt] ?? 0) + (counts[.sessionMessage] ?? 0)
         case .thoughts: return counts[.thought] ?? 0
         case .tools: return counts[.tool] ?? 0
         case .plans: return counts[.plan] ?? 0
@@ -286,6 +290,7 @@ struct SessionFlowView: View {
                 let resolution = item.permissionResolution?.displayText ?? PGI18n.t("waiting_for_selection")
                 return PGI18n.t("权限: \(item.text) → \(resolution)")
             case .notice: return PGI18n.t("通知: \(item.text)")
+            case .sessionMessage: return PGI18n.t("会话消息:\n\(item.text)")
             }
         }.joined(separator: "\n\n————\n\n")
         return PGCodeBlock(text: plain.isEmpty ? PGI18n.t("empty") : plain, maxHeight: nil, onCopy: { value in
@@ -327,7 +332,76 @@ struct SessionFlowView: View {
             permissionItemCard(item)
         case .notice:
             noticeCard(item)
+        case .sessionMessage:
+            sessionMessageCard(item)
         }
+    }
+
+    /// 子代理区：不受会话过滤器影响，按父子深度缩进展示记录及其子会话条目。
+    @ViewBuilder
+    private func subagentSection(_ records: [SubagentSessionRecord], childMap: [String: String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(PGI18n.t("subagent_section_title"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(PGTheme.muted)
+            ForEach(SubagentPresentation.rows(from: records)) { row in
+                subagentRow(row, childMap: childMap)
+            }
+        }
+    }
+
+    /// 单个子代理卡片：标题/状态/取消按钮、描述与用量，以及归属于该子会话的消息/思考/工具/计划等条目。
+    @ViewBuilder
+    private func subagentRow(_ row: SubagentRow, childMap: [String: String]) -> some View {
+        let record = row.record
+        let terminal = snapshot.isTerminal
+        let childItems = model.subagentItems(for: snapshot.id, sessionID: record.id)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(record.title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(PGTheme.ink)
+                Text(SubagentPresentation.stateText(for: record, invocationIsTerminal: terminal))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PGTheme.muted)
+                Spacer()
+                if SubagentPresentation.canCancel(record, invocationIsTerminal: terminal) {
+                    Button(PGI18n.t("subagent_cancel")) {
+                        Task { await model.cancelSubagent(invocationID: snapshot.id, sessionID: record.id) }
+                    }
+                    .buttonStyle(PGSoftButtonStyle(compact: true))
+                }
+            }
+            if let description = record.description, !description.isEmpty {
+                Text(description)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(PGTheme.softCaption)
+            }
+            if let usage = record.contextUsage {
+                let prefix = usage.model.flatMap { $0.isEmpty ? nil : $0 }.map { "\($0) · " } ?? ""
+                Text("\(prefix)\(PGI18n.t("subagent_context")) \(usage.used)/\(usage.size)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(PGTheme.faint)
+            }
+            if !childItems.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(childItems) { item in
+                        sessionItemView(item, childMap: childMap)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(PGTheme.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(PGTheme.border, lineWidth: 1)
+        )
+        .padding(.leading, CGFloat(row.depth) * 14)
     }
 }
 
