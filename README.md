@@ -311,7 +311,7 @@ swift run -c release PolyGate
 | Target | 类型 | 依赖 | 职责 |
 | --- | --- | --- | --- |
 | `PolyGateDomain` | Library | — | 纯领域模型与契约：`GatewayError`、`GatewayConfig`、`GatewayLimits`、`ProtocolFrame`、`InvocationState`、`AgentConfig`、`AgentObservedInfo`、`Permission`、`PermissionModePolicy`、`MCPToolContracts` 等 |
-| `PolyGateCore` | Library | `PolyGateDomain` | 用例编排与端口：`InvocationCoordinator`（生命周期、运行、模型切换、权限）、`InvokeAgent` 调用链、`AgentObservationProbeRunner`、`PermissionBroker`、`TokenVault`、`EventBus`、`AgentFileStore`、`Ports` 协议（`AgentSession`、`ModelConfigurableSession`、`PermissionApprovalModeConfigurable` 等） |
+| `PolyGateCore` | Library | `PolyGateDomain` | 用例编排与端口：`InvocationCoordinator`（生命周期、运行、模型切换、权限）、`InvokeAgent` 调用链、`AgentObservationProbeRunner`、`PermissionBroker`、`TokenVault`、`EventBus`、`AgentFileStore`、`Ports` 协议（`AgentSession`、`ModelConfigurableSession`、`ApprovalModeConfigurable` 等） |
 | `ACPModel` | Library（vendored，`Vendor/ACPModel/Sources`） | `Collections`（`swift-collections`） | ACP v1 JSON-RPC 与 session 更新 DTO 类型及 Codable 语义；不包含 SDK 的 `Protocol`/`ClientConnection`/`StdioTransport` |
 | `PolyGateAdapters` | Library | `PolyGateDomain`、`PolyGateCore`、`ACPModel`、MCP、Hummingbird | 外部适配：ACP 会话与协议帧解析、JSON 配置与 Agent 注册表、MCP Server/工具/入口鉴权、网关宿主与探测、资源库在线抓取与源码构建、系统 Agent 探测 |
 | `PolyGateUI` | Library | `PolyGateDomain`、`PolyGateCore` | SwiftUI 界面与状态：`AppModel`、`RootView`、实时管道、Agents、联网资源库、设置、双语本地化、主题、资源包 `AgentIcons` 与 `i18n` |
@@ -362,7 +362,7 @@ PolyGate/
 │   ├── PolyGateCore/              # 用例编排与端口抽象
 │   │   ├── Invocation/            # InvocationCoordinator(+Run/+Lifecycle/+ModelSwitch/+Permissions)、InvokeAgent、端口/运行时/格式化、AgentObservationProbeRunner
 │   │   ├── Library/               # LibraryPorts
-│   │   ├── Ports/                 # Ports.swift：AgentSession、ModelConfigurableSession、PermissionApprovalModeConfigurable、AgentObservationProbing、ProtocolFrameReporting、AgentRegistry、TokenVaulting、PermissionResolving、GatewayHost 端口
+│   │   ├── Ports/                 # Ports.swift：AgentSession、ModelConfigurableSession、ApprovalModeConfigurable、AgentObservationProbing、ProtocolFrameReporting、AgentRegistry、TokenVaulting、PermissionResolving、GatewayHost 端口
 │   │   └── Services/              # AgentFileStore、EventBus、PermissionBroker、TokenVault
 │   ├── PolyGateAdapters/          # 外部系统适配与基础设施
 │   │   ├── ACP/

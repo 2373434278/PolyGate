@@ -345,6 +345,15 @@ final class EnglishCatalog: @unchecked Sendable {
         if let m = captures(#"^cwd：(.+)$"#, trimmed) {
             return "cwd: " + (m[1] == "(继承)" ? "(inherited)" : m[1])
         }
+        if trimmed == "权限模式：沿用 Agent 默认（未切换）" {
+            return "Approval mode: inherit Agent default (no switch)"
+        }
+        if let m = captures(#"^权限模式：mode = (.+)（手动审批）$"#, trimmed) {
+            return "Approval mode: mode = " + m[1] + " (manual approval)"
+        }
+        if let m = captures(#"^权限模式：mode = (.+)（自定义）$"#, trimmed) {
+            return "Approval mode: mode = " + m[1] + " (custom)"
+        }
         if let m = captures(#"^将创建 Invocation（深度 (\d+)），启动独立子进程(.*)$"#, trimmed) {
             var tail = m[2]
             tail = tail.replacingOccurrences(of: " · 模型 未上报 · 沿用 Agent 默认配置", with: " · model not reported · using Agent default configuration")

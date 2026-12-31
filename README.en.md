@@ -310,7 +310,7 @@ The project is a single Swift Package (`Package.swift`, `swift-tools-version: 6.
 | Target | Type | Dependencies | Responsibility |
 | --- | --- | --- | --- |
 | `PolyGateDomain` | Library | — | Pure domain models and contracts: `GatewayError`, `GatewayConfig`, `GatewayLimits`, `ProtocolFrame`, `InvocationState`, `AgentConfig`, `AgentObservedInfo`, `Permission`, `PermissionModePolicy`, `MCPToolContracts`, etc. |
-| `PolyGateCore` | Library | `PolyGateDomain` | Use-case orchestration and ports: `InvocationCoordinator` (lifecycle, run, model switch, permissions), `InvokeAgent` chain, `AgentObservationProbeRunner`, `PermissionBroker`, `TokenVault`, `EventBus`, `AgentFileStore`, and `Ports` protocols (`AgentSession`, `ModelConfigurableSession`, `PermissionApprovalModeConfigurable`, etc.) |
+| `PolyGateCore` | Library | `PolyGateDomain` | Use-case orchestration and ports: `InvocationCoordinator` (lifecycle, run, model switch, permissions), `InvokeAgent` chain, `AgentObservationProbeRunner`, `PermissionBroker`, `TokenVault`, `EventBus`, `AgentFileStore`, and `Ports` protocols (`AgentSession`, `ModelConfigurableSession`, `ApprovalModeConfigurable`, etc.) |
 | `ACPModel` | Library (vendored, `Vendor/ACPModel/Sources`) | `Collections` (`swift-collections`) | ACP v1 JSON-RPC and session-update DTO types and Codable semantics; excludes the SDK's `Protocol`/`ClientConnection`/`StdioTransport` |
 | `PolyGateAdapters` | Library | `PolyGateDomain`, `PolyGateCore`, `ACPModel`, MCP, Hummingbird | External adapters: ACP session/protocol-frame parsing, JSON config and Agent registry, MCP server/tools/ingress auth, gateway host and probes, online library fetching and source-build installation, system Agent probing |
 | `PolyGateUI` | Library | `PolyGateDomain`, `PolyGateCore` | SwiftUI interface and state: `AppModel`, `RootView`, live pipeline, Agents, online library, settings, bilingual localization, theme, and resource bundles `AgentIcons` and `i18n` |
@@ -361,7 +361,7 @@ PolyGate/
 │   ├── PolyGateCore/              # Use-case orchestration and port abstractions
 │   │   ├── Invocation/            # InvocationCoordinator(+Run/+Lifecycle/+ModelSwitch/+Permissions), InvokeAgent, ports/runtime/formatting, AgentObservationProbeRunner
 │   │   ├── Library/               # LibraryPorts
-│   │   ├── Ports/                 # Ports.swift: AgentSession, ModelConfigurableSession, PermissionApprovalModeConfigurable, AgentObservationProbing, ProtocolFrameReporting, AgentRegistry, TokenVaulting, PermissionResolving, GatewayHost ports
+│   │   ├── Ports/                 # Ports.swift: AgentSession, ModelConfigurableSession, ApprovalModeConfigurable, AgentObservationProbing, ProtocolFrameReporting, AgentRegistry, TokenVaulting, PermissionResolving, GatewayHost ports
 │   │   └── Services/              # AgentFileStore, EventBus, PermissionBroker, TokenVault
 │   ├── PolyGateAdapters/          # External system adapters and infrastructure
 │   │   ├── ACP/

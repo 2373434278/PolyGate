@@ -32,13 +32,13 @@ struct AgentEditorSheet: View {
             _selectedIcon = State(initialValue: agent.icon)
             switch agent.approvalMode {
             case .manual:
-                _approvalChoice = State(initialValue: "manual")
+                _approvalChoice = State(initialValue: ApprovalMode.manual.rawValue)
                 _customModeID = State(initialValue: "")
             case .agentDefault:
-                _approvalChoice = State(initialValue: "agent-default")
+                _approvalChoice = State(initialValue: ApprovalMode.agentDefault.rawValue)
                 _customModeID = State(initialValue: "")
             case .mode(let modeID):
-                _approvalChoice = State(initialValue: "custom")
+                _approvalChoice = State(initialValue: Self.customModeChoice)
                 _customModeID = State(initialValue: modeID)
             }
         } else {
@@ -88,30 +88,31 @@ struct AgentEditorSheet: View {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// 自定义模式 ID 选项在 Picker 与表单状态中使用的标识；其余选项直接复用 `ApprovalMode.rawValue`。
+    private static let customModeChoice = "custom"
+
     /// 表单当前选中的审批模式预览值；自定义模式未填写 id 时展示占位前缀。
     private var previewApprovalMode: String {
-        switch approvalChoice {
-        case "agent-default":
+        if approvalChoice == ApprovalMode.agentDefault.rawValue {
             return ApprovalMode.agentDefault.rawValue
-        case "custom":
+        }
+        if approvalChoice == Self.customModeChoice {
             let trimmed = customModeID.trimmingCharacters(in: .whitespacesAndNewlines)
             return ApprovalMode.mode(trimmed).rawValue
-        default:
-            return ApprovalMode.manual.rawValue
         }
+        return ApprovalMode.manual.rawValue
     }
 
     /// 将表单选择解析为可持久化的审批模式；自定义模式 id 为空时返回 nil 以提示补全。
     private var selectedApprovalMode: ApprovalMode? {
-        switch approvalChoice {
-        case "agent-default":
+        if approvalChoice == ApprovalMode.agentDefault.rawValue {
             return .agentDefault
-        case "custom":
+        }
+        if approvalChoice == Self.customModeChoice {
             let trimmed = customModeID.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : .mode(trimmed)
-        default:
-            return .manual
         }
+        return .manual
     }
 
     /// 编辑模式下按 key 排序展示脱敏后的环境变量文本；无环境变量时显示本地化空态文案。
@@ -209,12 +210,12 @@ struct AgentEditorSheet: View {
                                 Picker("", selection: $approvalChoice) {
                                     Text(PGI18n.t("approval_mode_manual")).tag(ApprovalMode.manual.rawValue)
                                     Text(PGI18n.t("approval_mode_agent_default")).tag(ApprovalMode.agentDefault.rawValue)
-                                    Text(PGI18n.t("approval_mode_custom")).tag("custom")
+                                    Text(PGI18n.t("approval_mode_custom")).tag(Self.customModeChoice)
                                 }
                                 .labelsHidden()
                                 .pickerStyle(.menu)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                if approvalChoice == "custom" {
+                                if approvalChoice == Self.customModeChoice {
                                     TextField(PGI18n.t("approval_mode_id_placeholder"), text: $customModeID)
                                         .textFieldStyle(.plain)
                                         .font(.system(size: 12, design: .monospaced))

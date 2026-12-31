@@ -207,7 +207,7 @@ extension InvocationCoordinator {
                 guard let appliedModeID = try await approvalConfigurable.applyApprovalMode(
                     sessionID: sessionID,
                     selection: .mode(requestedModeID)
-                ) else {
+                ), !appliedModeID.isEmpty else {
                     throw GatewayError(
                         code: .permissionModeUnavailable,
                         message: "切换审批模式失败：目标 Agent 未返回生效的模式"

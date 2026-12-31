@@ -268,7 +268,7 @@ struct InvokeSheet: View {
                         .foregroundStyle(PGTheme.softCaption)
                         .lineLimit(1)
                         .animation(PGMotion.fade, value: draft.modelId)
-                    Text(PGI18n.t("权限模式：\(approvalModeSummary)"))
+                    Text(PGI18n.pick("权限模式：", "Approval mode: ") + approvalModeSummary)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(PGTheme.softCaption)
                         .lineLimit(1)
