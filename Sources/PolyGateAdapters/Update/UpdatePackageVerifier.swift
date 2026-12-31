@@ -9,7 +9,6 @@ public struct UpdatePackageVerifier: Sendable {
     private static let dittoPath = "/usr/bin/ditto"
     private static let lipoPath = "/usr/bin/lipo"
     private static let codesignPath = "/usr/bin/codesign"
-    private static let bundleIdentifier = "dev.polygate.app"
     private static let appBundleName = "PolyGate.app"
 
     /// 创建校验器（无状态）。
@@ -94,7 +93,7 @@ public struct UpdatePackageVerifier: Sendable {
             throw AppUpdateError.invalidPackage("Info.plist 顶层不是字典")
         }
         guard let bundleID = plist["CFBundleIdentifier"] as? String,
-              bundleID == Self.bundleIdentifier else {
+              bundleID == PolyGateAppIdentity.bundleIdentifier else {
             throw AppUpdateError.invalidPackage("CFBundleIdentifier 不匹配")
         }
         guard let versionString = plist["CFBundleShortVersionString"] as? String,
@@ -148,6 +147,9 @@ public struct UpdatePackageVerifier: Sendable {
         let architectures = lipo.output
             .split(whereSeparator: { $0.isWhitespace })
             .map(String.init)
+        guard !architectures.isEmpty else {
+            throw AppUpdateError.io("lipo 未输出可执行文件架构")
+        }
         guard let requiredArchitecture = Self.currentArchitecture,
               architectures.contains(requiredArchitecture) else {
             let found = architectures.joined(separator: ", ")
@@ -206,6 +208,10 @@ public struct UpdatePackageVerifier: Sendable {
         process.standardInput = FileHandle.nullDevice
         let box = OutputBox()
         let eof = DispatchSemaphore(value: 0)
+        let exitSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitSemaphore.signal()
+        }
         let captureHandle: FileHandle?
         if captureOutput {
             let outputPipe = Pipe()
@@ -247,6 +253,7 @@ public struct UpdatePackageVerifier: Sendable {
                         timeout: timeout,
                         outputBox: box,
                         eof: eof,
+                        exitSemaphore: exitSemaphore,
                         captureHandle: captureHandle,
                         executable: executable
                     )
@@ -264,32 +271,31 @@ public struct UpdatePackageVerifier: Sendable {
         timeout: Duration,
         outputBox: OutputBox,
         eof: DispatchSemaphore,
+        exitSemaphore: DispatchSemaphore,
         captureHandle: FileHandle?,
         executable: String
     ) {
         let deadline = ContinuousClock.now + timeout
         var cancelled = false
         var timedOut = false
-        while process.isRunning {
-            if state.isCancellationRequested {
-                cancelled = true
-                break
-            }
-            if ContinuousClock.now >= deadline {
-                timedOut = true
-                break
-            }
-            usleep(20_000)
-        }
-        if cancelled || timedOut {
+        let exited = waitForExit(
+            exitSemaphore: exitSemaphore,
+            state: state,
+            deadline: deadline,
+            cancelled: &cancelled,
+            timedOut: &timedOut
+        )
+        if !exited {
             terminate(process)
+            // 终止后等待 terminationHandler 信号；极端情况下不无限阻塞续体恢复。
+            _ = exitSemaphore.wait(timeout: .now() + .seconds(2))
         }
-        process.waitUntilExit()
         if !cancelled && state.isCancellationRequested {
             cancelled = true
         }
         if let captureHandle {
-            _ = eof.wait(timeout: .now() + .milliseconds(250))
+            // 子进程已退出；确定性等待管道 EOF，避免固定短超时在负载下截断输出。
+            eof.wait()
             captureHandle.readabilityHandler = nil
             try? captureHandle.close()
         }
@@ -304,6 +310,30 @@ public struct UpdatePackageVerifier: Sendable {
                 output: String(decoding: outputBox.snapshot(), as: UTF8.self)
             )
             state.resume(.success(outcome))
+        }
+    }
+
+    /// 轮询等待子进程退出信号；返回是否在超时/取消前正常退出，并记录超时或取消原因。
+    private static func waitForExit(
+        exitSemaphore: DispatchSemaphore,
+        state: ProcessRunState,
+        deadline: ContinuousClock.Instant,
+        cancelled: inout Bool,
+        timedOut: inout Bool
+    ) -> Bool {
+        while true {
+            if exitSemaphore.wait(timeout: .now()) == .success {
+                return true
+            }
+            if state.isCancellationRequested {
+                cancelled = true
+                return false
+            }
+            if ContinuousClock.now >= deadline {
+                timedOut = true
+                return false
+            }
+            usleep(20_000)
         }
     }
 

@@ -25,15 +25,15 @@ public actor GitHubAppUpdater: AppUpdateServicing {
     ///   - session: 注入的 URLSession（测试可用 URLProtocol 桩）；省略时使用默认 ephemeral 配置。
     public init(dataDirectory: URL, bundle: Bundle = .main, session: URLSession? = nil) {
         let workspace = UpdateWorkspace(dataDirectory: dataDirectory)
-        self.workspace = workspace
-        self.targetAppURL = bundle.bundleURL
         let resolvedBundleURL = bundle.bundleURL.resolvingSymlinksInPath()
+        self.workspace = workspace
+        self.targetAppURL = resolvedBundleURL
         let fm = FileManager.default
         let version = (bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
             .flatMap(AppVersion.init)
         let executableURL = bundle.executableURL
         let metadataValid = resolvedBundleURL.pathExtension.lowercased() == "app"
-            && bundle.bundleIdentifier == "dev.polygate.app"
+            && bundle.bundleIdentifier == PolyGateAppIdentity.bundleIdentifier
             && executableURL.map { fm.isExecutableFile(atPath: $0.path) } == true
             && version != nil
         if metadataValid, let version {

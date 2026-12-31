@@ -46,6 +46,8 @@ final class AppContainer {
     private var isSwitchingRuntime = false
     /// 更新安装流程是否已持有协调器准入闸门；仅在持有时才允许释放。
     private var updateInstallGateHeld = false
+    /// 当前生效的更新安装租约弱引用；调用方丢弃结果时租约自动归还闸门。
+    private weak var activeInstallLease: UpdateInstallLease?
     /// 首次 bootstrap 尚未结束（含损坏配置恢复前）时为 true，更新安装闸门返回 false。
     private var isBootstrapping = true
     /// 配置目录变化监听器；首次启动或恢复成功后创建。
@@ -83,9 +85,6 @@ final class AppContainer {
         self.appModel = model
         model.updateInstallGate = { [weak self] in
             await self?.canInstallUpdateNow() ?? .blocked
-        }
-        model.updateInstallReleaseGate = { [weak self] in
-            await self?.releaseUpdateInstallGate()
         }
         AppDelegate.setAppearanceHandler { [weak model] in
             model?.applyStoredAppearanceToApplication()
@@ -132,15 +131,22 @@ final class AppContainer {
     }
 
     /// 查询安全退出并安装更新的可用性：引导中或切换中返回 `.busy`；
-    /// 已无运行时且存在未恢复致命横幅返回 `.blocked`；有运行时则先独占运行时切换语义，
-    /// 再关闭新调用准入并确认无活动/预占调用。
+    /// 已无运行时且存在未恢复致命横幅返回 `.blocked`；否则取得准入闸门并返回携带租约的 `.available`。
+    /// 调用方必须持有租约并在失败/取消时释放；丢弃租约会自动归还。
     private func canInstallUpdateNow() async -> UpdateInstallAvailability {
         guard !isBootstrapping else { return .busy }
         if updateInstallGateHeld {
-            return .available
+            guard let activeInstallLease else { return .busy }
+            return .available(activeInstallLease)
         }
         guard !isSwitchingRuntime else { return .busy }
-        guard let runtime else { return appModel.fatalBanner == nil ? .available : .blocked }
+        guard let runtime else {
+            guard appModel.fatalBanner == nil else { return .blocked }
+            // 启动失败且无未恢复横幅时没有活动调用；仍记录占用状态并发出租约，
+            // 使 `.available` 始终表示调用方持有可归还的闸门。
+            isSwitchingRuntime = true
+            return acquireInstallLease()
+        }
         // 先占用运行时段，await 期间其他切换入口会被 isSwitchingRuntime 拒绝。
         isSwitchingRuntime = true
         let usage = await runtime.coordinator.concurrencyUsage()
@@ -154,16 +160,28 @@ final class AppContainer {
             isSwitchingRuntime = false
             return .busy
         }
-        updateInstallGateHeld = true
-        return .available
+        return acquireInstallLease()
     }
 
-    /// 安装未能完成或取消时恢复运行时准入与切换权限。
+    /// 创建本次安装的唯一准入租约并标记闸门已持有；容器只弱引用租约，调用方丢弃结果时自动归还。
+    private func acquireInstallLease() -> UpdateInstallAvailability {
+        let lease = UpdateInstallLease { [weak self] in
+            guard let self else { return }
+            await self.releaseUpdateInstallGate()
+        }
+        activeInstallLease = lease
+        updateInstallGateHeld = true
+        return .available(lease)
+    }
+
+    /// 安装未能完成、取消或租约被丢弃时恢复运行时准入与切换权限。
     private func releaseUpdateInstallGate() async {
         guard updateInstallGateHeld else { return }
         updateInstallGateHeld = false
-        if let runtime {
-            await runtime.coordinator.endRuntimeSwitch()
+        activeInstallLease = nil
+        let heldRuntime = runtime
+        if let heldRuntime {
+            await heldRuntime.coordinator.endRuntimeSwitch()
         }
         isSwitchingRuntime = false
         scheduleConfigSyncCheck()

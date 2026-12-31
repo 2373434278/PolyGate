@@ -4,32 +4,81 @@ import PolyGateCore
 import PolyGateDomain
 @testable import PolyGateUI
 
-/// 可手动控制可用性（开合或阻塞）的测试闸门。
+/// 可手动控制可用性（开合或阻塞）并通过租约记录释放的测试闸门。
 final class UpdateTestGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var decision: UpdateInstallAvailability
-
-    init(isOpen: Bool) {
-        self.decision = isOpen ? .available : .busy
+    private enum Mode: Sendable {
+        case open
+        case busy
+        case blocked
     }
 
+    private let lock = NSLock()
+    private var mode: Mode
+    /// 只弱引用当前租约；调用方丢弃租约时租约自动释放并清理。
+    private weak var currentLease: UpdateInstallLease?
+    private var releaseCountValue = 0
+
+    init(isOpen: Bool) {
+        self.mode = isOpen ? .open : .busy
+    }
+
+    /// 返回当前可用性；开启时创建（或复用仍存活的）安装租约。
     var availability: UpdateInstallAvailability {
         lock.lock()
         defer { lock.unlock() }
-        return decision
+        switch mode {
+        case .busy:
+            return .busy
+        case .blocked:
+            return .blocked
+        case .open:
+            if let currentLease {
+                return .available(currentLease)
+            }
+            let lease = UpdateInstallLease { [weak self] in
+                guard let self else { return }
+                self.noteLeaseRelease()
+            }
+            currentLease = lease
+            return .available(lease)
+        }
     }
 
-    var isOpen: Bool {
-        availability == .available
+    /// 已记录的租约释放次数。
+    var releaseCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return releaseCountValue
     }
 
     func set(isOpen: Bool) {
-        setAvailability(isOpen ? .available : .busy)
+        lock.lock()
+        mode = isOpen ? .open : .busy
+        if !isOpen {
+            currentLease = nil
+        }
+        lock.unlock()
     }
 
     func setAvailability(_ newValue: UpdateInstallAvailability) {
         lock.lock()
-        decision = newValue
+        switch newValue {
+        case .available:
+            mode = .open
+        case .busy:
+            mode = .busy
+            currentLease = nil
+        case .blocked:
+            mode = .blocked
+            currentLease = nil
+        }
+        lock.unlock()
+    }
+
+    private func noteLeaseRelease() {
+        lock.lock()
+        releaseCountValue += 1
+        currentLease = nil
         lock.unlock()
     }
 }

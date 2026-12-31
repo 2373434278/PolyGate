@@ -31,10 +31,10 @@ public enum UpdateState: Equatable, Sendable {
     case unsupported(UpdateInstallSupport)
 }
 
-/// 安装闸门查询结果：可立即安装、暂时忙或当前启动状态无法安装。
-public enum UpdateInstallAvailability: Sendable, Equatable {
-    /// 可安全退出并安装（无引导、无运行时切换、无活动/预占调用）。
-    case available
+/// 安装闸门查询结果：可立即安装（携带准入租约）、暂时忙或当前启动状态无法安装。
+public enum UpdateInstallAvailability: Sendable {
+    /// 可安全退出并安装（无引导、无运行时切换、无活动/预占调用）；携带必须归还的准入租约。
+    case available(UpdateInstallLease)
     /// 暂时不可安装（引导中、运行时切换或存在活动/预占调用），稍后可重试。
     case busy
     /// 当前启动配置异常等状态导致本次运行无法安装更新。
@@ -70,7 +70,6 @@ public final class UpdateController {
     @ObservationIgnored private let service: any AppUpdateServicing
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let canInstallNow: @MainActor @Sendable () async -> UpdateInstallAvailability
-    @ObservationIgnored private let releaseInstallGate: @MainActor @Sendable () async -> Void
     @ObservationIgnored private let requestRelaunch: @MainActor @Sendable () -> Void
     @ObservationIgnored private let showToast: @MainActor @Sendable (String, ToastKind) -> Void
     @ObservationIgnored private let initialCheckDelay: Duration
@@ -92,16 +91,15 @@ public final class UpdateController {
     @ObservationIgnored private var blockedFailure: UpdateInstallFailure?
     /// `start()` 只执行一次。
     @ObservationIgnored private var didStart = false
-    /// 本次流程是否已通过安装闸门关闭了新调用准入。
-    @ObservationIgnored private var installGateAcquired = false
+    /// 本次流程从安装闸门取得的准入租约；失败/取消时归还，成功后随进程退出。
+    @ObservationIgnored private var installLease: UpdateInstallLease?
 
     /// 创建控制器。
     /// - Parameters:
     ///   - service: 更新服务（生产为 `GitHubAppUpdater`；测试注入 fake）。
     ///   - defaults: 持久化自动开关的 UserDefaults。
-    ///   - canInstallNow: 查询当前安装闸门可用性（可安装 / 暂时忙 / 当前无法安装）。
+    ///   - canInstallNow: 查询当前安装闸门可用性（可安装并取得租约 / 暂时忙 / 当前无法安装）。
     ///   - requestRelaunch: 发起进程退出（生产为 `NSApp.terminate(nil)`）。
-    ///   - releaseInstallGate: 安装失败或取消时释放闸门（恢复运行时准入）。
     ///   - showToast: 转发 toast 到界面模型。
     ///   - initialCheckDelay: 启动后首次自动检查延迟，默认 3 秒。
     ///   - automaticCheckInterval: 自动检查间隔，默认 24 小时。
@@ -111,7 +109,6 @@ public final class UpdateController {
         defaults: UserDefaults,
         canInstallNow: @escaping @MainActor @Sendable () async -> UpdateInstallAvailability,
         requestRelaunch: @escaping @MainActor @Sendable () -> Void,
-        releaseInstallGate: @escaping @MainActor @Sendable () async -> Void = {},
         showToast: @escaping @MainActor @Sendable (String, ToastKind) -> Void,
         initialCheckDelay: Duration = .seconds(3),
         automaticCheckInterval: Duration = .seconds(86_400),
@@ -122,7 +119,6 @@ public final class UpdateController {
         self.currentVersion = service.currentVersion
         self.installSupport = service.installSupport
         self.canInstallNow = canInstallNow
-        self.releaseInstallGate = releaseInstallGate
         self.requestRelaunch = requestRelaunch
         self.showToast = showToast
         self.initialCheckDelay = initialCheckDelay
@@ -298,11 +294,11 @@ public final class UpdateController {
         }
     }
 
-    /// 若安装闸门已被本次流程关闭，则在失败/取消时释放一次。
+    /// 若本次流程持有安装租约，则在失败/取消时归还一次。
     private func releaseInstallGateIfNeeded() async {
-        guard installGateAcquired else { return }
-        installGateAcquired = false
-        await releaseInstallGate()
+        guard let lease = installLease else { return }
+        installLease = nil
+        await lease.release()
     }
 
     /// 一次检查/下载/等待/安装流程；自动与手动共用。
@@ -356,21 +352,26 @@ public final class UpdateController {
             var pollDelay = idlePollInterval
             installLoop: while true {
                 let availability = await canInstallNow()
+                if case .available(let lease) = availability {
+                    // 闸门返回租约后立即记录所有权；即使任务此时已取消，catch 也能归还准入。
+                    installLease = lease
+                }
                 try Task.checkCancellation()
                 switch availability {
                 case .available:
-                    installGateAcquired = true
                     try Task.checkCancellation()
                     let confirmed = await canInstallNow()
                     try Task.checkCancellation()
-                    if confirmed == .available {
+                    switch confirmed {
+                    case .available:
                         break installLoop
-                    }
-                    await releaseInstallGateIfNeeded()
-                    if confirmed == .blocked {
+                    case .blocked:
+                        await releaseInstallGateIfNeeded()
                         await service.discardPreparedUpdate()
                         state = .idle
                         return
+                    case .busy:
+                        await releaseInstallGateIfNeeded()
                     }
                 case .blocked:
                     await service.discardPreparedUpdate()

@@ -19,7 +19,6 @@ final class UpdateControllerTests: XCTestCase {
             defaults: defaults,
             canInstallNow: { gate.availability },
             requestRelaunch: { recorder.noteRelaunch() },
-            releaseInstallGate: { recorder.noteRelease() },
             showToast: { text, kind in recorder.noteToast(text, kind) },
             initialCheckDelay: initialCheckDelay,
             automaticCheckInterval: automaticCheckInterval,
@@ -34,11 +33,12 @@ final class UpdateControllerTests: XCTestCase {
             return
         }
         let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        let gate = UpdateTestGate(isOpen: true)
         let recorder = UpdateTestRecorder()
         let controller = makeController(
             service: service,
             defaults: makeUpdateDefaults(automatic: false),
-            gate: UpdateTestGate(isOpen: true),
+            gate: gate,
             recorder: recorder
         )
 
@@ -52,7 +52,7 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertEqual(installCount, 1)
         XCTAssertEqual(pid, getpid())
         XCTAssertEqual(recorder.relaunchCount, 1)
-        XCTAssertEqual(recorder.releaseCount, 0)
+        XCTAssertEqual(gate.releaseCount, 0)
     }
 
     @MainActor
@@ -63,17 +63,19 @@ final class UpdateControllerTests: XCTestCase {
         }
         let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
         await service.setInstallError(.installer("脚本启动失败"))
+        let gate = UpdateTestGate(isOpen: true)
         let recorder = UpdateTestRecorder()
         let controller = makeController(
             service: service,
             defaults: makeUpdateDefaults(automatic: false),
+            gate: gate,
             recorder: recorder
         )
 
         await controller.checkForUpdates()
 
         XCTAssertEqual(controller.state, .failed(.service(.installer("脚本启动失败"))))
-        XCTAssertEqual(recorder.releaseCount, 1)
+        XCTAssertEqual(gate.releaseCount, 1)
         XCTAssertEqual(recorder.relaunchCount, 0)
         XCTAssertEqual(
             controller.statusText,
@@ -385,6 +387,20 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertEqual(stageCount, 1)
         XCTAssertEqual(installCount, 0)
         XCTAssertEqual(recorder.relaunchCount, 0)
-        XCTAssertEqual(recorder.releaseCount, 0)
+        XCTAssertEqual(gate.releaseCount, 0)
+    }
+
+    @MainActor
+    func testDroppedLeaseAutoReleasesAndExplicitReleaseIsIdempotent() async {
+        let recorder = UpdateTestRecorder()
+        let explicitLease = UpdateInstallLease { await recorder.noteRelease() }
+        await explicitLease.release()
+        await explicitLease.release()
+        XCTAssertEqual(recorder.releaseCount, 1)
+
+        var droppedLease: UpdateInstallLease? = UpdateInstallLease { await recorder.noteRelease() }
+        XCTAssertNotNil(droppedLease)
+        droppedLease = nil
+        await waitForUpdateCondition { recorder.releaseCount == 2 }
     }
 }

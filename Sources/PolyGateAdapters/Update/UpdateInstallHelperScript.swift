@@ -67,6 +67,13 @@ public enum UpdateInstallHelperScript {
           if /bin/mv "$TMP/Old.app" "$TARGET" >/dev/null 2>&1; then
             cleanup_tmp
           fi
+        elif [ -d "$TARGET" ] && [ -d "$TMP/Old.app" ]; then
+          if new_app_running; then
+            cleanup_tmp
+          elif /bin/rm -rf "$TARGET" >/dev/null 2>&1 \
+            && /bin/mv "$TMP/Old.app" "$TARGET" >/dev/null 2>&1; then
+            cleanup_tmp
+          fi
         elif [ -d "$TARGET" ] && [ ! -d "$TMP/Old.app" ]; then
           cleanup_tmp
         fi

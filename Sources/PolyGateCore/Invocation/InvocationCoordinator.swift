@@ -74,9 +74,11 @@ public actor InvocationCoordinator {
         return (active.count, reservations.count)
     }
 
-    /// 结束一次运行时切换或更新安装闸门限制；全部计数结束后才恢复调用准入。
+    /// 结束一次运行时切换或更新安装闸门限制；必须与一次 `beginRuntimeSwitch` 配对，
+    /// 全部计数结束后才恢复调用准入。
     public func endRuntimeSwitch() {
-        runtimeSwitchDepth = max(0, runtimeSwitchDepth - 1)
+        precondition(runtimeSwitchDepth > 0, "endRuntimeSwitch 调用次数多于 beginRuntimeSwitch")
+        runtimeSwitchDepth -= 1
     }
 
     /// 原子预占一个并发名额；运行时切换中或全局活动调用 + 预占已达上限时立即抛 `BUSY`，不排队。
