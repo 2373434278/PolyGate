@@ -30,10 +30,15 @@ final class UpdateTestGate: @unchecked Sendable {
 @MainActor
 final class UpdateTestRecorder {
     var relaunchCount = 0
+    var releaseCount = 0
     var toasts: [(text: String, kind: ToastKind)] = []
 
     func noteRelaunch() {
         relaunchCount += 1
+    }
+
+    func noteRelease() {
+        releaseCount += 1
     }
 
     func noteToast(_ text: String, _ kind: ToastKind) {

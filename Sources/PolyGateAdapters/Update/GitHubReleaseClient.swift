@@ -93,11 +93,7 @@ public struct GitHubReleaseClient: Sendable {
     /// - Returns: 校验文件原始字节。
     /// - Throws: `AppUpdateError.network`、`.invalidRelease`，或任务取消时的 `CancellationError`。
     public func fetchChecksumData(for release: UpdateRelease) async throws -> Data {
-        let data = try await fetchJSONData(from: release.checksumURL)
-        guard data.count <= Self.maxChecksumBytes else {
-            throw AppUpdateError.invalidRelease("SHA256SUMS.txt 超过 64 KiB")
-        }
-        return data
+        try await fetchBoundedData(from: release.checksumURL, maxBytes: Self.maxChecksumBytes)
     }
 
     /// 下载 zip 更新包到指定路径，并校验字节数与发布元数据一致。
@@ -118,12 +114,16 @@ public struct GitHubReleaseClient: Sendable {
             }
             throw AppUpdateError.network(error.localizedDescription)
         }
+        defer { try? fm.removeItem(at: temporaryURL) }
         if Task.isCancelled { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else {
             throw AppUpdateError.network("非 HTTP 响应")
         }
         guard http.statusCode == 200 else {
             throw AppUpdateError.network("HTTP \(http.statusCode)")
+        }
+        if http.expectedContentLength > 0 && http.expectedContentLength != release.assetSize {
+            throw AppUpdateError.invalidRelease("下载包 Content-Length 与发布元数据不一致")
         }
         do {
             if fm.fileExists(atPath: destination.path) {
@@ -142,6 +142,51 @@ public struct GitHubReleaseClient: Sendable {
     }
 
     // MARK: - 内部请求与解析
+
+    /// 流式下载最多 `maxBytes` 字节；一旦超过立即中止，避免把超大响应整体读入内存。
+    private func fetchBoundedData(from url: URL, maxBytes: Int) async throws -> Data {
+        let request = makeRequest(url: url)
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await session.bytes(for: request)
+        } catch {
+            if Task.isCancelled || Self.isCancellation(error) {
+                throw CancellationError()
+            }
+            throw AppUpdateError.network(error.localizedDescription)
+        }
+        if Task.isCancelled { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse else {
+            throw AppUpdateError.network("非 HTTP 响应")
+        }
+        guard http.statusCode == 200 else {
+            throw AppUpdateError.network("HTTP \(http.statusCode)")
+        }
+        if http.expectedContentLength > Int64(maxBytes) {
+            throw AppUpdateError.invalidRelease("SHA256SUMS.txt 超过 64 KiB")
+        }
+        var data = Data()
+        if http.expectedContentLength > 0 {
+            data.reserveCapacity(Int(http.expectedContentLength))
+        }
+        do {
+            for try await byte in bytes {
+                if data.count >= maxBytes {
+                    throw AppUpdateError.invalidRelease("SHA256SUMS.txt 超过 64 KiB")
+                }
+                data.append(byte)
+            }
+        } catch let error as AppUpdateError {
+            throw error
+        } catch {
+            if Task.isCancelled || Self.isCancellation(error) {
+                throw CancellationError()
+            }
+            throw AppUpdateError.network(error.localizedDescription)
+        }
+        return data
+    }
 
     private func makeRequest(url: URL) -> URLRequest {
         var request = URLRequest(url: url)

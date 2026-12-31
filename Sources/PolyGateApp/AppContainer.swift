@@ -82,6 +82,9 @@ final class AppContainer {
         model.updateInstallGate = { [weak self] in
             await self?.canInstallUpdateNow() ?? false
         }
+        model.updateInstallReleaseGate = { [weak self] in
+            await self?.releaseUpdateInstallGate()
+        }
         AppDelegate.setAppearanceHandler { [weak model] in
             model?.applyStoredAppearanceToApplication()
         }
@@ -126,13 +129,24 @@ final class AppContainer {
         await appModel.updateController.start()
     }
 
-    /// 是否可安全退出并安装更新：启动引导与运行时切换期间拒绝；无运行时视为空闲；
-    /// 有运行时则要求活动调用与预占名额均为 0（不检查网关是否运行）。
+    /// 是否可安全退出并安装更新：启动引导、运行时切换或存在未恢复致命横幅时拒绝；
+    /// 有运行时则原子关闭新调用准入并要求活动调用与预占名额均为 0；无运行时视为空闲。
     private func canInstallUpdateNow() async -> Bool {
         guard !isBootstrapping, !isSwitchingRuntime else { return false }
-        guard let runtime else { return true }
-        let usage = await runtime.coordinator.concurrencyUsage()
-        return usage.active == 0 && usage.reserved == 0
+        guard let runtime else { return appModel.fatalBanner == nil }
+        let usage = await runtime.coordinator.beginRuntimeSwitch()
+        guard usage.active == 0 && usage.reserved == 0 else {
+            await runtime.coordinator.endRuntimeSwitch()
+            return false
+        }
+        return true
+    }
+
+    /// 安装未能开始时恢复运行时准入。
+    private func releaseUpdateInstallGate() async {
+        if let runtime {
+            await runtime.coordinator.endRuntimeSwitch()
+        }
     }
 
     /// 「恢复默认」：把损坏文件改名为 `<name>.corrupt-<timestamp>`，写默认值，重建运行时并启动网关。

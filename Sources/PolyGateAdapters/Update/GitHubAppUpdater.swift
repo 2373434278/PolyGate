@@ -58,15 +58,16 @@ public actor GitHubAppUpdater: AppUpdateServicing {
     ///
     /// 任一步失败都会删除该版本暂存目录后重新抛出错误。
     public func stage(_ release: UpdateRelease) async throws -> StagedUpdate {
-        try workspace.resetVersionDirectory(for: release.version)
         do {
+            try workspace.resetVersionDirectory(for: release.version)
             let checksumData = try await client.fetchChecksumData(for: release)
             let assetName = GitHubReleaseClient.assetName(for: release.version)
             let expectedHash = try UpdateChecksums.expectedHash(forAsset: assetName, in: checksumData)
             let zipURL = workspace.downloadURL(for: release.version)
             try await client.downloadAsset(for: release, to: zipURL)
             try Task.checkCancellation()
-            let appURL = try verifier.verify(
+            let appURL = try await Self.verifyOffActor(
+                verifier: verifier,
                 zipURL: zipURL,
                 expectedHash: expectedHash,
                 extractionDirectory: workspace.extractionDirectoryURL(for: release.version),
@@ -77,6 +78,29 @@ public actor GitHubAppUpdater: AppUpdateServicing {
         } catch {
             workspace.removeVersionDirectory(for: release.version)
             throw error
+        }
+    }
+
+    /// 在脱离 actor 协作线程池的后台任务中执行同步校验，并把调用方取消传播到该任务。
+    private static func verifyOffActor(
+        verifier: UpdatePackageVerifier,
+        zipURL: URL,
+        expectedHash: String,
+        extractionDirectory: URL,
+        targetVersion: AppVersion
+    ) async throws -> URL {
+        let task = Task.detached(priority: .utility) {
+            try verifier.verify(
+                zipURL: zipURL,
+                expectedHash: expectedHash,
+                extractionDirectory: extractionDirectory,
+                targetVersion: targetVersion
+            )
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
         }
     }
 

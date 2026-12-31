@@ -60,6 +60,7 @@ public final class UpdateController {
     @ObservationIgnored private let service: any AppUpdateServicing
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let canInstallNow: @MainActor @Sendable () async -> Bool
+    @ObservationIgnored private let releaseInstallGate: @MainActor @Sendable () async -> Void
     @ObservationIgnored private let requestRelaunch: @MainActor @Sendable () -> Void
     @ObservationIgnored private let showToast: @MainActor @Sendable (String, ToastKind) -> Void
     @ObservationIgnored private let initialCheckDelay: Duration
@@ -79,6 +80,8 @@ public final class UpdateController {
     @ObservationIgnored private var blockedFailure: UpdateInstallFailure?
     /// `start()` 只执行一次。
     @ObservationIgnored private var didStart = false
+    /// 本次流程是否已通过安装闸门关闭了新调用准入。
+    @ObservationIgnored private var installGateAcquired = false
 
     /// 创建控制器。
     /// - Parameters:
@@ -86,6 +89,7 @@ public final class UpdateController {
     ///   - defaults: 持久化自动开关的 UserDefaults。
     ///   - canInstallNow: 查询当前是否可安全退出更新（无引导、无运行时切换、无活动/预占调用）。
     ///   - requestRelaunch: 发起进程退出（生产为 `NSApp.terminate(nil)`）。
+    ///   - releaseInstallGate: 安装失败或取消时释放闸门（恢复运行时准入）。
     ///   - showToast: 转发 toast 到界面模型。
     ///   - initialCheckDelay: 启动后首次自动检查延迟，默认 3 秒。
     ///   - automaticCheckInterval: 自动检查间隔，默认 24 小时。
@@ -95,6 +99,7 @@ public final class UpdateController {
         defaults: UserDefaults,
         canInstallNow: @escaping @MainActor @Sendable () async -> Bool,
         requestRelaunch: @escaping @MainActor @Sendable () -> Void,
+        releaseInstallGate: @escaping @MainActor @Sendable () async -> Void = {},
         showToast: @escaping @MainActor @Sendable (String, ToastKind) -> Void,
         initialCheckDelay: Duration = .seconds(3),
         automaticCheckInterval: Duration = .seconds(86_400),
@@ -105,6 +110,7 @@ public final class UpdateController {
         self.currentVersion = service.currentVersion
         self.installSupport = service.installSupport
         self.canInstallNow = canInstallNow
+        self.releaseInstallGate = releaseInstallGate
         self.requestRelaunch = requestRelaunch
         self.showToast = showToast
         self.initialCheckDelay = initialCheckDelay
@@ -274,6 +280,13 @@ public final class UpdateController {
         }
     }
 
+    /// 若安装闸门已被本次流程关闭，则在失败/取消时释放一次。
+    private func releaseInstallGateIfNeeded() async {
+        guard installGateAcquired else { return }
+        installGateAcquired = false
+        await releaseInstallGate()
+    }
+
     /// 一次检查/下载/等待/安装流程；自动与手动共用。
     private func performCheck(automatic: Bool) async {
         guard let current = currentVersion else {
@@ -319,14 +332,18 @@ public final class UpdateController {
             try Task.checkCancellation()
             state = .readyToInstall(latest.version)
 
-            // 等待空闲：需要连续两次确认，避免检查与安装之间出现新的活动调用。
+            // 等待空闲：需要连续两次确认；生产闸门首次成功时会原子关闭新调用准入。
             while true {
                 let idle = await canInstallNow()
-                try Task.checkCancellation()
                 if idle {
+                    installGateAcquired = true
+                    try Task.checkCancellation()
                     let confirmed = await canInstallNow()
                     try Task.checkCancellation()
                     if confirmed { break }
+                    await releaseInstallGateIfNeeded()
+                } else {
+                    try Task.checkCancellation()
                 }
                 try await Task.sleep(for: idlePollInterval)
                 try Task.checkCancellation()
@@ -336,12 +353,15 @@ public final class UpdateController {
             try await service.install(staged, currentProcessID: getpid())
             requestRelaunch()
         } catch is CancellationError {
+            await releaseInstallGateIfNeeded()
             await service.discardPreparedUpdate()
             state = .idle
         } catch let error as AppUpdateError {
+            await releaseInstallGateIfNeeded()
             await service.discardPreparedUpdate()
             state = .failed(.service(error))
         } catch {
+            await releaseInstallGateIfNeeded()
             await service.discardPreparedUpdate()
             state = .failed(.service(.io(String(describing: error))))
         }

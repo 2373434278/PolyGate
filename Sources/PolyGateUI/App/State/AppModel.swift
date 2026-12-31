@@ -148,6 +148,8 @@ public final class AppModel {
     @ObservationIgnored public var limitsApplyHandler: (@MainActor () async -> String?)?
     /// 自动退出前由 Composition Root 注入的安装闸门；返回 true 表示当前可安全安装并重启。
     @ObservationIgnored public var updateInstallGate: (@MainActor () async -> Bool)?
+    /// 安装失败或取消时由 Composition Root 注入的闸门释放回调，用于恢复运行时准入。
+    @ObservationIgnored public var updateInstallReleaseGate: (@MainActor () async -> Void)?
     /// 已装配的运行时依赖；nil 表示尚未启动或运行时不可用。
     @ObservationIgnored var runtime: AppRuntime?
     /// 事件归约内部存储，持有快照、行、时间线等原始集合与修订号。
@@ -195,6 +197,9 @@ public final class AppModel {
                         NSApp.terminate(nil)
                     }
                 }
+            },
+            releaseInstallGate: { [weak self] in
+                await self?.releaseUpdateInstallGate()
             },
             showToast: { [weak self] text, kind in self?.showToast(text, kind: kind) }
         )
@@ -425,6 +430,11 @@ public final class AppModel {
     public func canInstallUpdateNow() async -> Bool {
         guard let updateInstallGate else { return false }
         return await updateInstallGate()
+    }
+
+    /// 释放此前由安装闸门关闭的运行时准入（安装失败或被取消时调用）。
+    public func releaseUpdateInstallGate() async {
+        await updateInstallReleaseGate?()
     }
 
     /// 安装运行时（首次启动或损坏文件恢复后）。

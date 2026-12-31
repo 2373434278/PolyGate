@@ -43,6 +43,22 @@ public enum UpdateInstallHelperScript {
       fi
     }
 
+    new_app_running() {
+      old_ifs=$IFS
+      IFS='
+    '
+      for line in $(/bin/ps -axww -o command= 2>/dev/null); do
+        case "$line" in
+          *"$TARGET/Contents/MacOS/"*|*"$REAL_TARGET/Contents/MacOS/"*)
+            IFS=$old_ifs
+            return 0
+            ;;
+        esac
+      done
+      IFS=$old_ifs
+      return 1
+    }
+
     # 1. 等待旧进程退出；最多 60 秒，超时不触碰原应用。
     attempts=0
     while kill -0 "$PID" 2>/dev/null; do
@@ -55,6 +71,8 @@ public enum UpdateInstallHelperScript {
     done
 
     PARENT="$(/usr/bin/dirname "$TARGET")"
+    REAL_PARENT="$(cd "$PARENT" 2>/dev/null && /bin/pwd -P 2>/dev/null)" || REAL_PARENT="$PARENT"
+    REAL_TARGET="$REAL_PARENT/$(/usr/bin/basename "$TARGET")"
     TMP="$(/usr/bin/mktemp -d "$PARENT/.PolyGate-update.XXXXXX" 2>/dev/null)" || TMP=""
     if [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
       write_failure copy-failed
@@ -96,14 +114,21 @@ public enum UpdateInstallHelperScript {
       exit 0
     fi
 
-    # 5. 写入成功结果并启动新版本。
-    write_success
+    # 5. 启动新版本并确认新进程实际存活后再写成功结果、删除备份。
     if launch_app "$TARGET"; then
-      cleanup_tmp
-      exit 0
+      attempts=0
+      while [ "$attempts" -lt 50 ]; do
+        if new_app_running; then
+          write_success
+          cleanup_tmp
+          exit 0
+        fi
+        attempts=$((attempts + 1))
+        /bin/sleep 0.1
+      done
     fi
 
-    # 5b. 启动失败：把新应用移回临时目录、恢复旧版本并改写结果。
+    # 5b. 启动失败或新进程未存活：把新应用移回临时目录、恢复旧版本并改写结果。
     write_failure launch-failed
     /bin/mv "$TARGET" "$TMP/New.app" >/dev/null 2>&1 || true
     if /bin/mv "$TMP/Old.app" "$TARGET" >/dev/null 2>&1; then

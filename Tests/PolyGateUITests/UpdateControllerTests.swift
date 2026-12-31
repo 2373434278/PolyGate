@@ -19,6 +19,7 @@ final class UpdateControllerTests: XCTestCase {
             defaults: defaults,
             canInstallNow: { gate.isOpen },
             requestRelaunch: { recorder.noteRelaunch() },
+            releaseInstallGate: { recorder.noteRelease() },
             showToast: { text, kind in recorder.noteToast(text, kind) },
             initialCheckDelay: initialCheckDelay,
             automaticCheckInterval: automaticCheckInterval,
@@ -51,6 +52,36 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertEqual(installCount, 1)
         XCTAssertEqual(pid, getpid())
         XCTAssertEqual(recorder.relaunchCount, 1)
+        XCTAssertEqual(recorder.releaseCount, 0)
+    }
+
+    @MainActor
+    func testInstallFailureReleasesGateAndReportsFailure() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        await service.setInstallError(.installer("脚本启动失败"))
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            recorder: recorder
+        )
+
+        await controller.checkForUpdates()
+
+        XCTAssertEqual(controller.state, .failed(.service(.installer("脚本启动失败"))))
+        XCTAssertEqual(recorder.releaseCount, 1)
+        XCTAssertEqual(recorder.relaunchCount, 0)
+        XCTAssertEqual(
+            controller.statusText,
+            PGI18n.pick(
+                "更新失败：无法启动安装辅助程序",
+                "Update failed: Could not start the update installer"
+            )
+        )
     }
 
     @MainActor

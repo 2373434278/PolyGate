@@ -65,6 +65,23 @@ final class UpdateInstallerTests: XCTestCase {
         }
     }
 
+    /// 辅助脚本常量必须能通过 `/bin/sh -n` 语法检查。
+    func testInstallHelperScriptHasValidShellSyntax() throws {
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pg-install-helper-\(UUID().uuidString).sh")
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+        try UpdateInstallHelperScript.source.write(to: scriptURL, atomically: true, encoding: .utf8)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-n", scriptURL.path]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
     /// 清理结果文件与丢弃暂存目录分别移除对应产物。
     func testClearAndDiscardRemoveResultAndStaging() throws {
         let version = try XCTUnwrap(AppVersion("0.2.0"))

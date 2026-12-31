@@ -259,6 +259,41 @@ final class GitHubReleaseClientTests: XCTestCase {
         })
     }
 
+    func testFetchChecksumRejectsOversizedBody() async {
+        defer { UpdateStubURLProtocol.box.reset() }
+        UpdateStubURLProtocol.box.install { _ in
+            UpdateStubResponse(
+                statusCode: 200,
+                headers: ["Content-Type": "text/plain"],
+                data: Data(repeating: 0x61, count: 64 * 1024 + 1)
+            )
+        }
+        guard let version = AppVersion("0.2.0"),
+              let assetURL = URL(string: "https://github.com/2373434278/PolyGate/releases/download/v0.2.0/PolyGate-0.2.0-macos-universal.zip"),
+              let checksumURL = URL(string: "https://github.com/2373434278/PolyGate/releases/download/v0.2.0/SHA256SUMS.txt") else {
+            XCTFail("无法构造测试发布信息")
+            return
+        }
+        let release = UpdateRelease(
+            version: version,
+            assetURL: assetURL,
+            checksumURL: checksumURL,
+            assetSize: 12_345
+        )
+        let client = makeClient()
+        do {
+            _ = try await client.fetchChecksumData(for: release)
+            XCTFail("预期抛出 invalidRelease")
+        } catch let error as AppUpdateError {
+            guard case .invalidRelease = error else {
+                XCTFail("错误类型不符: \(error)")
+                return
+            }
+        } catch {
+            XCTFail("抛出非 AppUpdateError: \(error)")
+        }
+    }
+
     func testFetchLatestReleaseRejectsPrereleaseAndDraft() async {
         for (prerelease, draft) in [(true, false), (false, true)] {
             defer { UpdateStubURLProtocol.box.reset() }

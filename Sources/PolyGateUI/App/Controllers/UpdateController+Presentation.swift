@@ -61,7 +61,7 @@ extension UpdateController {
         case .readOnlyLocation:
             return PGI18n.t("update_unavailable_read_only")
         case .supported:
-            return PGI18n.t("update_idle")
+            return PGI18n.t("update_error_unsupported")
         }
     }
 

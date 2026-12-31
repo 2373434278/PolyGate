@@ -37,12 +37,14 @@ public struct UpdatePackageVerifier: Sendable {
         targetVersion: AppVersion
     ) throws -> URL {
         let fm = FileManager.default
+        try Task.checkCancellation()
 
         // 1. 哈希校验
         let actualHash = try UpdateChecksums.sha256Hex(of: zipURL)
         guard actualHash.lowercased() == expectedHash.lowercased() else {
             throw AppUpdateError.checksumMismatch
         }
+        try Task.checkCancellation()
 
         // 2. 解压并检查根结构
         if fm.fileExists(atPath: extractionDirectory.path) {
@@ -66,10 +68,10 @@ public struct UpdatePackageVerifier: Sendable {
               appIsDirectory.boolValue else {
             throw AppUpdateError.invalidPackage("压缩包根目录缺少 PolyGate.app")
         }
-        if let values = try? appURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
-           values.isSymbolicLink == true {
+        if try isSymbolicLink(appURL, fm: fm) {
             throw AppUpdateError.invalidPackage("PolyGate.app 不能是符号链接")
         }
+        try Task.checkCancellation()
 
         // 3. 直接解析 Info.plist
         let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
@@ -115,8 +117,7 @@ public struct UpdatePackageVerifier: Sendable {
               fm.isExecutableFile(atPath: executableURL.path) else {
             throw AppUpdateError.invalidPackage("Contents/MacOS/\(executableName) 缺失或不可执行")
         }
-        if let values = try? executableURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
-           values.isSymbolicLink == true {
+        if try isSymbolicLink(executableURL, fm: fm) {
             throw AppUpdateError.invalidPackage("更新包可执行文件不能是符号链接")
         }
         guard let minSystemString = plist["LSMinimumSystemVersion"] as? String,
@@ -132,13 +133,16 @@ public struct UpdatePackageVerifier: Sendable {
         }
 
         // 4. 处理器架构
+        try Task.checkCancellation()
         let lipo = try runProcess(
             executable: Self.lipoPath,
             arguments: ["-archs", executableURL.path],
             captureOutput: true
         )
         guard lipo.status == 0 else {
-            throw AppUpdateError.incompatibleSystem("无法读取更新包可执行文件架构 (exit \(lipo.status))")
+            throw AppUpdateError.invalidPackage(
+                "无法读取更新包可执行文件架构 (exit \(lipo.status): \(lipo.output))"
+            )
         }
         let architectures = lipo.output
             .split(whereSeparator: { $0.isWhitespace })
@@ -151,6 +155,7 @@ public struct UpdatePackageVerifier: Sendable {
         }
 
         // 5. 代码签名校验
+        try Task.checkCancellation()
         let codesign = try runProcess(
             executable: Self.codesignPath,
             arguments: ["--verify", "--deep", "--strict", appURL.path],
@@ -167,6 +172,18 @@ public struct UpdatePackageVerifier: Sendable {
     private struct ProcessOutcome {
         let status: Int32
         let output: String
+    }
+
+    /// 以文件属性判断路径是否为符号链接；属性读取失败视为校验失败。
+    private func isSymbolicLink(_ url: URL, fm: FileManager) throws -> Bool {
+        do {
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            return (attributes[.type] as? FileAttributeType) == .typeSymbolicLink
+        } catch {
+            throw AppUpdateError.invalidPackage(
+                "无法读取 \(url.lastPathComponent) 文件属性: \(error.localizedDescription)"
+            )
+        }
     }
 
     /// 以固定绝对路径启动子进程并等待退出；不经过 shell。
@@ -195,8 +212,8 @@ public struct UpdatePackageVerifier: Sendable {
         } catch {
             throw AppUpdateError.io("无法启动 \(executable): \(error.localizedDescription)")
         }
-        process.waitUntilExit()
         let data = pipe?.fileHandleForReading.readDataToEndOfFile() ?? Data()
+        process.waitUntilExit()
         return ProcessOutcome(
             status: process.terminationStatus,
             output: String(decoding: data, as: UTF8.self)
