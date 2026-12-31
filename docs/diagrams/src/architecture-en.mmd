@@ -5,16 +5,23 @@ flowchart TB
         ENTRY["GatewayHost + IngressAuthenticator<br/>Hummingbird · 127.0.0.1:7432<br/>validates Bearer ingressToken"]
         MCP["MCPServerHost + MCPTools<br/>polygate_list_agents<br/>polygate_call_agent"]
         CHAIN["InvokeAgent chain<br/>TargetValidation → RecursionGuard<br/>→ ConcurrencyGate → Execute"]
-        COORD["InvocationCoordinator<br/>sessions / permissions / timeout / cancellation / events"]
+        COORD["InvocationCoordinator<br/>sessions / approval modes / permissions / timeout / cancellation / events"]
+        POLICY["ApprovalMode + PermissionModePolicy<br/>manual / agent-default / mode:&lt;id&gt;<br/>MCP override safeguards for policy Agents"]
         BROKER["PermissionBroker"]
         VAULT["TokenVault"]
-        UI["SwiftUI workbench<br/>Pipeline / Agents / Library / Settings<br/>ConfigStore + JSONAgentRegistry"]
+        CONFIG["ConfigStore + JSONAgentRegistry<br/>ConfigDirectoryWatcher (300 ms debounce)<br/>config.json / agents.json hot reload"]
+        UI["SwiftUI workbench<br/>Pipeline / Agents / Library / Settings<br/>approval modes · adjustable limits · app updates"]
         FACTORY["ACPAgentSessionFactory"]
+        UPDATE["GitHubAppUpdater + UpdateController<br/>release / SHA-256 / bundle / arch / signature checks<br/>staging → helper script replace / verify / rollback"]
 
         ENTRY --> MCP --> CHAIN --> COORD
+        COORD --> POLICY
         COORD <-->|"permission request / response"| BROKER
         BROKER <-->|"approval card / selected(optionId)"| UI
-        UI <-->|"state projection / actions"| COORD
+        UI <-->|"state projection / actions (approval modes, limits, updates)"| COORD
+        CONFIG <-->|"atomic writes / hot reload / deferred apply"| UI
+        CONFIG -.->|"runtime rebuild and config reload"| COORD
+        UI <-->|"check for updates / manual install"| UPDATE
         COORD --> VAULT
         COORD --> FACTORY
         VAULT -.->|"short-lived token injected into session MCP config"| FACTORY
@@ -24,6 +31,11 @@ flowchart TB
         AGENT["claude-agent-acp / codex-acp / gemini / ..."]
     end
 
+    subgraph Release["GitHub stable Release"]
+        RELEASE["PolyGate-&lt;version&gt;-macos-universal.zip<br/>SHA256SUMS.txt"]
+    end
+
     Client -->|"Streamable HTTP + Bearer"| ENTRY
     FACTORY -->|"stdio JSON-RPC (ACP)"| AGENT
     AGENT -->|"callback to /mcp (short-lived Bearer token)"| ENTRY
+    UPDATE -->|"HTTPS query latest stable / download / verify"| RELEASE

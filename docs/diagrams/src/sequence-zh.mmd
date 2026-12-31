@@ -9,13 +9,15 @@ sequenceDiagram
 
     Client->>GW: POST /mcp（Bearer ingressToken） tools/call polygate_call_agent
     GW->>Chain: 鉴权通过，解析 MCP 工具参数
+    Chain->>Chain: 校验 approval_mode（空 id / 非 modeOptions 拒绝；受策略保护 Agent 仅允许省略、manual 或声明模式）
     Chain->>Chain: TargetValidation → RecursionGuard → ConcurrencyGate
+    Note over Chain,GW: 受策略保护的不允许覆盖在创建会话前返回<br/>PERMISSION_MODE_UNAVAILABLE
     Chain->>Coord: start(InvokeAgentCommand)
     Coord->>Agent: initialize
     Coord->>Agent: session/new（cwd、注入会话级短期 MCP token）
-    Note over Coord,Agent: 按审批模式处理：manual 切换策略手动模式，agent-default 不切换，<br/>mode:<id> 切换到会话公布的模式
+    Note over Coord,Agent: 按 ApprovalMode 处理：manual 切换策略手动模式，agent-default 不切换，<br/>mode:〈id〉 切换到会话公布的模式
     Coord->>Agent: session/set_config_option / session/set_mode（需要切换时）
-    Note over Coord,Agent: 模式缺失、切换失败或缺少能力时，在 prompt 前返回<br/>PERMISSION_MODE_<br/>UNAVAILABLE
+    Note over Coord,Agent: 模式缺失、切换失败或缺少 ApprovalModeConfigurable 时，在 prompt 前返回<br/>PERMISSION_MODE_<br/>UNAVAILABLE
     Coord->>UI: 时间线：权限模式：mode = default（手动审批）等
     opt 调用方指定 model
         Coord->>Agent: session/set_config_option（模型配置）
@@ -25,6 +27,7 @@ sequenceDiagram
     Coord->>UI: 权限请求卡片（等待用户选择）
     UI->>Coord: PermissionBroker 返回 selected(optionId)
     Coord->>Agent: 权限响应 selected(optionId)
+    Note over Coord,Agent: 等待超时或用户取消：回 cancelled，绝不自动允许
     Agent-->>Coord: 输出与最终响应
     Coord->>Coord: 终态清理并撤销短期 token
     Coord-->>Client: polygate_call_agent 返回最终文本

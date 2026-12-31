@@ -13,13 +13,13 @@
 
 简体中文 | [English](README.en.md)
 
-[功能特性](#功能特性) · [界面截图](#界面截图) · [架构与流程](#架构与流程) · [快速开始](#快速开始) · [安装包](#安装包推荐) · [一键安装](#一键安装curl) · [CI 与发布](#ci-与发布) · [包结构与项目结构](#包结构与项目结构) · [测试](#测试) · [贡献](#贡献)
+[功能特性](#功能特性) · [界面截图](#界面截图) · [架构与流程](#架构与流程) · [快速开始](#快速开始) · [安装包](#安装包推荐) · [一键安装](#一键安装curl) · [应用更新](#应用更新) · [版本更新记录](#版本更新记录) · [CI 与发布](#ci-与发布) · [包结构与项目结构](#包结构与项目结构) · [测试](#测试) · [贡献](#贡献)
 
 </div>
 
 PolyGate 是一个 macOS 原生 SwiftUI 应用，也是本机 Agent-to-Agent 网关。外部 MCP 客户端（Claude Code、Codex、Cursor 等）通过本地 Streamable HTTP 端点连接 PolyGate，用 `polygate_list_agents` 发现本机 ACP Agent，用 `polygate_call_agent` 发起调用；PolyGate 负责拉起 ACP 子进程、编排调用链、转发权限审批请求、注入调用级短期凭证并把每次调用投影到实时管道中。
 
-网关只监听 `127.0.0.1`，所有请求必须携带 `ingressToken`；每个嵌套调用都会拿到一把与调用树绑定的短期 token，在终态立即撤销。每个 Agent 的审批模式可在 `agents.json` 的 `approvalMode` 中配置（默认 `manual`：Claude Agent 等策略表内 Agent 在 `session/prompt` 之前切换到手动模式，如 Claude 的 `default` / Manual；也可显式选择 `agent-default` 或 `mode:<id>`），每次调用还可通过 MCP 参数 `approval_mode` 或调用面板单独覆盖。权限请求会以审批卡片呈现，手动模式下**不会自动放行**。
+网关只监听 `127.0.0.1`，所有请求必须携带 `ingressToken`；每个嵌套调用都会拿到一把与调用树绑定的短期 token，在终态立即撤销。每个 Agent 的审批模式可在 `agents.json` 的 `approvalMode` 中配置（默认 `manual`：Claude Agent 等策略表内 Agent 在 `session/prompt` 之前切换到手动模式，如 Claude 的 `default` / Manual；也可显式选择 `agent-default` 或 `mode:<id>`），每次调用还可通过 MCP 参数 `approval_mode` 或调用面板单独覆盖。权限请求会以审批卡片呈现，无论何种审批模式都**不会自动放行**。
 
 ## 界面截图
 
@@ -86,13 +86,15 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 入口组合根见 `Sources/PolyGateApp/AppContainer.swift`：`ConfigStore → JSONAgentRegistry → TokenVault / EventBus / PermissionBroker / GatewayEndpoint / ACPAgentSessionFactory / InvocationCoordinator / InvokeAgent / MCPServerHost / IngressAuthenticator / GatewayHost → AppRuntime → AppModel`。
 
+应用内自动更新位于 `Sources/PolyGateAdapters/Update/` 与 `Sources/PolyGateUI/App/Controllers/UpdateController*.swift`：`GitHubAppUpdater` / `UpdateController` 查询最新正式 Release，`UpdateChecksums`、`UpdatePackageVerifier` 与 `UpdateWorkspace` 校验并暂存下载包，随后由 `UpdateInstaller` / `UpdateInstallHelperScript` 在目标应用同目录备份、替换、验签、重启或回滚；`AppContainer` 同时装配 `ConfigDirectoryWatcher` 以支持配置热重载与运行期重建。
+
 ### 一次调用的时序（含审批模式选择）
 
 ![一次调用的时序（含审批模式选择）](docs/diagrams/sequence-zh.png)
 
 ### 调用状态与取消
 
-- 调用主流程顺序固定为：`session/new` → 审批模式处理（`manual` / `agent-default` / `mode:<id>`）→ 显式模型配置（如有）→ `.prompting` → `session/prompt` → 终态。
+- 调用主流程顺序固定为：调用参数校验（含 MCP 策略对 `approval_mode` 的校验）→ `session/new` → 审批模式处理（`manual` / `agent-default` / `mode:<id>`）→ 显式模型配置（如有）→ `.prompting` → `session/prompt` → 终态。命中 `PermissionModePolicy` 且受手动审批约束的 Agent 若被 MCP 覆盖为 `agent-default` 或放宽审批的 `mode:<id>`，在创建会话前即以 `PERMISSION_MODE_UNAVAILABLE` 拒绝。
 - 请求权限只在 `prompting` / `waitingForPermission` 状态下被接受；重复 ID、终态、取消中或状态不符的请求直接被拒绝/回以取消。
 - 权限等待期间用户点击「取消调用」或超过 `permissionTimeout` 时，PolyGate 向 Agent 回 `cancelled` 并取消调用；**不会自动选择允许**。
 - 活动调用、待处理权限、事件历史与短期 Token 的变更都会经 `EventBus` 投影到工作台。
@@ -229,12 +231,12 @@ swift run -c release PolyGate
 
 ### 数据目录与便携运行
 
-- 默认数据目录：`~/.polygate/`（隐藏目录）；首次启动若只存在旧目录 `~/Library/Application Support/PolyGate/`，会自动整体迁移。
+- 默认数据目录：`~/.polygate/`（隐藏目录）；首次启动若只存在旧目录 `~/Library/Application Support/PolyGate/`，会自动整体迁移。`ConfigDirectoryWatcher` 以 300 ms 防抖监听目录变化；非法外部修改被拒绝并保留当前配置，损坏的 `config.json` / `agents.json` 会以 `<name>.corrupt-<timestamp>` 备份后替换为默认值或重写。
 - 可通过环境变量 `POLYGATE_DATA_DIR=/path/to/dir` 覆盖，用于测试、演示或隔离数据。例如：
   ```bash
   POLYGATE_DATA_DIR=/tmp/polygate-data swift run PolyGate
   ```
-- 目录权限为 `0700`，文件权限为 `0600`；`config.json` 保存 `port` 与 `ingressToken`，`agents.json` 保存已登记的 Agent 数组。
+- 目录权限为 `0700`，文件权限为 `0600`；`config.json` 保存 `port`、`ingressToken` 与可调限额 `limits`，`agents.json` 保存已登记的 Agent 数组（含 `approvalMode`）。配置文件通过临时文件原子替换并回读校验；调用进行中时 `config.json` 的变更会延迟处理，空闲后重建运行时并保留网关运行状态。
 - `updates/` 保存更新暂存目录、辅助安装脚本、安装日志与安装结果文件。
 
 ### 应用更新
@@ -247,6 +249,16 @@ swift run -c release PolyGate
 - 更新包保留数据目录（包括 `POLYGATE_DATA_DIR` 覆盖值）。应用必须位于当前用户可写目录（如 `/Applications` 或 `~/Applications`），且不能是开发构建；只读位置或开发构建会禁用自动更新并显示原因，不会请求管理员权限或提权安装。
 - 设置页「检查更新」会立即执行同一流程，无论自动更新开关是否开启，发现新版本都会下载、校验、安装并重启；自动检查发现安装失败过的同一版本会跳过，手动检查会清除失败标记后重试。
 - 当前 `v0.1.2` 起内置自动更新器；`v0.1.1` 及更早版本不包含更新器，需先通过 `.pkg`/`.zip` 手动安装一次带更新器的版本（例如 `v0.1.2`），之后才能自动更新。更新完整性依赖 HTTPS、Release 同源 `SHA256SUMS.txt` 与本地签名校验，不引入 Sparkle 与 Apple Developer ID；发布者身份依赖 GitHub 仓库权限与 TLS。
+
+## 版本更新记录
+
+完整、面向用户的版本更新记录见 Web 站点的「更新记录」页面（`PolyGateWeb/` 的 `/changelog/` 路由）及仓库的 [GitHub Releases](https://github.com/2373434278/PolyGate/releases)；摘要如下：
+
+| 版本 | 日期 | 主题 |
+| --- | --- | --- |
+| `v0.1.2` | 2027-01-01 | 应用内自动更新、可配置审批模式（`manual` / `agent-default` / `mode:<id>` 与 MCP 策略保护）、配置热重载与可调限额、Qwen Code 策略、设置页整合 |
+| `v0.1.1` | 2026-12-31 | ACP 子代理会话（v1）、采用 ACPModel 协议层、macOS `.pkg` 安装包发布 |
+| `v0.1.0` | 2026-12-31 | 首个公开版本：MCP 网关、调用安全链、人工审批、凭证隔离、实时管道与联网资源库 |
 
 ## CI 与发布
 
@@ -306,7 +318,7 @@ swift run -c release PolyGate
 
 - 仅提供 macOS 桌面应用与 SwiftPM 工程；不提供 Windows / Linux 版本。
 - 网关为明文 HTTP 且仅监听回环地址，不适用于跨主机访问。
-- 策略标记为不支持的 ACP Agent 在 `manual` 下不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现；选择 `agent-default` 时所有 Agent 都不切换，权限行为完全由 Agent 自身默认配置决定。选择 `mode:<id>` 时模式 id 必须由目标会话公布，否则调用在 prompt 前以 `PERMISSION_MODE_UNAVAILABLE` 失败。
+- 策略标记为不支持的 ACP Agent 在 `manual` 下不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现；选择 `agent-default` 时所有 Agent 都不切换，权限行为完全由 Agent 自身默认配置决定。选择 `mode:<id>` 时模式 id 必须由目标会话公布，否则调用在 prompt 前以 `PERMISSION_MODE_UNAVAILABLE` 失败；受手动审批策略保护的 Agent 通过 MCP 覆盖时仍受策略表约束。
 - Release 提供的 `.pkg` 与 `.app` 使用 ad-hoc 签名，未进行 Apple Developer ID 签名与公证；如遇 Gatekeeper 提示，需右键「打开」、在「隐私与安全性」中允许，或移除隔离属性。
 - 内置自动更新仅支持 GitHub 正式 Release，要求应用为带更新器的打包构建并位于当前用户可写目录；`v0.1.1` 及更早版本需手动安装首个带更新器的版本（例如 `v0.1.2`）。ad-hoc 签名下更新包完整性由 HTTPS、`SHA256SUMS.txt` 与本地 `codesign --verify` 保证，不代表 Apple Developer ID 身份认证。
 - 真实 `claude-agent-acp` 集成测试默认跳过，需显式设置环境变量并安装可执行文件后运行（见[测试](#测试)）。
@@ -374,7 +386,7 @@ PolyGate/
 │   │   ├── Agent/                 # AgentConfig、AgentCommandIdentity、AgentObservedInfo、AgentProtocol、AgentVersion、SubagentProtocol
 │   │   ├── Gateway/               # GatewayError、GatewayConfig、GatewayLimits、CallerContext、MCPToolContracts、ProtocolFrame
 │   │   ├── Invocation/            # InvocationSnapshot、InvocationState、PipelineEvent、PrecheckReport、OutputBuffer、SessionItem
-│   │   ├── Permission/            # Permission、PermissionModePolicy
+│   │   ├── Permission/            # Permission、PermissionModePolicy、ApprovalMode
 │   │   ├── Token/                 # TokenAuditRecord、ContextUsageSnapshot
 │   │   └── Update/                # AppVersion（x.y.z 解析与比较）
 │   ├── PolyGateCore/              # 用例编排与端口抽象
@@ -387,7 +399,7 @@ PolyGate/
 │   │   ├── ACP/
 │   │   │   ├── Protocol/          # ACPFramingBuffer、ACPModeConfigurationParser、ACPPayloadMapper、ACPSubagentOwnership、ACPWireCodec、ACPProtocolFrameFormatter/Spool
 │   │   │   └── Session/           # ACPAgentSession(+Messaging/+Protocol/+Transport)、ACPAgentSessionFactory
-│   │   ├── Config/                # AppPaths、AtomicFileStore、ConfigStore、JSONAgentRegistry
+│   │   ├── Config/                # AppPaths、AtomicFileStore、ConfigStore、ConfigStoreError、ConfigDirectoryWatcher、JSONAgentRegistry
 │   │   ├── Infrastructure/        # SystemAgentProbe、SourceBuildInstaller、LibraryOnlineFetcher、LoginShellPath
 │   │   ├── MCP/                   # GatewayHost、MCPServerHost、MCPToolExecutor、MCPTools、IngressAuthenticator、GatewayHTTPProbe、HTTPShim、PortProbe
 │   │   ├── Protocol/              # ProtocolFramePayload
@@ -408,10 +420,9 @@ PolyGate/
 │   │       └── i18n/              # en.json、zh-CN.json
 │   └── ...
 └── Tests/
-    ├── PolyGateDomainTests/       # InvocationStateMachineTests（错误码与状态机）
+    ├── PolyGateDomainTests/       # InvocationStateMachineTests（错误码与状态机）、AppVersionTests（版本解析与比较）
     ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests、InvokeAgentChainTests、ModelSelectionTests、PermissionBrokerTests、PermissionFlowTests、PermissionModeTests、RichInvocationTests、SubagentSessionTests
-    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests、ACPWireCodecTests、ACPSubagentTransportTests、ACPTransportTests、MCPServerTests、MCPProtocolFrameTests、ConfigAndRegistryTests
-    ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、SubagentPresentationTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests
+    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests、ACPWireCodecTests、ACPSubagentTransportTests、ACPTransportTests、MCPServerTests、MCPProtocolFrameTests、ConfigAndRegistryTests、ConfigDirectoryWatcherTests、GitHubReleaseClientTests、UpdateInstallerTests、UpdatePackageVerifierTests
     ├── PolyGateUITests/           # I18nCatalogTests、LibraryCatalogTests、LibraryOnlineSyncTests、PipelineModelTests、SubagentPresentationTests、PrototypeFeatureModelTests、SourceBuildInstallerTests、SystemAgentProbeTests、UpdateControllerTests、TopStatusTopologyTests
     ├── PolyGateE2ETests/          # GatewayE2ETests
     └── PolyGateTestSupport/       # SharedTestSupport（假会话、假网关等）
@@ -420,8 +431,8 @@ PolyGate/
 ### 配置与数据文件
 
 - **`config.json`**：`{ "port": 7432, "ingressToken": "<随机 token>", "limits": { "maxConcurrent": 16, "maxDepth": 4, "invocationTimeoutSeconds": 300, "permissionTimeoutSeconds": 120, "maxPromptBytes": 64000, "maxOutputCharacters": 32000 } }`。端口范围 `1024...65535`，`ingressToken` 非空；`limits` 缺失时回退默认值，并在设置页「可调限额」中直接修改保存。
-- **`agents.json`**：`AgentConfig` 数组，每项含 `id`（UUID，创建后不可变）、`name`、`command`、`arguments`、`environment`、`enabled`、`icon`、`libraryId`。
-- 数据目录可通过 `POLYGATE_DATA_DIR` 覆盖；写入采用临时文件 + 原子替换，并回读校验；外部修改 `config.json` 或 `agents.json` 后会校验并热加载，非法内容会被拒绝并保留当前配置。
+- **`agents.json`**：`AgentConfig` 数组，每项含 `id`（UUID，创建后不可变）、`name`、`command`、`arguments`、`environment`、`enabled`、`icon`、`libraryId`、`approvalMode`（`manual` 默认 / `agent-default` / `mode:<id>`；非法值解码回退 `manual`，受策略保护的 Agent 通过 MCP 覆盖受策略表约束）。
+- 数据目录可通过 `POLYGATE_DATA_DIR` 覆盖；写入采用临时文件 + 原子替换，并回读校验；`ConfigDirectoryWatcher` 300 ms 防抖校验并热加载外部修改，非法内容会被拒绝并保留当前配置，损坏文件先以 `<name>.corrupt-<timestamp>` 备份再替换为默认值（`agents.json` 同样备份后重写）；调用进行中时 `config.json` 变更延迟应用，随后重建运行时并保留网关运行状态。
 - 联网资源库目录快照包含 23 项：10 个 ACP Agent、8 个 MCP Server、5 篇文档；Agent 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），详见 `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`。
 - **`updates/`**：`staging/v<version>/` 暂存下载包与解压应用，`install-helper-<UUID>.sh`、`install.log` 与 `install-result.txt` 由辅助安装脚本创建；`install-result.txt` 记录上次安装的 `success`/`failure` 结果，成功由新版本读取后删除，失败保留以抑制同一版本的自动重试。
 
@@ -457,12 +468,14 @@ POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAg
 - 真实 Agent 集成测试要求设置 `POLYGATE_RUN_REAL_AGENT_TESTS=1` 且 PATH 中可找到 `claude-agent-acp`；否则以 `XCTSkip` 跳过并在输出中说明原因。
 - `PermissionModeTests` 验证：Claude Agent 调用在 `session/prompt` 前先切换手动审批模式并记录时间线；缺少能力或切换失败时以 `PERMISSION_MODE_UNAVAILABLE` 在 prompt 前失败；`agent-default` 不发送切换请求并记录沿用时间线；自定义 `mode:<id>` 切换并发布自定义时间线；单次调用的 `approval_mode` 覆盖 Agent 配置；非策略 Agent 在 `manual` 下不触发切换。
 - `PermissionFlowTests` 验证权限请求/响应、超时、取消与并发等待不回退。
+- `ConfigDirectoryWatcherTests` 验证 300 ms 防抖、外部配置/Agents 热加载、非法修改拒绝保留当前配置、损坏文件备份回退与原子写入回读。
 - `ACPTransportTests/testRealAgentManualApprovalModeSelection` 验证真实协议帧包含 `session/set_config_option`、`configId == "mode"`、`value == "default"`，并观测 `currentMode == "default"`。
 - `ACPWireCodecTests` 与 `ACPSubagentTransportTests`（配合 `Fixtures/acp_subagent_fixture.py`）验证 ACPModel 出站编码、严格入站错误映射、`subagent_update` / `session_message` patch 语义与子代理定向取消。
 - `SubagentSessionTests` 验证根/子代理流隔离、子代理记录更新、子代理权限定向取消与终态清理；`SubagentPresentationTests` 覆盖子代理树、终态断开/状态未确认展示与取消可用条件。
 - `AppVersionTests` 验证 `v0.10.0 > v0.9.9`、`v1.2.3 == 1.2.3` 以及缺段、预发布与非数字输入被拒绝。
 - `UpdateControllerTests` 覆盖手动/自动检查、下载校验暂存、空闲闸门等待、安装重启、失败结果抑制与手动重试、关闭自动更新取消自动检查、启动读取成功/失败结果及不支持位置状态。
 - `GitHubReleaseClientTests`、`UpdatePackageVerifierTests` 与 `UpdateInstallerTests` 覆盖 Release 元数据/资产校验、`SHA256SUMS.txt` 解析、版本/架构/签名校验与安装结果文件解析清理。
+- Web 站点验证在 `PolyGateWeb/` 中执行 `make test`（`vue-tsc --noEmit` 与 Vitest）与 `make e2e`（构建后 Playwright 检查首页、文档、配置、发布、更新记录五个路由的预渲染、CSP、无障碍与移动端导航）。
 
 ## 贡献
 

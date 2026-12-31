@@ -5,16 +5,23 @@ flowchart TB
         ENTRY["GatewayHost + IngressAuthenticator<br/>Hummingbird · 127.0.0.1:7432<br/>校验 Bearer ingressToken"]
         MCP["MCPServerHost + MCPTools<br/>polygate_list_agents<br/>polygate_call_agent"]
         CHAIN["InvokeAgent 调用链<br/>TargetValidation → RecursionGuard<br/>→ ConcurrencyGate → Execute"]
-        COORD["InvocationCoordinator<br/>会话 / 权限 / 超时 / 取消 / 事件"]
+        COORD["InvocationCoordinator<br/>会话 / 审批模式 / 权限 / 超时 / 取消 / 事件"]
+        POLICY["ApprovalMode + PermissionModePolicy<br/>manual / agent-default / mode:&lt;id&gt;<br/>受策略约束的 MCP 覆盖保护"]
         BROKER["PermissionBroker"]
         VAULT["TokenVault"]
-        UI["SwiftUI 工作台<br/>实时管道 / Agents / 资源库 / 设置<br/>ConfigStore + JSONAgentRegistry"]
+        CONFIG["ConfigStore + JSONAgentRegistry<br/>ConfigDirectoryWatcher（300 ms 防抖）<br/>config.json / agents.json 热重载"]
+        UI["SwiftUI 工作台<br/>实时管道 / Agents / 资源库 / 设置<br/>审批模式 · 可调限额 · 应用更新"]
         FACTORY["ACPAgentSessionFactory"]
+        UPDATE["GitHubAppUpdater + UpdateController<br/>Release / SHA-256 / 包信息 / 架构 / 签名校验<br/>暂存 → 辅助脚本替换 / 验签 / 回滚"]
 
         ENTRY --> MCP --> CHAIN --> COORD
+        COORD --> POLICY
         COORD <-->|"权限请求 / 响应"| BROKER
         BROKER <-->|"审批卡片 / selected(optionId)"| UI
-        UI <-->|"状态投影 / 操作"| COORD
+        UI <-->|"状态投影 / 操作（审批模式、限额、更新）"| COORD
+        CONFIG <-->|"原子读写 / 热重载 / 延迟应用"| UI
+        CONFIG -.->|"运行时重建与配置热更新"| COORD
+        UI <-->|"检查更新 / 手动安装 / 开关自动更新"| UPDATE
         COORD --> VAULT
         COORD --> FACTORY
         VAULT -.->|"短期 token 注入会话 MCP 配置"| FACTORY
@@ -24,6 +31,11 @@ flowchart TB
         AGENT["claude-agent-acp / codex-acp / gemini / ..."]
     end
 
+    subgraph Release["GitHub 正式 Release"]
+        RELEASE["PolyGate-&lt;version&gt;-macos-universal.zip<br/>SHA256SUMS.txt"]
+    end
+
     Client -->|"Streamable HTTP + Bearer"| ENTRY
     FACTORY -->|"stdio JSON-RPC（ACP）"| AGENT
     AGENT -->|"回调 /mcp（短期 Bearer token）"| ENTRY
+    UPDATE -->|"HTTPS 查询最新正式版 / 下载 / 校验"| RELEASE

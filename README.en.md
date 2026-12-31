@@ -13,13 +13,13 @@
 
 [简体中文](README.md) | English
 
-[Features](#features) · [Screenshots](#screenshots) · [Architecture and Flow](#architecture-and-flow) · [Quick Start](#quick-start) · [Installer Package](#installer-package-recommended) · [One-line Install](#one-line-install-curl) · [CI and Releases](#ci-and-releases) · [Package Structure](#package-and-project-structure) · [Testing](#testing) · [Contributing](#contributing)
+[Features](#features) · [Screenshots](#screenshots) · [Architecture and Flow](#architecture-and-flow) · [Quick Start](#quick-start) · [Installer Package](#installer-package-recommended) · [One-line Install](#one-line-install-curl) · [Application Updates](#application-updates) · [Version History](#version-history) · [CI and Releases](#ci-and-releases) · [Package Structure](#package-and-project-structure) · [Testing](#testing) · [Contributing](#contributing)
 
 </div>
 
 PolyGate is a native macOS SwiftUI app and a local Agent-to-Agent gateway. External MCP clients (Claude Code, Codex, Cursor, and others) connect to PolyGate through a local Streamable HTTP endpoint, discover local ACP Agents with `polygate_list_agents`, and invoke them with `polygate_call_agent`. PolyGate launches ACP subprocesses, orchestrates the invocation chain, forwards permission approval requests, injects invocation-scoped short-lived credentials, and projects every invocation into the live pipeline UI.
 
-The gateway listens on `127.0.0.1` only, and every request must carry an `ingressToken`. Each nested invocation receives a short-lived token bound to its call tree, revoked immediately when the invocation reaches a terminal state. Each Agent's approval mode is configurable through `approvalMode` in `agents.json` (default `manual`: policy-table Agents such as Claude Agent are switched to manual mode before `session/prompt`, for example Claude's `default` / Manual; you can also explicitly select `agent-default` or `mode:<id>`), and every call can override it with the MCP argument `approval_mode` or in the invoke sheet. Permission requests appear as approval cards and are **never auto-approved** in manual mode.
+The gateway listens on `127.0.0.1` only, and every request must carry an `ingressToken`. Each nested invocation receives a short-lived token bound to its call tree, revoked immediately when the invocation reaches a terminal state. Each Agent's approval mode is configurable through `approvalMode` in `agents.json` (default `manual`: policy-table Agents such as Claude Agent are switched to manual mode before `session/prompt`, for example Claude's `default` / Manual; you can also explicitly select `agent-default` or `mode:<id>`), and every call can override it with the MCP argument `approval_mode` or in the invoke sheet. Permission requests appear as approval cards and are **never auto-approved** under any mode.
 
 ## Screenshots
 
@@ -45,7 +45,7 @@ Preview the invocation path and deterministic precheck result before confirming;
 
 ### Online library
 
-22 built-in resources (9 ACP Agents, 8 MCP Servers, 5 documents), with online sync, search, and source-build installation:
+23 built-in resources (10 ACP Agents, 8 MCP Servers, 5 documents), with online sync, search, and source-build installation:
 
 ![Online library](docs/screenshots/library.png)
 
@@ -64,8 +64,8 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 ## Features
 
 - **MCP gateway**: Built-in Streamable HTTP MCP Server exposing `polygate_list_agents` and `polygate_call_agent`. Listens on `127.0.0.1` only and validates the Bearer `ingressToken` at the ingress.
-- **ACP Agent orchestration**: Register any local ACP Agent command (Claude Agent, Codex, Gemini CLI, goose, etc.) and drive `initialize`, `session/new`, and `session/prompt` over stdio JSON-RPC.
-- **Selectable approval modes**: Each Agent configures `approvalMode` (default `manual`: for policy-table Agents, switch to manual approval mode after `session/new` and before model configuration and `session/prompt`; `agent-default` keeps the Agent's own default; `mode:<id>` switches to a mode advertised by the session), and each call can override it with `approval_mode`. `session/request_permission` becomes an approval card; `selected(optionId)` is returned verbatim, and timeouts cancel the invocation.
+- **ACP Agent orchestration**: Register any local ACP Agent command (Claude Agent, Codex, Gemini CLI, goose, Qwen Code, etc.) and drive `initialize`, `session/new`, and `session/prompt` over stdio JSON-RPC.
+- **Selectable approval modes**: Each Agent configures `approvalMode` (default `manual`: for policy-table Agents, switch to manual approval mode after `session/new` and before model configuration and `session/prompt`; `agent-default` keeps the Agent's own default; `mode:<id>` switches to a mode advertised by the session), and each call can override it with `approval_mode`. When an MCP override targets an Agent protected by the manual-approval policy, only omitting the argument, `manual`, or the policy-declared mode is allowed; other values fail with `PERMISSION_MODE_UNAVAILABLE` before a session is created. `session/request_permission` becomes an approval card; `selected(optionId)` is returned verbatim, and timeouts/cancellations reply `cancelled` without ever auto-allowing.
 - **Invocation safety chain**: `TargetValidation → RecursionGuard → ConcurrencyGate → Execute`. Rejects self-calls, recursion cycles, and calls beyond `maxDepth`; returns `BUSY` when `maxConcurrent` is reached (no queueing).
 - **Credential isolation**: `TokenVault` manages short-lived invocation credentials. Every invocation gets a random 32-byte token injected into that session's `mcpServers` config so the child Agent can call back into PolyGate for nested invocations; the token is revoked on terminal state. Settings exposes audit records and token verification.
 - **Observable pipeline**: Topology graph/invocation list, invocation sessions, timeline, tool-call cards, ACP protocol-frame inspector, context usage, and permission-request progress.
@@ -74,7 +74,7 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 - **ACP protocol layer**: ACP JSON-RPC types and Codable semantics come from vendored `ACPModel` ([`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5, Apache-2.0); strict stdio transport, process supervision, permission approval, outgoing-frame redaction, and ordering guarantees remain PolyGate-owned.
 - **Subagent observability**: Supports the ACP v1 Subagent Sessions opt-in, showing subagent hierarchy, title/description/state, capabilities and context usage, child-session timelines, and `session_message` cards; supports subagent permission requests and targeted cancellation.
 - **Agents management**: Add, edit, and delete local Agents; probe versions, capabilities, and model lists; run `发起调用测试`; lock command editing and deletion while invocations are active.
-- **Online library**: Built-in catalog of 9 ACP Agents, 8 MCP Servers, and 5 documents with online sync, online configuration, and source-build installation flows.
+- **Online library**: Built-in catalog of 10 ACP Agents, 8 MCP Servers, and 5 documents with online sync, online configuration, and source-build installation flows.
 - **Desktop experience**: Single-window SwiftUI workbench, Simplified Chinese / English UI, auto / light / dark appearance, collapsible sidebar.
 - **Application updates**: Packaged apps query the latest stable GitHub Release after launch and every 24 hours; new versions are downloaded, verified, replaced in place, and relaunched automatically. Restart waits until no invocation is active. Settings shows the current version, an automatic-update toggle, and Check for Updates.
 
@@ -86,13 +86,15 @@ Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JS
 
 The composition root for ingress wiring lives in `Sources/PolyGateApp/AppContainer.swift`: `ConfigStore → JSONAgentRegistry → TokenVault / EventBus / PermissionBroker / GatewayEndpoint / ACPAgentSessionFactory / InvocationCoordinator / InvokeAgent / MCPServerHost / IngressAuthenticator / GatewayHost → AppRuntime → AppModel`.
 
+The in-app updater lives in `Sources/PolyGateAdapters/Update/` and `Sources/PolyGateUI/App/Controllers/UpdateController*.swift`: `GitHubAppUpdater` / `UpdateController` query the latest stable Release, `UpdateChecksums`, `UpdatePackageVerifier`, and `UpdateWorkspace` verify and stage the download, then `UpdateInstaller` / `UpdateInstallHelperScript` backup, replace, re-verify, relaunch, or roll back the app in place. `AppContainer` also wires `ConfigDirectoryWatcher` for configuration hot reload and runtime rebuilds.
+
 ### Sequence of one invocation (with approval mode selection)
 
 ![Sequence of one invocation with approval mode selection](docs/diagrams/sequence-en.png)
 
 ### Invocation states and cancellation
 
-- The main flow order is fixed: `session/new` → approval mode handling (`manual` / `agent-default` / `mode:<id>`) → explicit model configuration (if any) → `.prompting` → `session/prompt` → terminal state.
+- The main flow order is fixed: call argument validation (including MCP policy checks on `approval_mode`) → `session/new` → approval mode handling (`manual` / `agent-default` / `mode:<id>`) → explicit model configuration (if any) → `.prompting` → `session/prompt` → terminal state. When an MCP call matches `PermissionModePolicy` and the target Agent requires manual approval, overriding it with `agent-default` or a looser `mode:<id>` fails with `PERMISSION_MODE_UNAVAILABLE` before a session is created.
 - Permission requests are accepted only in `prompting` / `waitingForPermission` states. Duplicate IDs, terminal states, cancelling invocations, or mismatched states are rejected or answered with cancellation.
 - If the user clicks cancel or `permissionTimeout` elapses while waiting, PolyGate answers `cancelled` to the Agent and cancels the invocation; it **never automatically selects allow**.
 - Active invocations, pending permissions, event history, and short-lived token changes are all projected to the workbench through `EventBus`.
@@ -115,6 +117,7 @@ The policy table is defined in `Sources/PolyGateDomain/Permission/PermissionMode
 | Gemini CLI (`acp-gemini`) | `mode` / `default` | Switch to manual approval mode under `manual` |
 | goose (`acp-goose`) | `mode` / `approve` | Switch to manual approval mode under `manual` |
 | Codex (`acp-codex`) | `mode` / `read-only` | Switch to manual approval mode under `manual`; policy records minimum version `2.0.0` |
+| Qwen Code (`acp-qwen`) | `mode` / `default` | Switch to manual approval mode under `manual` |
 | Cursor (`acp-cursor`) | `mode` / — | Marked unsupported; no switch under `manual` |
 | Amp (`acp-amp`) | `permission` / — | Marked unsupported; no switch under `manual` |
 | OpenCode / Cline / OpenCodeReview | — | Marked unsupported; no switch under `manual` |
@@ -228,12 +231,12 @@ The script builds release binaries with `arm64-apple-macosx14.0` and `x86_64-app
 
 ### Data directory and portable runs
 
-- Default data directory: `~/.polygate/` (hidden directory); on first launch, an existing legacy `~/Library/Application Support/PolyGate/` directory is migrated automatically.
+- Default data directory: `~/.polygate/` (hidden directory); on first launch, an existing legacy `~/Library/Application Support/PolyGate/` directory is migrated automatically. `ConfigDirectoryWatcher` watches the directory with a 300 ms debounce; invalid external edits are rejected while the current config is kept, and corrupt `config.json` / `agents.json` files are backed up as `<name>.corrupt-<timestamp>` before defaults are restored or the file is rewritten.
 - Override it with `POLYGATE_DATA_DIR=/path/to/dir` for testing, demos, or isolated data. For example:
   ```bash
   POLYGATE_DATA_DIR=/tmp/polygate-data swift run PolyGate
   ```
-- Directory permissions are `0700` and file permissions are `0600`; `config.json` stores `port`, `ingressToken`, and configurable limits (`limits`), while `agents.json` stores the array of registered Agents.
+- Directory permissions are `0700` and file permissions are `0600`; `config.json` stores `port`, `ingressToken`, and configurable limits (`limits`), while `agents.json` stores the array of registered Agents (including `approvalMode`). Configuration files are written atomically via temporary files and read back to verify; changes to `config.json` during active invocations are deferred, then the runtime is rebuilt while preserving the gateway's running state.
 - `updates/` stores staged update downloads, helper installer scripts, the install log, and the install result file.
 
 ### Application Updates
@@ -246,6 +249,16 @@ Packaged apps check shortly after launch and query the latest stable GitHub Rele
 - Updates preserve the data directory (including `POLYGATE_DATA_DIR`). The app must live in a user-writable directory (for example `/Applications` or `~/Applications`) and must be a packaged build rather than a development build. Read-only locations and development builds disable automatic updates and show the reason; PolyGate never asks for an administrator password or elevates privileges.
 - Check for Updates in Settings runs the same flow immediately. Regardless of the automatic-update toggle, a newer version is downloaded, verified, installed, and relaunched. Automatic checks skip a version whose install previously failed; manual checks clear the failure marker and retry.
 - Versions `v0.1.2` and later include the built-in updater; `v0.1.1` and earlier have no updater and must be manually installed once using the `.pkg`/`.zip` (for example `v0.1.2`) before automatic updates work. Update integrity relies on HTTPS, the release's own `SHA256SUMS.txt`, and local signature verification, without Sparkle or an Apple Developer ID; publisher identity depends on GitHub repository permissions and TLS.
+
+## Version History
+
+The complete user-facing changelog lives on the Web site's Changelog page (`PolyGateWeb/` route `/changelog/`) and in the repository's [GitHub Releases](https://github.com/2373434278/PolyGate/releases); summary:
+
+| Version | Date | Highlights |
+| --- | --- | --- |
+| `v0.1.2` | 2027-01-01 | In-app automatic updates, selectable approval modes (`manual` / `agent-default` / `mode:<id>` with MCP policy protection), configuration hot reload and adjustable limits, Qwen Code policy, settings integration |
+| `v0.1.1` | 2026-12-31 | ACP subagent sessions (v1), ACPModel protocol layer, macOS `.pkg` installer release |
+| `v0.1.0` | 2026-12-31 | First public release: MCP gateway, invocation safety chain, manual approval, credential isolation, live pipeline, and online library |
 
 ## CI and Releases
 
@@ -305,7 +318,7 @@ Before entering `InvocationCoordinator`, `polygate_call_agent` executes: `Target
 
 - Only the macOS desktop app and SwiftPM project are provided; no Windows or Linux builds.
 - The gateway uses plain HTTP and binds to loopback only; it is not suitable for cross-host access.
-- ACP Agents marked unsupported by the policy table are not forced into manual approval mode under `manual`; their permission behavior depends on the Agent implementation. Under `agent-default` no Agent is switched and permission behavior follows the Agent's own default configuration. Under `mode:<id>`, the id must be advertised by the target session, otherwise the invocation fails with `PERMISSION_MODE_UNAVAILABLE` before prompt.
+- ACP Agents marked unsupported by the policy table are not forced into manual approval mode under `manual`; their permission behavior depends on the Agent implementation. Under `agent-default` no Agent is switched and permission behavior follows the Agent's own default configuration. Under `mode:<id>`, the id must be advertised by the target session, otherwise the invocation fails with `PERMISSION_MODE_UNAVAILABLE` before prompt; MCP overrides for Agents protected by the manual-approval policy remain constrained by the policy table.
 - The `.pkg` and `.app` provided in Releases are ad-hoc signed and not signed or notarized with an Apple Developer ID; if Gatekeeper warns, right-click and choose Open, allow the item in Privacy & Security, or remove the quarantine attribute.
 - Built-in updates support only stable GitHub Releases, require a packaged build with the updater in a user-writable location, and `v0.1.1` or earlier must manually install the first updater-enabled version (for example `v0.1.2`). With ad-hoc signing, package integrity is guaranteed by HTTPS, `SHA256SUMS.txt`, and local `codesign --verify`, not by Apple Developer ID identity.
 - The real `claude-agent-acp` integration test is skipped by default; set the environment variable and install the executable to run it (see [Testing](#testing)).
@@ -373,7 +386,7 @@ PolyGate/
 │   │   ├── Agent/                 # AgentConfig, AgentCommandIdentity, AgentObservedInfo, AgentProtocol, AgentVersion, SubagentProtocol
 │   │   ├── Gateway/               # GatewayError, GatewayConfig, GatewayLimits, CallerContext, MCPToolContracts, ProtocolFrame
 │   │   ├── Invocation/            # InvocationSnapshot, InvocationState, PipelineEvent, PrecheckReport, OutputBuffer, SessionItem
-│   │   ├── Permission/            # Permission, PermissionModePolicy
+│   │   ├── Permission/            # Permission, PermissionModePolicy, ApprovalMode
 │   │   ├── Token/                 # TokenAuditRecord, ContextUsageSnapshot
 │   │   └── Update/                # AppVersion (x.y.z parsing and comparison)
 │   ├── PolyGateCore/              # Use-case orchestration and port abstractions
@@ -386,7 +399,7 @@ PolyGate/
 │   │   ├── ACP/
 │   │   │   ├── Protocol/          # ACPFramingBuffer, ACPModeConfigurationParser, ACPPayloadMapper, ACPSubagentOwnership, ACPWireCodec, ACPProtocolFrameFormatter/Spool
 │   │   │   └── Session/           # ACPAgentSession(+Messaging/+Protocol/+Transport), ACPAgentSessionFactory
-│   │   ├── Config/                # AppPaths, AtomicFileStore, ConfigStore, JSONAgentRegistry
+│   │   ├── Config/                # AppPaths, AtomicFileStore, ConfigStore, ConfigStoreError, ConfigDirectoryWatcher, JSONAgentRegistry
 │   │   ├── Infrastructure/        # SystemAgentProbe, SourceBuildInstaller, LibraryOnlineFetcher, LoginShellPath
 │   │   ├── MCP/                   # GatewayHost, MCPServerHost, MCPToolExecutor, MCPTools, IngressAuthenticator, GatewayHTTPProbe, HTTPShim, PortProbe
 │   │   ├── Protocol/              # ProtocolFramePayload
@@ -407,10 +420,9 @@ PolyGate/
 │   │       └── i18n/              # en.json, zh-CN.json
 │   └── ...
 └── Tests/
-    ├── PolyGateDomainTests/       # InvocationStateMachineTests (error codes and state machine)
+    ├── PolyGateDomainTests/       # InvocationStateMachineTests (error codes and state machine), AppVersionTests (version parsing and comparison)
     ├── PolyGateCoreTests/         # CoordinatorCancellationRaceTests, InvokeAgentChainTests, ModelSelectionTests, PermissionBrokerTests, PermissionFlowTests, PermissionModeTests, RichInvocationTests, SubagentSessionTests
-    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests, ACPWireCodecTests, ACPSubagentTransportTests, ACPTransportTests, MCPServerTests, MCPProtocolFrameTests, ConfigAndRegistryTests
-    ├── PolyGateUITests/           # I18nCatalogTests, LibraryCatalogTests, LibraryOnlineSyncTests, PipelineModelTests, SubagentPresentationTests, PrototypeFeatureModelTests, SourceBuildInstallerTests, SystemAgentProbeTests
+    ├── PolyGateAdaptersTests/     # ACPModeConfigurationTests, ACPWireCodecTests, ACPSubagentTransportTests, ACPTransportTests, MCPServerTests, MCPProtocolFrameTests, ConfigAndRegistryTests, ConfigDirectoryWatcherTests, GitHubReleaseClientTests, UpdateInstallerTests, UpdatePackageVerifierTests
     ├── PolyGateUITests/           # I18nCatalogTests, LibraryCatalogTests, LibraryOnlineSyncTests, PipelineModelTests, SubagentPresentationTests, PrototypeFeatureModelTests, SourceBuildInstallerTests, SystemAgentProbeTests, UpdateControllerTests, TopStatusTopologyTests
     ├── PolyGateE2ETests/          # GatewayE2ETests
     └── PolyGateTestSupport/       # SharedTestSupport (fake sessions, fake gateways, etc.)
@@ -419,9 +431,9 @@ PolyGate/
 ### Configuration and data files
 
 - **`config.json`**: `{ "port": 7432, "ingressToken": "<random token>", "limits": { "maxConcurrent": 16, "maxDepth": 4, "invocationTimeoutSeconds": 300, "permissionTimeoutSeconds": 120, "maxPromptBytes": 64000, "maxOutputCharacters": 32000 } }`. Port range `1024...65535`, `ingressToken` must be non-empty; missing `limits` falls back to defaults and can be edited in Settings → Configurable limits.
-- **`agents.json`**: Array of `AgentConfig`, each with `id` (UUID, immutable after creation), `name`, `command`, `arguments`, `environment`, `enabled`, `icon`, and `libraryId`.
-- The data directory can be overridden with `POLYGATE_DATA_DIR`; writes use temporary files + atomic replacement and are read back to verify. External edits to `config.json` or `agents.json` are validated and hot-reloaded; invalid writes are rejected and keep the current config.
-- The online library catalog snapshot contains 22 entries: 9 ACP Agents, 8 MCP Servers, and 5 documents. Agent icons come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); see `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`.
+- **`agents.json`**: Array of `AgentConfig`, each with `id` (UUID, immutable after creation), `name`, `command`, `arguments`, `environment`, `enabled`, `icon`, `libraryId`, and `approvalMode` (`manual` default / `agent-default` / `mode:<id>`; invalid values decode back to `manual`, and MCP overrides for policy-protected Agents remain constrained by the policy table).
+- The data directory can be overridden with `POLYGATE_DATA_DIR`; writes use temporary files + atomic replacement and are read back to verify. `ConfigDirectoryWatcher` validates and hot-reloads external edits with a 300 ms debounce; invalid writes are rejected and keep the current config, and corrupt files are first backed up as `<name>.corrupt-<timestamp>` before defaults are restored (or `agents.json` is rewritten). Changes to `config.json` during active invocations are deferred, then the runtime is rebuilt while preserving the gateway's running state.
+- The online library catalog snapshot contains 23 entries: 10 ACP Agents, 8 MCP Servers, and 5 documents. Agent icons come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); see `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`.
 - **`updates/`**: `staging/v<version>/` holds the downloaded zip and extracted app; `install-helper-<UUID>.sh`, `install.log`, and `install-result.txt` are created by the helper installer script. `install-result.txt` records the last install's `success`/`failure` outcome; success is read and deleted by the new version, while failure is retained to suppress automatic retries of the same version.
 
 ## Testing
@@ -456,7 +468,14 @@ POLYGATE_RUN_REAL_AGENT_TESTS=1 swift test --filter ACPTransportTests/testRealAg
 - The real Agent integration test requires `POLYGATE_RUN_REAL_AGENT_TESTS=1` and `claude-agent-acp` on `PATH`; otherwise it is skipped with `XCTSkip` and the reason is printed.
 - `PermissionModeTests` verify: a Claude Agent invocation switches to manual approval mode before `session/prompt` and records the timeline; missing capability or switching failure fails with `PERMISSION_MODE_UNAVAILABLE` before prompt; `agent-default` sends no switch request and records the inherit timeline; a custom `mode:<id>` switches and publishes a custom timeline; a per-call `approval_mode` overrides the Agent configuration; non-policy Agents do not trigger a switch under `manual`.
 - `PermissionFlowTests` verify permission request/response, timeout, cancellation, and concurrent waiting without regression.
+- `ConfigDirectoryWatcherTests` verify 300 ms debouncing, external config/Agents hot reload, rejected invalid edits keeping the current config, corrupt-file backup and fallback, and atomic writes with read-back verification.
 - `ACPTransportTests/testRealAgentManualApprovalModeSelection` verifies real protocol frames contain `session/set_config_option`, `configId == "mode"`, and `value == "default"`, and observes `currentMode == "default"`.
+- `ACPWireCodecTests` and `ACPSubagentTransportTests` (with `Fixtures/acp_subagent_fixture.py`) verify ACPModel outbound encoding, strict inbound error mapping, `subagent_update` / `session_message` patch semantics, and targeted subagent cancellation.
+- `SubagentSessionTests` verify root/child stream isolation, subagent record updates, targeted cancellation of subagent permissions, and terminal cleanup; `SubagentPresentationTests` cover the subagent tree, terminal disconnect/unconfirmed-status display, and cancellation availability.
+- `AppVersionTests` verify `v0.10.0 > v0.9.9`, `v1.2.3 == 1.2.3`, and that missing segments, prerelease strings, and non-numeric input are rejected.
+- `UpdateControllerTests` cover manual/automatic checks, download verification and staging, the idle gate, install and relaunch, failure-result suppression and manual retry, cancelling automatic checks when auto-update is off, reading success/failure results at launch, and unsupported-location states.
+- `GitHubReleaseClientTests`, `UpdatePackageVerifierTests`, and `UpdateInstallerTests` cover Release metadata/asset validation, `SHA256SUMS.txt` parsing, version/architecture/signature verification, and install-result-file parsing and cleanup.
+- Web site verification runs inside `PolyGateWeb/`: `make test` (`vue-tsc --noEmit` and Vitest) and `make e2e` (after building, Playwright checks prerendering, CSP, accessibility, and mobile navigation across the five routes: home, docs, config, releases, and changelog).
 
 ## Contributing
 

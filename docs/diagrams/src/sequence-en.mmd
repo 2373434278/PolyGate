@@ -9,13 +9,15 @@ sequenceDiagram
 
     Client->>GW: POST /mcp (Bearer ingressToken) tools/call polygate_call_agent
     GW->>Chain: Authenticated, parse MCP tool arguments
+    Chain->>Chain: Validate approval_mode (reject empty id / unknown mode:<id>, policy Agents allow only omitted, manual or declared mode)
     Chain->>Chain: TargetValidation → RecursionGuard → ConcurrencyGate
+    Note over Chain,GW: Disallowed overrides for policy Agents fail with<br/>PERMISSION_MODE_UNAVAILABLE before a session is created
     Chain->>Coord: start(InvokeAgentCommand)
     Coord->>Agent: initialize
     Coord->>Agent: session/new (cwd, inject session-scoped short-lived MCP token)
-    Note over Coord,Agent: Handle approval mode: manual switches policy Agents to manual approval mode,<br/>agent-default sends no switch, mode:<id> switches to a session-advertised mode
+    Note over Coord,Agent: Handle ApprovalMode: manual switches policy Agents to manual approval mode,<br/>agent-default sends no switch, mode:〈id〉 switches to a session-advertised mode
     Coord->>Agent: session/set_config_option / session/set_mode (only when switching is required)
-    Note over Coord,Agent: Missing mode, failed switch or missing capability fails with<br/>PERMISSION_MODE_<br/>UNAVAILABLE<br/>before prompt
+    Note over Coord,Agent: Missing mode, failed switch or missing ApprovalModeConfigurable fails with<br/>PERMISSION_MODE_<br/>UNAVAILABLE<br/>before prompt
     Coord->>UI: Timeline: 权限模式：mode = default（手动审批） and similar entries
     opt Caller specified a model
         Coord->>Agent: session/set_config_option (model config)
@@ -25,6 +27,7 @@ sequenceDiagram
     Coord->>UI: Permission request card (waiting for user choice)
     UI->>Coord: PermissionBroker returns selected(optionId)
     Coord->>Agent: Permission response selected(optionId)
+    Note over Coord,Agent: Permission timeout or cancellation: reply cancelled, never auto-allow
     Agent-->>Coord: Output and final response
     Coord->>Coord: Terminal cleanup and revoke short-lived token
     Coord-->>Client: polygate_call_agent returns final text
