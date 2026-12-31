@@ -66,15 +66,19 @@ final class ModelSelectionTests: XCTestCase {
             if case .timeline(let entry) = event.payload { return entry }
             return nil
         }
-        XCTAssertTrue(timelines.contains { entry in
+        let sessionEntry = try XCTUnwrap(timelines.first { entry in
             entry.kind == .lifecycle
                 && entry.text.hasPrefix("session/new：cwd \(URL(fileURLWithPath: "/tmp").resolvingSymlinksInPath().path)，")
                 && entry.text.hasSuffix("，model gpt-5")
         })
-        XCTAssertTrue(timelines.contains { entry in
+        XCTAssertFalse(sessionEntry.isLocalizable)
+        let modelEntry = try XCTUnwrap(timelines.first { entry in
             entry.kind == .lifecycle
                 && entry.text == "session/new：携带模型配置 model = gpt-5（外部调用方 切换）"
         })
+        XCTAssertTrue(modelEntry.isLocalizable)
+        let startupEntry = try XCTUnwrap(timelines.first { $0.text.hasPrefix("启动子进程：") })
+        XCTAssertFalse(startupEntry.isLocalizable)
 
         let latestSnapshot = events.compactMap { event -> InvocationSnapshot? in
             if case .invocationUpdated(let snapshot) = event.payload { return snapshot }

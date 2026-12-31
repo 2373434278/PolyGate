@@ -17,7 +17,8 @@ extension InvocationCoordinator {
         await publishTimeline(
             id,
             kind: .lifecycle,
-            text: "启动子进程：/usr/bin/env \(config.command)\(hiddenArguments)（cwd \(cwd)）"
+            text: "启动子进程：/usr/bin/env \(config.command)\(hiddenArguments)（cwd \(cwd)）",
+            isLocalizable: false
         )
 
         guard let aliveBeforeStart = active[id],
@@ -72,7 +73,12 @@ extension InvocationCoordinator {
 
         // 2. ACP initialize
         guard await transition(id, to: .initializing) else { return }
-        await publishTimeline(id, kind: .lifecycle, text: "ACP initialize：protocolVersion 1，clientCapabilities {}")
+        await publishTimeline(
+            id,
+            kind: .lifecycle,
+            text: "ACP initialize：protocolVersion 1，clientCapabilities {}",
+            isLocalizable: true
+        )
         let capabilities: AgentCapabilities
         do {
             capabilities = try await session.initialize()
@@ -128,7 +134,12 @@ extension InvocationCoordinator {
             return
         }
         let modelSuffix = explicitModel.map { "，model \($0)" } ?? ""
-        await publishTimeline(id, kind: .lifecycle, text: "session/new：cwd \(cwd)，mcpServers \(injectedDescription)\(modelSuffix)")
+        await publishTimeline(
+            id,
+            kind: .lifecycle,
+            text: "session/new：cwd \(cwd)，mcpServers \(injectedDescription)\(modelSuffix)",
+            isLocalizable: false
+        )
         let sessionID: String
         do {
             sessionID = try await session.newSession(cwd: cwd, mcpServers: mcpServers)
@@ -145,7 +156,7 @@ extension InvocationCoordinator {
         let approvalSelection = withSession.approvalMode
         switch approvalSelection {
         case .agentDefault:
-            await publishTimeline(id, kind: .lifecycle, text: "权限模式：沿用 Agent 默认（未切换）")
+            await publishTimeline(id, kind: .lifecycle, text: "权限模式：沿用 Agent 默认（未切换）", isLocalizable: true)
         case .manual where InvocationFormatting.requiresManualPermissionApproval(for: withSession.target):
             guard let approvalConfigurable = session as? any ApprovalModeConfigurable else {
                 await failInvocation(
@@ -189,7 +200,7 @@ extension InvocationCoordinator {
             }
             guard isActiveInvocation(id) else { return }
             markInvocationActivity(id)
-            await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（手动审批）")
+            await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（手动审批）", isLocalizable: true)
             guard isActiveInvocation(id) else { return }
         case .mode(let requestedModeID):
             guard let approvalConfigurable = session as? any ApprovalModeConfigurable else {
@@ -239,7 +250,7 @@ extension InvocationCoordinator {
             }
             guard isActiveInvocation(id) else { return }
             markInvocationActivity(id)
-            await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（自定义）")
+            await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（自定义）", isLocalizable: true)
             guard isActiveInvocation(id) else { return }
         case .manual:
             break
@@ -288,7 +299,8 @@ extension InvocationCoordinator {
             await publishTimeline(
                 id,
                 kind: .lifecycle,
-                text: "session/new：携带模型配置 model = \(requested)（\(callerName) 切换）"
+                text: "session/new：携带模型配置 model = \(requested)（\(callerName) 切换）",
+                isLocalizable: true
             )
         } else if let current = active[id]?.observedInfo?.currentModel, !current.isEmpty {
             await applyDefaultObservedModel(current, invocationID: id)
@@ -462,7 +474,8 @@ extension InvocationCoordinator {
                 await events.publish(.timeline(TimelineEntry(
                     invocationID: id,
                     kind: .update,
-                    text: "session/update：文本块 +\(deltaCount) 字符"
+                    text: "session/update：文本块 +\(deltaCount) 字符",
+                    isLocalizable: true
                 )))
             }
         case .messageChunk(let messageID, let piece):
@@ -566,7 +579,7 @@ extension InvocationCoordinator {
             if existing == nil || statusChanged {
                 var text = "tool_call \(detail.name ?? detail.title)"
                 if let status = detail.status { text += "（\(status)）" }
-                await publishTimeline(id, kind: .toolCall, text: text)
+                await publishTimeline(id, kind: .toolCall, text: text, isLocalizable: true)
             }
         case .planEntries(let entries):
             let plan = entries
@@ -752,8 +765,8 @@ extension InvocationCoordinator {
 
     // MARK: - 辅助
 
-    /// 发布一条带调用 ID 的时间线条目；`isLocalizable` 为 `false` 时 UI 原样展示文本。
-    func publishTimeline(_ id: String, kind: TimelineKind, text: String, isLocalizable: Bool = true) async {
+    /// 发布一条带调用 ID 的时间线条目；`isLocalizable` 默认 `false`（失败关闭），模板需显式开启。
+    func publishTimeline(_ id: String, kind: TimelineKind, text: String, isLocalizable: Bool = false) async {
         await events.publish(.timeline(TimelineEntry(
             invocationID: id,
             kind: kind,

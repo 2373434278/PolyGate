@@ -358,7 +358,7 @@ final class EnglishCatalog: @unchecked Sendable {
             return "tool_call " + m[1] + " (" + m[2] + ")"
         }
         if let m = captures(#"^session/request_permission：(.+)（(\d+) 个选项）$"#, trimmed) {
-            return "session/request_permission: " + m[1] + " (" + m[2] + " options)"
+            return "session/request_permission: " + m[1] + " (" + m[2] + (m[2] == "1" ? " option)" : " options)")
         }
         if let m = captures(#"^将创建 Invocation（深度 (\d+)），启动独立子进程(.*)$"#, trimmed) {
             var tail = m[2]

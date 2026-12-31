@@ -65,6 +65,7 @@ final class PermissionModeTests: XCTestCase {
         }
         XCTAssertEqual(entries.first(where: { $0.text == "权限模式：沿用 Agent 默认（未切换）" })?.isLocalizable, true)
         XCTAssertEqual(entries.first(where: { $0.text.hasPrefix("session/prompt：") })?.isLocalizable, false)
+        XCTAssertEqual(entries.first(where: { $0.text.hasPrefix("调用创建：") })?.isLocalizable, false)
     }
 
     func testCustomApprovalModeSwitchesBeforePromptAndReportsCurrentMode() async throws {

@@ -70,6 +70,15 @@ final class PermissionFlowTests: XCTestCase {
         let respondCalls = await session?.respondCalls ?? [:]
         XCTAssertEqual(respondCalls[requests[0].id], .selected("allow"))
         XCTAssertEqual(respondCalls[requests[1].id], .selected("allow"))
+
+        let timelineEntries = (await harness.events()).compactMap { event -> TimelineEntry? in
+            if case .timeline(let entry) = event.payload { return entry }
+            return nil
+        }
+        let requestEntry = try XCTUnwrap(timelineEntries.first { $0.text.hasPrefix("session/request_permission：") })
+        XCTAssertTrue(requestEntry.isLocalizable)
+        let selectedEntry = try XCTUnwrap(timelineEntries.first { $0.text.hasPrefix("权限结果：selected(") })
+        XCTAssertFalse(selectedEntry.isLocalizable)
     }
 
     func testCancelWhileWaitingForPermissionRespondsCancelledToAgent() async throws {

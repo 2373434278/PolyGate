@@ -272,7 +272,8 @@ public actor InvocationCoordinator {
             let entry = TimelineEntry(
                 invocationID: parentID,
                 kind: .childCall,
-                text: "子调用 → \(request.target.name)（path \(pathText)，调用 ID \(id)）"
+                text: "子调用 → \(request.target.name)（path \(pathText)，调用 ID \(id)）",
+                isLocalizable: false
             )
             await events.publish(.timeline(entry))
         }
@@ -280,7 +281,8 @@ public actor InvocationCoordinator {
         await events.publish(.timeline(TimelineEntry(
             invocationID: id,
             kind: .lifecycle,
-            text: "调用创建：\(callerName) → \(request.target.name)（path \(pathText)）"
+            text: "调用创建：\(callerName) → \(request.target.name)（path \(pathText)）",
+            isLocalizable: false
         )))
         await events.publish(.sessionItem(SessionItem(
             id: "prompt-\(id)",

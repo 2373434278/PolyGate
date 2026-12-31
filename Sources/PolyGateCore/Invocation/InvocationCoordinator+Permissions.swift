@@ -53,7 +53,8 @@ extension InvocationCoordinator {
         await events.publish(.timeline(TimelineEntry(
             invocationID: id,
             kind: .permission,
-            text: "session/request_permission：\(request.toolCallTitle)（\(request.options.count) 个选项）"
+            text: "session/request_permission：\(request.toolCallTitle)（\(request.options.count) 个选项）",
+            isLocalizable: true
         )))
         guard isActiveInvocation(id) else { return }
         await events.publish(.sessionItem(SessionItem(
@@ -131,7 +132,7 @@ extension InvocationCoordinator {
                         invocationID: id,
                         resolution: .cancelled
                     ))
-                    await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（调用已取消）")
+                    await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（调用已取消）", isLocalizable: true)
                     return
                 }
             } else {
@@ -140,7 +141,7 @@ extension InvocationCoordinator {
             await session?.respondToPermission(permissionID: request.id, resolution: resolution)
             await publishPermissionSessionItem(request, resolution: resolution)
             await events.publish(.permissionResolved(permissionID: request.id, invocationID: id, resolution: resolution))
-            await publishTimeline(id, kind: .permission, text: "权限结果：selected(\(optionId))")
+            await publishTimeline(id, kind: .permission, text: "权限结果：selected(\(optionId))", isLocalizable: false)
 
         case .cancelled:
             // 先记下取消原因（权限超时），再回复 Agent；Agent 可能立即以 stopReason cancelled 返回
@@ -151,7 +152,7 @@ extension InvocationCoordinator {
             await session?.respondToPermission(permissionID: request.id, resolution: resolution)
             await publishPermissionSessionItem(request, resolution: .cancelled)
             await events.publish(.permissionResolved(permissionID: request.id, invocationID: id, resolution: resolution))
-            await publishTimeline(id, kind: .permission, text: "权限结果：cancelled")
+            await publishTimeline(id, kind: .permission, text: "权限结果：cancelled", isLocalizable: true)
             if let current = active[id], !current.snapshot.state.isTerminal, current.cancelReason == .permissionTimeout {
                 await requestCancel(invocationID: id, reason: .permissionTimeout)
             }
@@ -225,7 +226,7 @@ extension InvocationCoordinator {
             await events.publish(.permissionResolved(permissionID: pid, invocationID: id, resolution: .cancelled))
         }
         if !ids.isEmpty {
-            await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（调用结束）")
+            await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（调用结束）", isLocalizable: true)
         }
     }
 
@@ -281,6 +282,6 @@ extension InvocationCoordinator {
             await publishPermissionSessionItem(request, resolution: .cancelled)
             await events.publish(.permissionResolved(permissionID: pid, invocationID: id, resolution: .cancelled))
         }
-        await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（子代理取消）")
+        await publishTimeline(id, kind: .permission, text: "权限结果：cancelled（子代理取消）", isLocalizable: true)
     }
 }

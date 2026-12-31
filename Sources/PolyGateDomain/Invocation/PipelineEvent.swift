@@ -32,18 +32,18 @@ public struct TimelineEntry: Codable, Sendable, Equatable, Identifiable {
     public var kind: TimelineKind
     /// 条目展示文本。
     public var text: String
-    /// 文本是否由 PolyGate 模板生成、可交给 UI 本地化；嵌入用户或第三方内容的条目为 `false`，UI 原样展示。
+    /// 文本是否由 PolyGate 模板生成、可交给 UI 本地化；默认 `false`，仅显式开启的模板进入翻译。
     public var isLocalizable: Bool
 
     /// 创建时间线条目；未显式传入时生成小写 UUID 与当前时间。
-    /// `isLocalizable` 默认 `true`；嵌入用户/第三方内容的条目必须显式设为 `false`。
+    /// `isLocalizable` 默认 `false`（失败关闭）：只有确认不含用户/第三方内容的 PolyGate 模板才显式设为 `true`。
     public init(
         id: String = UUID().uuidString.lowercased(),
         invocationID: String,
         timestamp: Date = Date(),
         kind: TimelineKind,
         text: String,
-        isLocalizable: Bool = true
+        isLocalizable: Bool = false
     ) {
         self.id = id
         self.invocationID = invocationID

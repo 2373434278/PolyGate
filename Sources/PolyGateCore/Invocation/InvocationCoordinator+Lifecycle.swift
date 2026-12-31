@@ -235,7 +235,8 @@ extension InvocationCoordinator {
         await events.publish(.timeline(TimelineEntry(
             invocationID: id,
             kind: finalState == .completed ? .lifecycle : .error,
-            text: terminalText
+            text: terminalText,
+            isLocalizable: true
         )))
 
         if let pendingWaiters = waiters.removeValue(forKey: id) {

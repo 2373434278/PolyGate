@@ -87,7 +87,8 @@ final class I18nCatalogTests: XCTestCase {
         let approval = TimelineEntry(
             invocationID: "call",
             kind: .lifecycle,
-            text: "权限模式：mode = default（手动审批）"
+            text: "权限模式：mode = default（手动审批）",
+            isLocalizable: true
         )
         XCTAssertTrue(approval.isLocalizable)
         XCTAssertEqual(PGI18n.timelineText(approval), "Approval mode: mode = default (manual approval)")
@@ -95,14 +96,16 @@ final class I18nCatalogTests: XCTestCase {
         let defaultModel = TimelineEntry(
             invocationID: "call",
             kind: .lifecycle,
-            text: "session/new：Agent 默认模型 model = m1"
+            text: "session/new：Agent 默认模型 model = m1",
+            isLocalizable: true
         )
         XCTAssertEqual(PGI18n.timelineText(defaultModel), "session/new: Agent default model = m1")
 
         let switchedModel = TimelineEntry(
             invocationID: "call",
             kind: .lifecycle,
-            text: "session/new：携带模型配置 model = m2（外部调用方 切换）"
+            text: "session/new：携带模型配置 model = m2（外部调用方 切换）",
+            isLocalizable: true
         )
         XCTAssertEqual(
             PGI18n.timelineText(switchedModel),
@@ -112,18 +115,30 @@ final class I18nCatalogTests: XCTestCase {
         let toolCall = TimelineEntry(
             invocationID: "call",
             kind: .toolCall,
-            text: "tool_call Bash（completed）"
+            text: "tool_call Bash（completed）",
+            isLocalizable: true
         )
         XCTAssertEqual(PGI18n.timelineText(toolCall), "tool_call Bash (completed)")
 
         let permission = TimelineEntry(
             invocationID: "call",
             kind: .permission,
-            text: "session/request_permission：运行命令（2 个选项）"
+            text: "session/request_permission：运行命令（2 个选项）",
+            isLocalizable: true
         )
         XCTAssertEqual(
             PGI18n.timelineText(permission),
             "session/request_permission: 运行命令 (2 options)"
+        )
+        let singlePermission = TimelineEntry(
+            invocationID: "call",
+            kind: .permission,
+            text: "session/request_permission：运行命令（1 个选项）",
+            isLocalizable: true
+        )
+        XCTAssertEqual(
+            PGI18n.timelineText(singlePermission),
+            "session/request_permission: 运行命令 (1 option)"
         )
 
         let plan = TimelineEntry(

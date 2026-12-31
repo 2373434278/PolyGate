@@ -23,7 +23,7 @@ extension InvocationCoordinator {
             guard isActiveInvocation(id) else { return }
         }
         if shouldPublishTimeline {
-            await publishTimeline(id, kind: .lifecycle, text: "session/new：Agent 默认模型 model = \(model)")
+            await publishTimeline(id, kind: .lifecycle, text: "session/new：Agent 默认模型 model = \(model)", isLocalizable: true)
         }
     }
 
@@ -142,7 +142,8 @@ extension InvocationCoordinator {
         await events.publish(.timeline(TimelineEntry(
             invocationID: invocationID,
             kind: .model,
-            text: "调用方「\(callerName)」切换模型：\(effectiveOldModel ?? "未上报") → \(target)（session/set_config_option · 仅本次调用生效）"
+            text: "调用方「\(callerName)」切换模型：\(effectiveOldModel ?? "未上报") → \(target)（session/set_config_option · 仅本次调用生效）",
+            isLocalizable: true
         )))
         return updated
     }
