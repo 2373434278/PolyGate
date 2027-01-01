@@ -19,6 +19,8 @@ struct AgentCardView: View {
     @State private var deleting = false
     /// 乐观展示的启用状态；请求完成后清除，失败时回退到模型中的真实值。
     @State private var pendingEnabled: Bool?
+    /// 能力行内运行统计与最近失败文本的最大宽度，避免长文本在流式布局中溢出卡片。
+    private static let metaMaxWidth: CGFloat = 360
 
     /// 从模型读取该 Agent 的最新配置；若已被移除则回退到渲染快照。
     private var liveAgent: AgentConfig {
@@ -134,11 +136,15 @@ struct AgentCardView: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(PGTheme.faint)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: Self.metaMaxWidth, alignment: .leading)
                     if let lastError = stats.lastError {
                         Text(PGI18n.t("最近失败: \(lastError)"))
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(PGTheme.danger)
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: Self.metaMaxWidth, alignment: .leading)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(

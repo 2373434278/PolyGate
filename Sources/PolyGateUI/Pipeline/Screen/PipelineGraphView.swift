@@ -20,6 +20,8 @@ struct PipelineGraphView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
+            let pipModel = model.topologyPipModel()
+            let graph = model.topologyGraph()
             graphCanvas {
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -27,8 +29,8 @@ struct PipelineGraphView: View {
                             GraphChainRow(
                                 model: model,
                                 chain: chain,
-                                pipModel: model.topologyPipModel(),
-                                graph: model.topologyGraph()
+                                pipModel: pipModel,
+                                graph: graph
                             )
                         }
                     }
@@ -132,8 +134,8 @@ private struct GraphChainRow: View {
         let callerKey: String = item?.callerKey ?? fallbackKey
         let pipCaller: TopologyPipModel.Caller? = pipModel.callers.first { $0.id == callerKey }
         let isAgent: Bool = pipCaller?.isAgent ?? (root.snapshot.callerAgentID != nil)
-        let fallbackAgentName: String = model.agentName(root.snapshot.path.first ?? "")
-        let name: String = item?.callerName ?? fallbackAgentName
+        let fallbackName: String = model.callerName(for: root.snapshot)
+        let name: String = item?.callerName ?? fallbackName
         let colorIndex: Int = item?.callerColorIndex ?? pipCaller?.colorIndex ?? 0
         return GraphCallerInfo(id: callerKey, name: name, isAgent: isAgent, colorIndex: colorIndex)
     }
@@ -270,7 +272,6 @@ private struct GraphTargetNode: View {
 
     private var snapshot: InvocationSnapshot { row.snapshot }
     private var isSelected: Bool { model.selectedInvocationID == snapshot.id }
-    private var isActive: Bool { snapshot.state.isActive }
 
     var body: some View {
         Button {
@@ -290,7 +291,7 @@ private struct GraphTargetNode: View {
                         .lineLimit(1)
                     StatusBadge(state: snapshot.state, compact: true)
                     Spacer(minLength: 4)
-                    Text(PGI18n.t("深度 \(row.depth)/\(model.limits.maxDepth)"))
+                    Text(PGI18n.t("深度 \(snapshot.path.count)/\(model.limits.maxDepth)"))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(PGTheme.faint)
                         .lineLimit(1)
@@ -341,10 +342,11 @@ private struct GraphTargetNode: View {
         if snapshot.state == .waitingForPermission {
             return PGI18n.t("waiting_for_approval")
         }
+        let protocolLabel = graphAgent?.supportsHTTPMCP == true ? "MCP" : "ACP v1"
         if snapshot.cwd.isEmpty {
-            return "ACP v1"
+            return protocolLabel
         }
-        return "ACP v1 · \(snapshot.cwd)"
+        return "\(protocolLabel) · \(snapshot.cwd)"
     }
 
     /// 输出尾部摘要，无输出时按状态给出占位文本。
@@ -388,8 +390,8 @@ private struct GraphTargetNode: View {
     }
 
     private var contextUsage: (percent: Int, caption: String)? {
-        guard let agent = graphAgent, let used = agent.contextUsed, agent.contextLimit > 0,
-              let percent = agent.contextRawPercent else { return nil }
+        guard let usage = model.contextUsage(for: snapshot.id), usage.size > 0 else { return nil }
+        let percent = Int((Double(usage.used) / Double(usage.size) * 100).rounded())
         return (percent, PGI18n.t("上下文 \(percent)% · 剩余 \(max(0, 100 - percent))%"))
     }
 }

@@ -13,12 +13,12 @@ struct PipelineScreen: View {
             VStack(spacing: 0) {
                 header
                 PipelineStatsRow(model: model)
+                if !model.precheckRejects.isEmpty {
+                    precheckStrip
+                }
                 if model.pipeViewMode == .topo {
                     PipelineTopologyView(model: model)
                 } else {
-                    if !model.precheckRejects.isEmpty {
-                        precheckStrip
-                    }
                     toolbar
                     contentArea
                 }
@@ -282,7 +282,7 @@ struct PipelineScreen: View {
     @ViewBuilder
     private func listModeContent(rows: [PipelineRow], visibleRows: [PipelineRow]) -> some View {
         if rows.isEmpty {
-            EmptyPipelineView(model: model)
+            EmptyPipelineView()
         } else if visibleRows.isEmpty {
             filteredEmptyState
         } else {

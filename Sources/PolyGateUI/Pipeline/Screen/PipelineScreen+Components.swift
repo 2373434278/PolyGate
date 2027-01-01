@@ -115,7 +115,7 @@ struct PipelineListView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { _, row in
+                ForEach(rows) { row in
                     PipelineListRow(model: model, row: row)
                 }
             }
@@ -144,7 +144,7 @@ private struct PipelineListRow: View {
                 statusDot
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(model.agentName(snapshot.callerAgentID ?? snapshot.path.first ?? ""))
+                        Text(model.callerName(for: snapshot))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(PGTheme.ink)
                             .lineLimit(1)
@@ -156,7 +156,7 @@ private struct PipelineListRow: View {
                             .foregroundStyle(PGTheme.ink)
                             .lineLimit(1)
                         StatusBadge(state: snapshot.state, compact: true)
-                        PGKeyValuePill(text: PGI18n.t("深度 \(row.depth)"))
+                        PGKeyValuePill(text: PGI18n.t("深度 \(max(snapshot.path.count, 1))"))
                     }
                     Text(snapshot.prompt)
                         .font(.system(size: 12))
@@ -282,8 +282,6 @@ private struct PipelineListRow: View {
 
 /// 列表空态：居中虚线卡片（原型 `.empty-card`）。
 struct EmptyPipelineView: View {
-    @Bindable var model: AppModel
-
     var body: some View {
         PipelineEmptyCard(
             title: PGI18n.t("no_calls_yet"),

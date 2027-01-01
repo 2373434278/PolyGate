@@ -146,8 +146,6 @@ struct TopoAgentNode: View {
     let maxDepth: Int
     /// 模型是否由调用方显式切换；为真时在模型行展示切换徽标。
     var modelExplicit: Bool = false
-    /// 是否处于调用回路（同一 Agent 在调用路径中重复出现）。
-    var isCycle: Bool = false
     /// 点击卡片时执行的选择回调。
     let onSelect: () -> Void
 
@@ -168,7 +166,7 @@ struct TopoAgentNode: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(PGI18n.t("深度 \(agent.depth)/\(maxDepth)"))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isCycle ? PGTheme.topoWaitingInk : PGTheme.faint)
+                        .foregroundStyle(PGTheme.faint)
                         .fixedSize(horizontal: true, vertical: true)
                 }
                 .padding(.trailing, 14)
@@ -226,13 +224,6 @@ struct TopoAgentNode: View {
             .padding(.bottom, 10)
             .frame(width: TopoNodeMetrics.cardWidth, alignment: .leading)
             .background(cardBackground)
-            .overlay(alignment: .leading) {
-                if isCycle {
-                    Rectangle()
-                        .fill(PGTheme.waiting)
-                        .frame(width: 3)
-                }
-            }
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: 1)
@@ -280,9 +271,6 @@ struct TopoAgentNode: View {
 
     /// 卡片边框色，优先级：运行中呼吸色 > 主导状态色。
     private var borderColor: Color {
-        if isCycle {
-            return PGTheme.waiting
-        }
         if agent.running > 0 {
             return breathing ? PGTheme.running : PGTheme.topoRunningLine
         }

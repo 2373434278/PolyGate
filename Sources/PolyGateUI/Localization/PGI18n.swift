@@ -303,6 +303,9 @@ final class EnglishCatalog: @unchecked Sendable {
         if let m = captures(#"^(\d+) 个待授权$"#, trimmed) {
             return m[1] + (m[1] == "1" ? " pending approval" : " pending approvals")
         }
+        if let m = captures(#"^(\d+) 个待处理请求$"#, trimmed) {
+            return m[1] + (m[1] == "1" ? " pending request" : " pending requests")
+        }
         if let m = captures(#"^(\d+) 个调用$"#, trimmed) {
             return m[1] + (m[1] == "1" ? " call" : " calls")
         }

@@ -65,8 +65,6 @@ struct TopoFlowCurveShape: Shape {
 
 /// 一次调用的一段连线：调用者色底轨 + 状态语义流动虚线 + 调用编号徽标。
 struct TopoFlowSegmentView: View {
-    /// 该段连线所属调用 ID。
-    let invocationID: String
     /// 连线几何。
     let geometry: TopoFlowGeometry
     /// 调用者分配色。
@@ -158,7 +156,7 @@ struct TopoFlowSegmentView: View {
         let duration: TimeInterval = edgeClass == .running ? 0.85 : 1.7
         dashPhase = 0
         withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
-            dashPhase = -16.2
+            dashPhase = -(flowDash.reduce(0, +))
         }
     }
 }

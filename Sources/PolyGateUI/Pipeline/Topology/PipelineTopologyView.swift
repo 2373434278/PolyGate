@@ -119,7 +119,6 @@ private struct TopologyCanvas: View {
             message: PGI18n.t("after_a_call_starts_the_live_invocation_topology_centered")
         )
         .frame(width: width, height: height, alignment: .center)
-        .padding(.horizontal, 18)
     }
 
     // MARK: Flow edges
@@ -233,7 +232,6 @@ private struct TopologyCanvas: View {
         return ZStack(alignment: .topLeading) {
             ForEach(segments) { segment in
                 TopoFlowSegmentView(
-                    invocationID: segment.invocationID,
                     geometry: segment.geometry,
                     color: segment.color,
                     edgeClass: segment.edgeClass,
@@ -313,8 +311,7 @@ private struct TopologyCanvas: View {
                     TopoAgentNode(
                         agent: graphAgent,
                         maxDepth: model.limits.maxDepth,
-                        modelExplicit: pipModel.items.contains { $0.agentID == agent.id && $0.modelExplicit },
-                        isCycle: isCycle(agentID: agent.id)
+                        modelExplicit: pipModel.items.contains { $0.agentID == agent.id && $0.modelExplicit }
                     ) {
                         if let invocationID = graphAgent.firstInvocationID {
                             model.selectInvocation(invocationID)
@@ -331,13 +328,6 @@ private struct TopologyCanvas: View {
         .frame(width: width, height: height, alignment: .topLeading)
     }
 
-    /// 判断该 Agent 是否在任一调用路径中重复出现（回路）。
-    private func isCycle(agentID: String) -> Bool {
-        model.rows.contains { row in
-            row.snapshot.targetAgentID == agentID
-                && row.snapshot.path.filter { $0 == agentID }.count > 1
-        }
-    }
 
     // MARK: Legend
 

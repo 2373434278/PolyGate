@@ -70,6 +70,8 @@ final class I18nCatalogTests: XCTestCase {
         XCTAssertEqual(PGI18n.t("run_precheck"), "Run Precheck")
         XCTAssertEqual(PGI18n.t("1 次调用"), "1 call")
         XCTAssertEqual(PGI18n.t("2 次调用"), "2 calls")
+        XCTAssertEqual(PGI18n.t("1 个待处理请求"), "1 pending request")
+        XCTAssertEqual(PGI18n.t("3 个待处理请求"), "3 pending requests")
         XCTAssertEqual(PGI18n.t("collapse_sidebar"), "Collapse sidebar")
         XCTAssertEqual(PGI18n.t("loading_models_from_the_agent"), "Loading models from the Agent…")
         XCTAssertEqual(PGI18n.t("模型列表加载失败：探测模型超时（1s）"), "Failed to load models: Model discovery timed out (1s)")
