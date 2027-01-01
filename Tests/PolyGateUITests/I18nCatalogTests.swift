@@ -83,6 +83,75 @@ final class I18nCatalogTests: XCTestCase {
     }
 
     @MainActor
+    func testSourceLookupAndDynamicMessagesLocalizeAcrossLanguageSwitch() {
+        let previous = PGI18n.language
+        defer { PGI18n.language = previous }
+
+        PGI18n.language = .zhCN
+        XCTAssertEqual(PGI18n.source("runtime_not_ready_yet"), "运行时尚未就绪")
+        XCTAssertEqual(PGI18n.source("未知键"), "未知键")
+        XCTAssertEqual(PGI18n.language, .zhCN)
+
+        PGI18n.language = .en
+        XCTAssertEqual(PGI18n.t(PGI18n.source("runtime_not_ready_yet")), "Runtime not ready yet")
+        XCTAssertEqual(
+            PGI18n.source("port_in_use_restart_hint"),
+            "，请修改端口后重新保存并启动。"
+        )
+        XCTAssertEqual(
+            PGI18n.t("端口 17432 已被占用") + PGI18n.t("port_in_use_restart_hint"),
+            "Port 17432 is already in use, change the port and save and start again."
+        )
+        XCTAssertEqual(
+            PGI18n.t("短期 token demo / abc12345：网关未就绪，无法发送 /mcp 请求"),
+            "Short-lived token demo / abc12345: gateway is not ready yet; cannot send /mcp request"
+        )
+        XCTAssertEqual(
+            PGI18n.t("短期 token demo / abc12345: 缺失或无效 token 返回 HTTP 401"),
+            "Short-lived token demo / abc12345: Missing or invalid token returns HTTP 401"
+        )
+        XCTAssertEqual(
+            PGI18n.t("ingressToken: 缺失或无效 token 返回 HTTP 401"),
+            "ingressToken: Missing or invalid token returns HTTP 401"
+        )
+        XCTAssertEqual(
+            PGI18n.t("config.json 无法解析：bad json"),
+            "config.json could not be parsed: bad json"
+        )
+        XCTAssertEqual(
+            PGI18n.t("限额已写入 config.json，但应用失败：运行时尚未就绪"),
+            "Limits were saved to config.json, but applying failed: Runtime not ready yet"
+        )
+        XCTAssertEqual(
+            PGI18n.t("网关未能及时停止"),
+            "Gateway did not stop in time"
+        )
+        XCTAssertEqual(
+            PGI18n.t("最近失败: 运行时尚未就绪"),
+            "Last failure: Runtime not ready yet"
+        )
+        PGI18n.state.language = .zhCN
+        XCTAssertEqual(PGI18n.language, .zhCN)
+        XCTAssertEqual(PGI18n.t("最近失败: 运行时尚未就绪"), "最近失败: 运行时尚未就绪")
+        PGI18n.language = .en
+        XCTAssertEqual(
+            PGI18n.t("网关异常退出：boom"),
+            "Gateway exited unexpectedly: boom"
+        )
+        XCTAssertEqual(
+            PGI18n.t("Agent 配置变更应用失败：agents.json 写入失败：disk full"),
+            "Agent config change could not be applied: Failed to write agents.json: disk full"
+        )
+
+        PGI18n.language = .zhCN
+        XCTAssertEqual(PGI18n.t("port_in_use_restart_hint"), "，请修改端口后重新保存并启动。")
+        XCTAssertEqual(
+            PGI18n.t("端口 17432 已被占用") + PGI18n.t("port_in_use_restart_hint"),
+            "端口 17432 已被占用，请修改端口后重新保存并启动。"
+        )
+    }
+
+    @MainActor
     func testTimelineLocalizationHonorsEntryOrigin() {
         let previous = PGI18n.language
         defer { PGI18n.language = previous }

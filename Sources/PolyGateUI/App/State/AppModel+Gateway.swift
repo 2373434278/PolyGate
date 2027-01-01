@@ -38,7 +38,7 @@ extension AppModel {
             guard runtimeGeneration == generation else { return }
             switch error {
             case .portInUse(let occupiedPort):
-                let message = PGI18n.t("端口 \(occupiedPort) 已被占用")
+                let message = "端口 \(occupiedPort) 已被占用"
                 portInUseMessage = message
                 gatewayFailureReason = message
                 gatewayStatus = .failed(message: message)
@@ -63,7 +63,7 @@ extension AppModel {
         await runtime.gateway.stop()
         guard runtimeGeneration == generation else { return false }
         if await runtime.gateway.currentPort() != nil {
-            let message = PGI18n.t("网关未能及时停止")
+            let message = "网关未能及时停止"
             gatewayFailureReason = message
             gatewayStatus = .failed(message: message)
             return false
@@ -87,7 +87,7 @@ extension AppModel {
         guard var runtime else { return }
         let trimmed = portDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let port = Int(trimmed), GatewayConfig.portRange.contains(port) else {
-            errorBanner = PGI18n.t("port_must_be_an_integer_between_1024_and_65535")
+            errorBanner = "port_must_be_an_integer_between_1024_and_65535"
             return
         }
         var newConfig = runtime.config
@@ -111,25 +111,25 @@ extension AppModel {
     public func saveGatewayLimits() async {
         guard !isApplyingLimits else { return }
         guard var runtime else {
-            errorBanner = PGI18n.t("gateway_not_ready_yet")
+            errorBanner = "gateway_not_ready_yet"
             return
         }
         guard let applyHandler = limitsApplyHandler else {
-            errorBanner = PGI18n.t("gateway_not_ready_yet")
+            errorBanner = "gateway_not_ready_yet"
             return
         }
         guard activeInvocationCount == 0 else {
-            errorBanner = PGI18n.t("gateway_limits_active_calls_block")
+            errorBanner = "gateway_limits_active_calls_block"
             return
         }
         let settings: GatewayLimitSettings
         do {
             settings = try limitsDraft.makeSettings()
         } catch is GatewayLimitsDraftError {
-            errorBanner = PGI18n.t("gateway_limits_must_be_integers")
+            errorBanner = "gateway_limits_must_be_integers"
             return
         } catch {
-            errorBanner = PGI18n.t("gateway_limits_out_of_range")
+            errorBanner = "gateway_limits_out_of_range"
             return
         }
         var newConfig = runtime.config
@@ -146,7 +146,7 @@ extension AppModel {
         self.runtime = runtime
         self.config = newConfig
         if let failure = await applyHandler() {
-            errorBanner = PGI18n.t("gateway_limits_saved_but_apply_failed") + failure
+            errorBanner = PGI18n.source("gateway_limits_saved_but_apply_failed") + failure
             return
         }
         guard gatewayFailureReason == nil else { return }

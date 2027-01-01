@@ -43,7 +43,7 @@ public final class TokenProbeController {
     public func probeToken(_ record: TokenAuditRecord) async {
         await probeBearer(
             token: record.token,
-            label: PGI18n.t("短期 token \(agentName(record.agentID)) / \(record.invocationID.prefix(8))")
+            label: "短期 token \(agentName(record.agentID)) / \(record.invocationID.prefix(8))"
         )
     }
 
@@ -61,20 +61,19 @@ public final class TokenProbeController {
         guard isGatewayRunning() else {
             authProbe = AuthProbeResult(
                 statusCode: nil,
-                body: PGI18n.t("gateway_is_not_running_2"),
-                note: PGI18n.t("\(label)：网关未运行，无法发送 /mcp 请求")
+                body: "gateway_is_not_running_2",
+                note: "\(label)：网关未运行，无法发送 /mcp 请求"
             )
             showToast(PGI18n.t("gateway_is_not_running_2"), .waiting)
             return
         }
         guard let url = URL(string: mcpURLString()), let currentRuntime = runtime() else {
-            let message = PGI18n.t("gateway_not_ready_yet")
             authProbe = AuthProbeResult(
                 statusCode: nil,
-                body: message,
-                note: PGI18n.t("\(label)：网关未就绪，无法发送 /mcp 请求")
+                body: "gateway_not_ready_yet",
+                note: "\(label)：网关未就绪，无法发送 /mcp 请求"
             )
-            showToast(message, .error)
+            showToast(PGI18n.t("gateway_not_ready_yet"), .error)
             return
         }
         let generation = runtimeGeneration()
@@ -86,7 +85,7 @@ public final class TokenProbeController {
             authProbe = AuthProbeResult(
                 statusCode: nil,
                 body: failure,
-                note: PGI18n.t("\(label)：请求 /mcp 失败")
+                note: "\(label)：请求 /mcp 失败"
             )
             showToast(PGI18n.t("验票请求失败：\(failure)"), .error)
             return
@@ -95,8 +94,8 @@ public final class TokenProbeController {
             statusCode: outcome.statusCode,
             body: outcome.body,
             note: outcome.statusCode == 401
-                ? label + ": " + PGI18n.t("missing_or_invalid_token_returns_http_401").trimmingCharacters(in: .whitespaces)
-                : PGI18n.t("\(label)：请求 /mcp 返回 HTTP \(outcome.statusCode ?? 0)")
+                ? label + ": 缺失或无效 token 返回 HTTP 401"
+                : "\(label)：请求 /mcp 返回 HTTP \(outcome.statusCode ?? 0)"
         )
     }
 }

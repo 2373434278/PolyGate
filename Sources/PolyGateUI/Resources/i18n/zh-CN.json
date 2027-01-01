@@ -446,6 +446,7 @@
   "polygate_call_agent_enters_the_full_precheck_chain": "polygate_call_agent · 进入完整预检链",
   "polygate_list_agents_bypasses_chain_and_concurrency_slots": "polygate_list_agents · 不经过 Chain，不占并发名额",
   "port": "端口",
+  "port_in_use_restart_hint": "，请修改端口后重新保存并启动。",
   "port_must_be_an_integer_between_1024_and_65535": "端口必须是 1024–65535 之间的整数",
   "port_port_already_in_use": "端口 <port> 已被占用",
   "precheck_blocked": "预检拦截",

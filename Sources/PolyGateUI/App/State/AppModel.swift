@@ -620,7 +620,7 @@ public final class AppModel {
                 ok: false,
                 steps: [],
                 code: .agentError,
-                message: PGI18n.t("runtime_not_ready_yet")
+                message: "runtime_not_ready_yet"
             )
         }
         let cmd: InvokeAgentCommand
@@ -644,7 +644,7 @@ public final class AppModel {
         }
         // 预检期间弹窗被取消/替换时不再启动真实调用。
         guard invokeDraft?.id == draft.id else {
-            return InvokePrecheckReport(ok: false, steps: report.steps, code: .cancelled, message: PGI18n.t("dialog_closed_invocation_cancelled"))
+            return InvokePrecheckReport(ok: false, steps: report.steps, code: .cancelled, message: "dialog_closed_invocation_cancelled")
         }
         invokeDraft = nil
         selectedPage = .pipeline

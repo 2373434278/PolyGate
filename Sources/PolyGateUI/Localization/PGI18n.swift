@@ -71,9 +71,14 @@ public enum PGI18n {
     /// 当前界面语言的可观察状态；由 `PGPrefs` 写入并持久化（仅在主线程改写）。
     @MainActor public static let state = PGLanguageState()
 
-    /// 当前界面语言的便捷读写入口；读取走线程安全快照，切换后触发界面重绘。
+    /// 当前界面语言的便捷读写入口；主线程读取可观察状态以触发 SwiftUI 重绘，后台线程读取线程安全快照。
     public static var language: PGLanguage {
-        get { languageStore.current() }
+        get {
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated { state.language }
+            }
+            return languageStore.current()
+        }
         set {
             languageStore.set(newValue)
             if Thread.isMainThread {
@@ -95,6 +100,13 @@ public enum PGI18n {
     /// 可在任意线程调用，读取锁保护的语言快照。
     public static func pick(_ zh: String, _ en: String) -> String {
         language == .en ? en : zh
+    }
+
+    /// 返回 messageKey 在中文目录中的源文案（与当前语言无关），供状态层保存后再由展示层本地化。
+    /// 不是目录键的输入原样返回。
+    public static func source(_ messageKey: String) -> String {
+        guard !messageKey.isEmpty else { return messageKey }
+        return EnglishCatalog.shared.source(messageKey)
     }
 }
 
@@ -159,6 +171,11 @@ final class EnglishCatalog: @unchecked Sendable {
             logger.error("i18n catalog \(name, privacy: .public) failed to load: \(error.localizedDescription, privacy: .public)")
             return [:]
         }
+    }
+
+    /// 返回 messageKey 对应的中文源文案；未知键原样返回。
+    func source(_ key: String) -> String {
+        zh[key] ?? key
     }
 
     /// messageKey（或旧式中文原文）→ 当前语言的具体文案。
@@ -351,6 +368,42 @@ final class EnglishCatalog: @unchecked Sendable {
         }
         if let m = captures(#"^模型列表加载失败：(.+)$"#, trimmed) {
             return "Failed to load models: " + translated(m[1])
+        }
+        if let m = captures(#"^最近失败: (.+)$"#, trimmed) {
+            return "Last failure: " + translated(m[1])
+        }
+        if let m = captures(#"^Agent 配置变更应用失败：(.+)$"#, trimmed) {
+            return "Agent config change could not be applied: " + translated(m[1])
+        }
+        if let m = captures(#"^配置变更应用失败：(.+)$"#, trimmed) {
+            return "Config file change could not be applied: " + translated(m[1])
+        }
+        if let m = captures(#"^无法监听配置目录：(.+)$"#, trimmed) {
+            return "Unable to watch the config directory: " + translated(m[1])
+        }
+        if let m = captures(#"^限额已写入 config\.json，但应用失败：(.+)$"#, trimmed) {
+            return "Limits were saved to config.json, but applying failed: " + translated(m[1])
+        }
+        if let m = captures(#"^(.+) 无法解析：(.+)$"#, trimmed) {
+            return translated(m[1]) + " could not be parsed: " + translated(m[2])
+        }
+        if let m = captures(#"^(.+) 读写失败：(.+)$"#, trimmed) {
+            return translated(m[1]) + " read/write failed: " + translated(m[2])
+        }
+        if let m = captures(#"^配置无效：(.+)$"#, trimmed) {
+            return "Invalid configuration: " + translated(m[1])
+        }
+        if let m = captures(#"^Agent id 已存在：(.+)$"#, trimmed) {
+            return "Agent id already exists: " + m[1]
+        }
+        if let m = captures(#"^agents\.json 写入失败：(.+)$"#, trimmed) {
+            return "Failed to write agents.json: " + translated(m[1])
+        }
+        if trimmed == "网关未能及时停止" {
+            return "Gateway did not stop in time"
+        }
+        if let m = captures(#"^网关异常退出：(.+)$"#, trimmed) {
+            return "Gateway exited unexpectedly: " + translated(m[1])
         }
         if let m = captures(#"^未找到 Agent：(.+)$"#, trimmed) {
             return "Agent not found: " + m[1]

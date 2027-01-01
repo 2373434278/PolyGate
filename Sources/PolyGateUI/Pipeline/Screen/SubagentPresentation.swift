@@ -75,7 +75,7 @@ enum SubagentPresentation {
     private static func idleText(stopReason: String?, error: SubagentError?) -> String {
         var text = ""
         if let stopReason { text += " (\(stopReason))" }
-        if let error { text += " [\(error.code): \(error.message)]" }
+        if let error { text += " [\(error.code): \(PGI18n.t(error.message))]" }
         return text
     }
 }

@@ -252,7 +252,7 @@ private struct PipelineListRow: View {
             return PGI18n.t("waiting_for_approval")
         case .failed:
             if let error = snapshot.error {
-                return "\(error.code.rawValue): \(error.message)"
+                return "\(error.code.rawValue): \(PGI18n.t(error.message))"
             }
             return PGI18n.t("failed")
         case .cancelled:

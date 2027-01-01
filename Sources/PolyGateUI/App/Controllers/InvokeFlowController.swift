@@ -99,7 +99,7 @@ public final class InvokeFlowController {
                     ok: false,
                     steps: [],
                     code: .cancelled,
-                    message: PGI18n.t("父调用已结束或已被清除：\(parentID)")
+                    message: "父调用已结束或已被清除：\(parentID)"
                 ))
             }
             caller = CallerContext(
@@ -125,7 +125,7 @@ public final class InvokeFlowController {
                     ok: false,
                     steps: [],
                     code: .modelUnavailable,
-                    message: PGI18n.t("目标「\(agentName(draft.targetAgentID))」未上报模型：\(trimmedModel)（可用模型：\(available.isEmpty ? "无" : available)）")
+                    message: "目标「\(agentName(draft.targetAgentID))」未上报模型：\(trimmedModel)（可用模型：\(available.isEmpty ? "无" : available)）"
                 ))
             }
             model = trimmedModel
@@ -157,7 +157,7 @@ public final class InvokeFlowController {
                 ok: false,
                 steps: [],
                 code: .agentError,
-                message: PGI18n.t("runtime_not_ready_yet")
+                message: "runtime_not_ready_yet"
             )
             copy.precheck = report
             if shouldRecord() {

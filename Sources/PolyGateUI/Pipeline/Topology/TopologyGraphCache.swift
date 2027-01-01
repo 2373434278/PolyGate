@@ -76,7 +76,7 @@ final class TopologyGraphCache {
             snapshots: snapshots,
             contexts: contexts,
             agents: agents,
-            language: PGI18n.language.rawValue
+            language: PGI18n.state.language.rawValue
         )
         if key == cachedKey, let cachedGraph {
             return cachedGraph

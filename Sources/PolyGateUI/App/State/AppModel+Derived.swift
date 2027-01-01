@@ -77,7 +77,7 @@ extension AppModel {
         case .stopped:
             return PGI18n.t("gateway_stopped")
         case .failed(let message):
-            return message
+            return PGI18n.t(message)
         }
     }
 

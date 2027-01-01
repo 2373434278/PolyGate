@@ -214,7 +214,7 @@ struct PipelineScreen: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(RoundedRectangle(cornerRadius: 5).fill(PGTheme.card.opacity(0.8)))
-                    Text(reject.message)
+                    Text(PGI18n.t(reject.message))
                         .font(.system(size: 11))
                         .foregroundStyle(PGTheme.softCaption)
                         .lineLimit(1)

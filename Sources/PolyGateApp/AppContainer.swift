@@ -240,11 +240,11 @@ final class AppContainer {
     private func reloadRuntimeForLimits() async -> String? {
         while isAcquiringInstallGate {
             if Task.isCancelled {
-                return PGI18n.t("runtime_not_ready_yet")
+                return PGI18n.source("runtime_not_ready_yet")
             }
             try? await Task.sleep(for: .milliseconds(10))
         }
-        guard !isSwitchingRuntime, let runtime else { return PGI18n.t("runtime_not_ready_yet") }
+        guard !isSwitchingRuntime, let runtime else { return PGI18n.source("runtime_not_ready_yet") }
         isSwitchingRuntime = true
         defer {
             isSwitchingRuntime = false
@@ -252,7 +252,7 @@ final class AppContainer {
         }
         let usage = await runtime.coordinator.concurrencyUsage()
         if usage.active > 0 || usage.reserved > 0 {
-            return PGI18n.t("gateway_limits_active_calls_block")
+            return PGI18n.source("gateway_limits_active_calls_block")
         }
         do {
             let loginPath = await Self.resolveLoginPath()
@@ -277,7 +277,7 @@ final class AppContainer {
             configWatcher = watcher
             scheduleConfigSyncCheck()
         } catch {
-            appModel.errorBanner = PGI18n.t("config_watch_failed") + error.localizedDescription
+            appModel.errorBanner = PGI18n.source("config_watch_failed") + error.localizedDescription
         }
     }
 
@@ -360,13 +360,13 @@ final class AppContainer {
         pendingConfigDrainTask?.cancel()
         pendingConfigDrainTask = nil
         await appModel.syncAgentsFromDisk()
-        appModel.errorBanner = PGI18n.t("config_sync_failed") + error.localizedDescription
+        appModel.errorBanner = PGI18n.source("config_sync_failed") + error.localizedDescription
     }
 
     /// 仅在当前横幅属于配置同步错误时清除，保留无关错误。
     private func clearConfigSyncFailureBanner() {
         guard let banner = appModel.errorBanner,
-              banner.hasPrefix(PGI18n.t("config_sync_failed")) else { return }
+              banner.hasPrefix(PGI18n.source("config_sync_failed")) else { return }
         appModel.errorBanner = nil
     }
 
@@ -413,7 +413,7 @@ final class AppContainer {
                 guard !Task.isCancelled else { return }
                 await self.appModel.syncAgentsFromDisk()
                 guard !Task.isCancelled else { return }
-                self.appModel.errorBanner = PGI18n.t("config_sync_failed") + error.localizedDescription
+                self.appModel.errorBanner = PGI18n.source("config_sync_failed") + error.localizedDescription
                 return
             }
             guard !Task.isCancelled else { return }
@@ -448,7 +448,7 @@ final class AppContainer {
         } catch is RuntimeSwitchError {
             queuePendingConfig()
         } catch {
-            appModel.errorBanner = PGI18n.t("config_sync_failed") + error.localizedDescription
+            appModel.errorBanner = PGI18n.source("config_sync_failed") + error.localizedDescription
         }
     }
 

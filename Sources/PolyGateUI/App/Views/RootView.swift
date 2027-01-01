@@ -74,7 +74,7 @@ public struct RootView: View {
             if let banner = model.fatalBanner {
                 PGInlineBanner(
                     title: PGI18n.t("文件损坏：\(banner.fileName)"),
-                    message: banner.message,
+                    message: PGI18n.t(banner.message),
                     tone: .danger,
                     actionTitle: banner.canRecover ? PGI18n.t("restore_defaults_backup_reset") : nil,
                     action: banner.canRecover ? {
@@ -86,7 +86,7 @@ public struct RootView: View {
             if let portMessage = model.portInUseMessage {
                 PGInlineBanner(
                     title: PGI18n.t("gateway_failed_to_start"),
-                    message: PGI18n.t("\(portMessage)，请修改端口后重新保存并启动。"),
+                    message: PGI18n.t(portMessage) + PGI18n.t("port_in_use_restart_hint"),
                     tone: .danger,
                     actionTitle: PGI18n.t("open_settings"),
                     action: { model.selectedPage = .settings }
@@ -96,7 +96,7 @@ public struct RootView: View {
             if let error = model.errorBanner {
                 PGInlineBanner(
                     title: PGI18n.t("operation_failed"),
-                    message: error,
+                    message: PGI18n.t(error),
                     tone: .warning,
                     dismiss: { model.errorBanner = nil }
                 )

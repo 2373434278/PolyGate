@@ -326,7 +326,7 @@ struct InvokeSheet: View {
                     if let code = report.code {
                         PGKeyValuePill(text: code.rawValue)
                     }
-                    Text(report.message)
+                    Text(PGI18n.t(report.message))
                         .font(.system(size: 11.5))
                         .foregroundStyle(PGTheme.softCaption)
                         .lineLimit(2)

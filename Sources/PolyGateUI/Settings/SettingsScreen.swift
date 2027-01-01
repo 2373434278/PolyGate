@@ -339,12 +339,12 @@ struct SettingsScreen: View {
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .foregroundStyle(probe.isOK ? PGTheme.success : PGTheme.danger)
                     }
-                    Text(probe.body)
+                    Text(PGI18n.t(probe.body))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(PGTheme.softCaption)
                         .lineLimit(3)
                         .textSelection(.enabled)
-                    Text(probe.note)
+                    Text(PGI18n.t(probe.note))
                         .font(.system(size: 11))
                         .foregroundStyle(PGTheme.muted)
                 }

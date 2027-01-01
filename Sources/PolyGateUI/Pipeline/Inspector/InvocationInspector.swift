@@ -328,7 +328,7 @@ struct InvocationInspector: View {
                     .foregroundStyle(PGTheme.danger)
                 Spacer(minLength: 0)
             }
-            Text(error.message)
+            Text(PGI18n.t(error.message))
                 .font(.system(size: 11.5))
                 .foregroundStyle(PGTheme.softCaption)
                 .textSelection(.enabled)

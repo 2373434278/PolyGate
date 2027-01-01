@@ -53,7 +53,7 @@ final class TopologyPipModelCache {
         let key = Key(
             snapshots: snapshots,
             agents: agents,
-            language: PGI18n.language.rawValue
+            language: PGI18n.state.language.rawValue
         )
         if key == cachedKey, let cachedModel {
             return cachedModel

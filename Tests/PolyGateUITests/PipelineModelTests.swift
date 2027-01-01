@@ -271,8 +271,8 @@ final class PipelineModelTests: XCTestCase {
         await model.saveAndStart()
         // 配置仍写入成功
         XCTAssertEqual(harness.configProvider.saved().port, 17432)
-        XCTAssertEqual(model.portInUseMessage, PGI18n.t("端口 17432 已被占用"))
-        XCTAssertEqual(model.gatewayStatus, .failed(message: PGI18n.t("端口 17432 已被占用")))
+        XCTAssertEqual(model.portInUseMessage, "端口 17432 已被占用")
+        XCTAssertEqual(model.gatewayStatus, .failed(message: "端口 17432 已被占用"))
         XCTAssertNil(model.errorBanner, "端口占用走持久横幅，不是可关闭的错误横幅")
         XCTAssertFalse(model.isGatewayRunning)
 
@@ -353,7 +353,7 @@ final class PipelineModelTests: XCTestCase {
         XCTAssertEqual(harness.configProvider.saved().limits.maxConcurrent, 32)
         XCTAssertEqual(
             model.errorBanner,
-            PGI18n.t("gateway_limits_saved_but_apply_failed") + "restart failed"
+            PGI18n.source("gateway_limits_saved_but_apply_failed") + "restart failed"
         )
         XCTAssertFalse(model.isApplyingLimits)
         await model.shutdown()
@@ -394,14 +394,14 @@ final class PipelineModelTests: XCTestCase {
         await model.saveGatewayLimits()
         XCTAssertEqual(harness.configProvider.saves(), 0)
         XCTAssertEqual(applyCount, 0)
-        XCTAssertEqual(model.errorBanner, PGI18n.t("gateway_limits_out_of_range"))
+        XCTAssertEqual(model.errorBanner, "gateway_limits_out_of_range")
 
         model.errorBanner = nil
         model.limitsDraft.maxConcurrent = "abc"
         await model.saveGatewayLimits()
         XCTAssertEqual(harness.configProvider.saves(), 0)
         XCTAssertEqual(applyCount, 0)
-        XCTAssertEqual(model.errorBanner, PGI18n.t("gateway_limits_must_be_integers"))
+        XCTAssertEqual(model.errorBanner, "gateway_limits_must_be_integers")
 
         model.errorBanner = nil
         model.limitsDraft = GatewayLimitsDraft(settings: .default)
@@ -410,7 +410,7 @@ final class PipelineModelTests: XCTestCase {
         await model.saveGatewayLimits()
         XCTAssertEqual(harness.configProvider.saves(), 0)
         XCTAssertEqual(applyCount, 0)
-        XCTAssertEqual(model.errorBanner, PGI18n.t("gateway_limits_active_calls_block"))
+        XCTAssertEqual(model.errorBanner, "gateway_limits_active_calls_block")
         await model.shutdown()
     }
 
@@ -784,7 +784,7 @@ final class PipelineModelTests: XCTestCase {
         await model.syncAgentsFromDisk()
 
         XCTAssertTrue(model.agents.isEmpty)
-        XCTAssertTrue(model.errorBanner?.hasPrefix(PGI18n.t("agents_sync_failed")) == true)
+        XCTAssertTrue(model.errorBanner?.hasPrefix(PGI18n.source("agents_sync_failed")) == true)
         XCTAssertNil(model.toast)
         await model.shutdown()
     }
@@ -793,7 +793,7 @@ final class PipelineModelTests: XCTestCase {
         let harness = await makeUIHarness()
         let model = harness.model
         await harness.registry.queueReload(.success([]))
-        model.errorBanner = PGI18n.t("agents_sync_failed") + "old"
+        model.errorBanner = PGI18n.source("agents_sync_failed") + "old"
 
         await model.syncAgentsFromDisk()
 
