@@ -136,23 +136,32 @@ jobs:
           ASSET="dist/PolyGate-${VERSION}-macos-universal.zip"
           PKG="dist/PolyGate-${VERSION}-macos-universal.pkg"
           CHECKSUMS="dist/SHA256SUMS.txt"
+          NOTES_FILE="docs/release-notes/${TAG}.md"
           test -f "$ASSET"
           test -f "$PKG"
           test -f "$CHECKSUMS"
+          if [[ -f "$NOTES_FILE" ]]; then
+            NOTES_ARGS=(--notes-file "$NOTES_FILE")
+          else
+            NOTES_ARGS=(--generate-notes)
+          fi
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; uploading assets with --clobber"
             gh release upload "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --clobber
+            if [[ -f "$NOTES_FILE" ]]; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES_FILE"
+            fi
           elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
             if [[ "$TAG" == *-* ]]; then
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag --prerelease
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --verify-tag --prerelease
             else
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --verify-tag
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --verify-tag
             fi
           else
             if [[ "$TAG" == *-* ]]; then
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA" --prerelease
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --target "$GITHUB_SHA" --prerelease
             else
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" --generate-notes --target "$GITHUB_SHA"
+              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --target "$GITHUB_SHA"
             fi
           fi

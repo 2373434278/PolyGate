@@ -252,7 +252,7 @@ swift run -c release PolyGate
 
 ## 版本更新记录
 
-完整、面向用户的版本更新记录见 Web 站点的「更新记录」页面（`PolyGateWeb/` 的 `/changelog/` 路由）及仓库的 [GitHub Releases](https://github.com/2373434278/PolyGate/releases)；摘要如下：
+完整、面向用户的版本更新记录见 Web 站点的「更新记录」页面（`PolyGateWeb/` 的 `/changelog/` 路由）及仓库的 [GitHub Releases](https://github.com/2373434278/PolyGate/releases)；每个版本的 Release 正文源自仓库内的 `docs/release-notes/v<version>.md`，摘要如下：
 
 | 版本 | 日期 | 主题 |
 | --- | --- | --- |
@@ -264,15 +264,16 @@ swift run -c release PolyGate
 ## CI 与发布
 
 - **CI（`.github/workflows/ci.yml`）**：在 push 到 `main`、Pull Request 和手动触发时运行，使用 GitHub 托管 `macos-15-intel` runner，切换到 Xcode 26.3（Swift 6.2.4）执行 `swift build` 与 `swift test`，再调用 `scripts/package-app.sh` 生成通用 `.app`、zip 与 `.pkg`，校验双架构、ad-hoc 签名、`.pkg` 载荷（应用架构、版本、`/Applications` 安装位置、许可协议）与 SHA-256 后上传构建产物（保留 7 天）。真实 `claude-agent-acp` 集成测试在 CI 中保持跳过。
-- **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.pkg`、`PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 与内置自动更新器默认使用最新正式 Release，更新器并用其中的 `SHA256SUMS.txt` 校验下载的 zip。
+- **自动发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发时运行。先校验 tag 与 `Support/Info.plist` 中 `CFBundleShortVersionString` 一致（tag 必须为 `v<version>`），执行构建、测试与通用打包，然后创建或更新 GitHub Release，上传 `PolyGate-<version>-macos-universal.pkg`、`PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`（`CFBundleVersion` 使用 GitHub Actions `run_number`）。Release 正文优先读取 `docs/release-notes/v<version>.md`，缺失时回退 GitHub 自动生成说明。发布 tag 包含 `-`（如 `v0.2.0-beta.1`）时自动标记为 prerelease；`install.sh` 与内置自动更新器默认使用最新正式 Release，更新器并用其中的 `SHA256SUMS.txt` 校验下载的 zip。
 - **发布新版本**：
 
   ```bash
   # 1. 更新 Support/Info.plist 的 CFBundleShortVersionString（例如 0.1.3 → 0.2.0）
-  # 2. 提交并推送
+  # 2. 编写 docs/release-notes/v0.2.0.md，填写用户可见的更新内容
+  # 3. 提交并推送
   git commit -am "release: v0.2.0"
   git push origin main
-  # 3. 推送匹配 tag，触发 Release workflow
+  # 4. 推送匹配 tag，触发 Release workflow
   git tag v0.2.0
   git push origin v0.2.0
   ```

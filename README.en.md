@@ -252,7 +252,7 @@ Packaged apps check shortly after launch and query the latest stable GitHub Rele
 
 ## Version History
 
-The complete user-facing changelog lives on the Web site's Changelog page (`PolyGateWeb/` route `/changelog/`) and in the repository's [GitHub Releases](https://github.com/2373434278/PolyGate/releases); summary:
+The complete user-facing changelog lives on the Web site's Changelog page (`PolyGateWeb/` route `/changelog/`) and in the repository's [GitHub Releases](https://github.com/2373434278/PolyGate/releases); each Release body comes from `docs/release-notes/v<version>.md` in this repository. Summary:
 
 | Version | Date | Highlights |
 | --- | --- | --- |
@@ -264,15 +264,16 @@ The complete user-facing changelog lives on the Web site's Changelog page (`Poly
 ## CI and Releases
 
 - **CI (`.github/workflows/ci.yml`)**: Runs on pushes to `main`, pull requests, and manual dispatch. A GitHub-hosted `macos-15-intel` runner selects Xcode 26.3 (Swift 6.2.4), then runs `swift build` and `swift test`, and calls `scripts/package-app.sh` to produce the universal `.app`, zip, and `.pkg`. It verifies both architectures, ad-hoc signature, `.pkg` payload (app architectures, version, `/Applications` install location, license), and SHA-256, then uploads the build artifacts (kept for 7 days). The real `claude-agent-acp` integration test stays skipped in CI.
-- **Automatic releases (`.github/workflows/release.yml`)**: Runs when a `v*` tag is pushed or manually triggered. It first validates that the tag matches `CFBundleShortVersionString` in `Support/Info.plist` (the tag must be `v<version>`), runs build, tests, and universal packaging, then creates or updates the GitHub Release and uploads `PolyGate-<version>-macos-universal.pkg`, `PolyGate-<version>-macos-universal.zip`, and `SHA256SUMS.txt` (`CFBundleVersion` uses the GitHub Actions `run_number`). Tags containing `-` (such as `v0.2.0-beta.1`) are marked as prereleases automatically; `install.sh` and the built-in updater use the latest stable Release by default, and the updater verifies downloaded zips against its `SHA256SUMS.txt`.
+- **Automatic releases (`.github/workflows/release.yml`)**: Runs when a `v*` tag is pushed or manually triggered. It first validates that the tag matches `CFBundleShortVersionString` in `Support/Info.plist` (the tag must be `v<version>`), runs build, tests, and universal packaging, then creates or updates the GitHub Release and uploads `PolyGate-<version>-macos-universal.pkg`, `PolyGate-<version>-macos-universal.zip`, and `SHA256SUMS.txt` (`CFBundleVersion` uses the GitHub Actions `run_number`). The Release body uses `docs/release-notes/v<version>.md` when present and falls back to GitHub-generated notes otherwise. Tags containing `-` (such as `v0.2.0-beta.1`) are marked as prereleases automatically; `install.sh` and the built-in updater use the latest stable Release by default, and the updater verifies downloaded zips against its `SHA256SUMS.txt`.
 - **Publishing a new version**:
 
   ```bash
   # 1. Update CFBundleShortVersionString in Support/Info.plist (for example, 0.1.3 -> 0.2.0)
-  # 2. Commit and push
+  # 2. Write user-facing changes to docs/release-notes/v0.2.0.md
+  # 3. Commit and push
   git commit -am "release: v0.2.0"
   git push origin main
-  # 3. Push the matching tag to trigger the Release workflow
+  # 4. Push the matching tag to trigger the Release workflow
   git tag v0.2.0
   git push origin v0.2.0
   ```
