@@ -1,7 +1,26 @@
+import Foundation
 import XCTest
 import PolyGateDomain
 
 final class AppVersionTests: XCTestCase {
+    private func infoPlistURL() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Support/Info.plist")
+    }
+
+    func testCurrentVersionStringMatchesInfoPlistVersion() throws {
+        let data = try Data(contentsOf: infoPlistURL())
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        guard let dictionary = plist as? [String: Any] else {
+            XCTFail("Support/Info.plist 不是字典")
+            return
+        }
+        XCTAssertEqual(dictionary["CFBundleShortVersionString"] as? String, AppVersion.currentVersionString)
+    }
+
     func testVersionComparisonOrdersComponentsNumerically() {
         let older = AppVersion("v0.9.9")
         let newer = AppVersion("v0.10.0")
