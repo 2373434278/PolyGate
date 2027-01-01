@@ -375,7 +375,10 @@ struct SettingsScreen: View {
             Text(PGI18n.t("mcp_tool_surface_fixed_limits"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(PGTheme.ink)
-            Text(PGI18n.t("serverinfo_is_fixed_to_name_polygate_version_0_1_3_only_mc"))
+            Text(
+                PGI18n.t("serverinfo_is_fixed_to_name_polygate_version_only_mc")
+                    .replacingOccurrences(of: "{version}", with: AppVersion.currentVersionString)
+            )
                 .font(.system(size: 11))
                 .foregroundStyle(PGTheme.muted)
 
