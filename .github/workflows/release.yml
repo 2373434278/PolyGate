@@ -147,37 +147,33 @@ jobs:
           else
             NOTES_ARGS=(--generate-notes)
           fi
-          if [[ "$HAS_NOTES" == true ]]; then
-            echo "Using release notes from $NOTES_FILE"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_ARGS=(--prerelease)
           else
-            echo "No non-empty release notes file at $NOTES_FILE; new releases will use generated notes"
+            PRERELEASE_ARGS=(--prerelease=false)
           fi
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; uploading assets with --clobber"
             gh release upload "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --clobber
             EDIT_ARGS=(--title "PolyGate $TAG")
-            if [[ "$TAG" == *-* ]]; then
-              EDIT_ARGS+=(--prerelease)
-            else
-              EDIT_ARGS+=(--prerelease=false)
-            fi
             if [[ "$HAS_NOTES" == true ]]; then
+              echo "Updating release title and body for $TAG from $NOTES_FILE"
               EDIT_ARGS+=(--notes-file "$NOTES_FILE")
             else
-              echo "Existing release body kept: no non-empty release notes file at $NOTES_FILE"
+              echo "::warning::No non-empty release notes file at $NOTES_FILE; keeping existing body for $TAG"
             fi
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${EDIT_ARGS[@]}"
-          elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            if [[ "$TAG" == *-* ]]; then
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --verify-tag --prerelease
-            else
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --verify-tag
-            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${EDIT_ARGS[@]}" "${PRERELEASE_ARGS[@]}"
           else
-            if [[ "$TAG" == *-* ]]; then
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --target "$GITHUB_SHA" --prerelease
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              VERIFY_ARGS=(--verify-tag)
             else
-              gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --target "$GITHUB_SHA"
+              VERIFY_ARGS=(--target "$GITHUB_SHA")
             fi
+            if [[ "$HAS_NOTES" == true ]]; then
+              echo "Creating release $TAG with notes from $NOTES_FILE"
+            else
+              echo "::warning::No non-empty release notes file at $NOTES_FILE; using GitHub-generated notes for $TAG"
+            fi
+            gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" "${PRERELEASE_ARGS[@]}" "${VERIFY_ARGS[@]}"
           fi
