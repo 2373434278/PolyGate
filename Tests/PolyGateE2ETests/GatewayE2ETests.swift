@@ -182,7 +182,7 @@ final class GatewayE2ETests: XCTestCase {
         let (client, transport) = stack.client(token: stack.config.ingressToken)
         let initResult = try await client.connect(transport: transport)
         XCTAssertEqual(initResult.serverInfo.name, "PolyGate")
-        XCTAssertEqual(initResult.serverInfo.version, "0.1.2")
+        XCTAssertEqual(initResult.serverInfo.version, "0.1.3")
 
         let (tools, _) = try await client.listTools()
         XCTAssertEqual(tools.map(\.name), ["polygate_list_agents", "polygate_call_agent"])

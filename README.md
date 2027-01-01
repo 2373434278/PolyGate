@@ -165,7 +165,7 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 
 # 指定版本 / 安装目录
-curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.2
+curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash -s -- --version 0.1.3
 POLYGATE_INSTALL_DIR="$HOME/Applications" curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 ```
 
@@ -196,17 +196,17 @@ swift run -c release PolyGate
 
 ```bash
 ./scripts/package-app.sh
-# 可选参数：--version 0.1.2 --build 1 --output dist --skip-build
+# 可选参数：--version 0.1.3 --build 1 --output dist --skip-build
 ```
 
 脚本会分别以 `arm64-apple-macosx14.0` / `x86_64-apple-macosx14.0` 构建 release，用 `lipo` 合并为通用二进制，收集 SwiftPM 生成的 `*.bundle`，写入 `Support/Info.plist` 的版本信息并做 ad-hoc 签名；随后用 `pkgbuild` 生成组件包、用 `productbuild` 组装带欢迎页/许可协议/完成页的 `.pkg`（默认安装到 `/Applications`），输出：
 
 - `dist/PolyGate.app`
-- `dist/PolyGate-0.1.2-macos-universal.zip`
-- `dist/PolyGate-0.1.2-macos-universal.pkg`
+- `dist/PolyGate-0.1.3-macos-universal.zip`
+- `dist/PolyGate-0.1.3-macos-universal.pkg`
 - `dist/SHA256SUMS.txt`（同时包含 zip 与 pkg 的校验和）
 
-`dist/` 已被 `.gitignore` 忽略。应用元信息在 `Support/Info.plist`（Bundle ID `dev.polygate.app`，版本 `0.1.2`，最低系统 `14.0`）。本地源码构建的 `PolyGate` 可执行文件旁必须保留 SwiftPM 生成的 `*.bundle` 资源包；`package-app.sh` 会自动把它们放入 `Contents/Resources`。
+`dist/` 已被 `.gitignore` 忽略。应用元信息在 `Support/Info.plist`（Bundle ID `dev.polygate.app`，版本 `0.1.3`，最低系统 `14.0`）。本地源码构建的 `PolyGate` 可执行文件旁必须保留 SwiftPM 生成的 `*.bundle` 资源包；`package-app.sh` 会自动把它们放入 `Contents/Resources`。
 
 ### 首次使用
 
@@ -256,6 +256,7 @@ swift run -c release PolyGate
 
 | 版本 | 日期 | 主题 |
 | --- | --- | --- |
+| `v0.1.3` | 2027-01-01 | 跨页顶部状态栏与紧凑路由拓扑、系统菜单栏图标化拓扑面板、工作台界面全面对齐原型（流水线拓扑/管道图/列表视图、Agents 卡片与库工具栏） |
 | `v0.1.2` | 2027-01-01 | 应用内自动更新、可配置审批模式（`manual` / `agent-default` / `mode:<id>` 与 MCP 策略保护）、配置热重载与可调限额、Qwen Code 策略、设置页整合 |
 | `v0.1.1` | 2026-12-31 | ACP 子代理会话（v1）、采用 ACPModel 协议层、macOS `.pkg` 安装包发布 |
 | `v0.1.0` | 2026-12-31 | 首个公开版本：MCP 网关、调用安全链、人工审批、凭证隔离、实时管道与联网资源库 |
@@ -267,7 +268,7 @@ swift run -c release PolyGate
 - **发布新版本**：
 
   ```bash
-  # 1. 更新 Support/Info.plist 的 CFBundleShortVersionString（例如 0.1.2 → 0.2.0）
+  # 1. 更新 Support/Info.plist 的 CFBundleShortVersionString（例如 0.1.3 → 0.2.0）
   # 2. 提交并推送
   git commit -am "release: v0.2.0"
   git push origin main
@@ -281,7 +282,7 @@ swift run -c release PolyGate
 ## MCP 接口
 
 - **端点**：`http://127.0.0.1:7432/mcp`（端口可改，范围 `1024...65535`，默认 `7432`）。
-- **协议**：MCP Streamable HTTP，Server 名称 `PolyGate`，版本 `0.1.2`。
+- **协议**：MCP Streamable HTTP，Server 名称 `PolyGate`，版本 `0.1.3`。
 - **鉴权**：每个请求必须带 `Authorization: Bearer <ingressToken>`；缺失或无效返回 `401 {"error":"unauthorized"}`，不发送 `WWW-Authenticate`（避免客户端误入 OAuth 发现流程）。其他路径返回 404。
 - **暴露工具**：
 
@@ -371,7 +372,7 @@ PolyGate/
 ├── scripts/
 │   └── package-app.sh             # arm64 + x86_64 通用 .app、zip 与 .pkg 安装包打包脚本
 ├── Support/
-│   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.2 / macOS 14+）
+│   └── Info.plist                 # 应用 Bundle 元信息（dev.polygate.app / 0.1.3 / macOS 14+）
 ├── Vendor/
 │   └── ACPModel/                  # vendored aptove/swift-sdk v0.2.5 ACPModel（Apache-2.0，含 UPSTREAM.md 与 LICENSE）
 ├── docs/

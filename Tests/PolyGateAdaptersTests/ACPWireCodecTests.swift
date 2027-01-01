@@ -142,7 +142,7 @@ final class ACPWireCodecTests: XCTestCase {
         let expected: JsonValue = .object([
             "protocolVersion": .int(1),
             "clientCapabilities": .object(["subagents": .object([:])]),
-            "clientInfo": .object(["name": .string("PolyGate"), "version": .string("0.1.2")]),
+            "clientInfo": .object(["name": .string("PolyGate"), "version": .string("0.1.3")]),
         ])
         XCTAssertEqual(object["params"], expected)
         let capabilities = try XCTUnwrap(object["params"]?.objectValue?["clientCapabilities"]?.objectValue)

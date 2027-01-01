@@ -17,7 +17,7 @@ public struct AppVersion: Sendable, Hashable, Comparable, CustomStringConvertibl
     /// 去掉首尾空白后允许可选 `v`/`V` 前缀；必须为恰好三段非负十进制数字，
     /// 除单个 `0` 外不允许前导零。
     ///
-    /// - Parameter raw: 原始版本文本（例如 `v0.1.2`）。
+    /// - Parameter raw: 原始版本文本（例如 `v0.1.3`）。
     /// - Returns: 合法时返回版本值，否则返回 `nil`。
     public init?(_ raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
