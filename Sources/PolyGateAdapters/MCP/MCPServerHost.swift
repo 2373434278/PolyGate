@@ -255,7 +255,7 @@ public actor MCPServerHost: MCPHosting {
         )
         let server = Server(
             name: "PolyGate",
-            version: "0.1.3",
+            version: AppVersion.currentVersionString,
             capabilities: .init(tools: .init(listChanged: false))
         )
         await registerHandlers(on: server, caller: caller)

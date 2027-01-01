@@ -1,6 +1,7 @@
 import Foundation
 import os
 import PolyGateCore
+import PolyGateDomain
 
 /// 通过 HTTP 向本地 `/mcp` 发送 initialize 验票的适配器；若返回 `Mcp-Session-Id` 则用同一凭据 DELETE 回收临时会话。
 public struct GatewayHTTPProbe: GatewayProbing {
@@ -15,7 +16,8 @@ public struct GatewayHTTPProbe: GatewayProbing {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-        request.httpBody = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"PolyGateProbe\",\"version\":\"0.1.3\"}}}".utf8)
+        let clientVersion = AppVersion.currentVersionString
+        request.httpBody = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"PolyGateProbe\",\"version\":\"\(clientVersion)\"}}}".utf8)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {

@@ -24,7 +24,7 @@ extension ACPAgentSession {
         ]),
         "clientInfo": .object([
             "name": .string("PolyGate"),
-            "version": .string("0.1.3")
+            "version": .string(AppVersion.currentVersionString)
         ])
     ])
 

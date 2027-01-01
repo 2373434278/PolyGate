@@ -5,6 +5,12 @@ import Foundation
 /// 只接受恰好三段十进制数字，可选单个 `v`/`V` 前缀；拒绝预发布后缀、缺段与非数字。
 /// 比较按三段整数依次进行，`description` 固定输出不带前缀的 `major.minor.patch`。
 public struct AppVersion: Sendable, Hashable, Comparable, CustomStringConvertible {
+    /// 当前应用与 MCP/ACP 协议对外声明的版本字符串。
+    ///
+    /// MCP Server、MCP 探测客户端与 ACP `clientInfo` 共用此常量；
+    /// 发布新版本时需与 `Support/Info.plist` 的 `CFBundleShortVersionString` 同步更新。
+    public static let currentVersionString = "0.1.3"
+
     /// 主版本号。
     public let major: Int
     /// 次版本号。
