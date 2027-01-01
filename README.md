@@ -23,23 +23,23 @@ PolyGate 是一个 macOS 原生 SwiftUI 应用，也是本机 Agent-to-Agent 网
 
 ## 界面截图
 
-> 截图取自 macOS 深色模式、简体中文界面，应用版本 `0.1.0`。
+> 应用截图取自 macOS 深色模式、简体中文界面，应用版本 `0.1.3`；官网截图取自 `PolyGateWeb` 预渲染站点（v0.1.3）。
 
-### 实时管道：一次完成调用的时间线
+### 实时管道：拓扑与调用检查器
 
-拓扑图展示 `外部 MCP 客户端 → PolyGate → Claude Agent`，右侧时间线明确显示 `权限模式：mode = default（手动审批）` 先于 `session/prompt`：
+拓扑图按调用者着色并以编号表示调用顺序，展示 `外部 MCP 客户端 → PolyGate → Claude Agent` 的完整链路；右侧调用检查器展示模型 `default`、时间线事件与 `end_turn` 结束原因：
 
 ![实时管道与时间线](docs/screenshots/pipeline.png)
 
 ### 手动权限审批
 
-Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Agent 请求授权` 卡片，用户逐次选择 `Yes` / `Yes, and don't ask again...` / `No`。选择结果以 `selected(optionId)` 原样回传；超时或取消调用不会放行请求：
+Agent 发出 `session/request_permission` 后，工作台在拓扑与调用检查器中同步显示 `Agent 请求授权` 卡片；示例选项为 ACP 会话返回的 `允许本次` / `始终允许` / `拒绝`。选择结果以 `selected(optionId)` 原样回传；超时或取消一律按 `cancelled` 处理，绝不自动放行：
 
 ![等待手动权限审批](docs/screenshots/permission.png)
 
 ### 发起调用与真实预检
 
-调用前先预览调用链路与固定预检结果，确认后才启动真实 ACP 子进程：
+调用面板选择目标 Agent 与模型、按次覆盖审批模式，并实时预览调用链路与固定预检结果；预检通过并确认后才启动真实 ACP 子进程：
 
 ![发起调用与预检](docs/screenshots/invoke-sheet.png)
 
@@ -57,9 +57,27 @@ Agent 发出 `session/request_permission` 后，PolyGate 在工作台显示 `Age
 
 ### 设置
 
-网关启停、端口、入口地址与凭证、可一键复制的 MCP 配置 JSON、短期 Token 审计、限额、数据文件说明，以及应用更新（当前版本、自动更新开关与「检查更新」）：
+网关启停、端口、入口地址与凭据、一键复制的 MCP 配置 JSON，以及短期 Token 生命周期说明：
 
 ![设置页面](docs/screenshots/settings.png)
+
+### 官网与文档站（PolyGateWeb）
+
+`PolyGateWeb`（Vue 3 + Vite 预渲染静态站点）提供首页、文档、配置参考、发布与更新记录五个页面：
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>首页</strong> · <code>/</code><br><img src="docs/screenshots/web-home.png" alt="PolyGate 官网首页"></td>
+    <td align="center" width="50%"><strong>文档</strong> · <code>/docs/</code><br><img src="docs/screenshots/web-docs.png" alt="PolyGate 文档"></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><strong>配置参考</strong> · <code>/config/</code><br><img src="docs/screenshots/web-config.png" alt="PolyGate 配置参考"></td>
+    <td align="center" width="50%"><strong>发布</strong> · <code>/releases/</code><br><img src="docs/screenshots/web-releases.png" alt="PolyGate 发布"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><strong>更新记录</strong> · <code>/changelog/</code><br><img src="docs/screenshots/web-changelog.png" width="50%" alt="PolyGate 更新记录"></td>
+  </tr>
+</table>
 
 ## 功能特性
 

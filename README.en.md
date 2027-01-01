@@ -23,23 +23,23 @@ The gateway listens on `127.0.0.1` only, and every request must carry an `ingres
 
 ## Screenshots
 
-> Screenshots were captured on macOS in dark mode with the Simplified Chinese UI, app version `0.1.0`.
+> App screenshots use macOS dark mode with the Simplified Chinese UI on app version `0.1.3`; website screenshots show the prerendered `PolyGateWeb` site (v0.1.3).
 
-### Live Pipeline: timeline of a completed invocation
+### Live Pipeline: topology and call inspector
 
-The topology shows `External MCP client → PolyGate → Claude Agent`, and the timeline on the right explicitly shows `权限模式：mode = default（手动审批）` before `session/prompt`:
+The topology colors callers and numbers invocation order to show the full `External MCP client → PolyGate → Claude Agent` chain; the call inspector on the right shows model `default`, timeline events, and the `end_turn` stop reason:
 
 ![Live pipeline and timeline](docs/screenshots/pipeline.png)
 
 ### Manual permission approval
 
-After the Agent sends `session/request_permission`, PolyGate shows an `Agent 请求授权` card in the workbench. The user chooses `Yes`, `Yes, and don't ask again...`, or `No` for each request. The choice is returned verbatim as `selected(optionId)`; a timeout or cancellation never approves the request:
+After the Agent sends `session/request_permission`, the workbench shows the `Agent 请求授权` card in both topology and call inspector; the example options returned by the ACP session are `允许本次` / `始终允许` / `拒绝`. The choice is returned verbatim as `selected(optionId)`; a timeout or cancellation always resolves as `cancelled` and never auto-approves:
 
 ![Waiting for manual permission approval](docs/screenshots/permission.png)
 
 ### Invoke sheet and real precheck
 
-Preview the invocation path and deterministic precheck result before confirming; the real ACP subprocess starts only after confirmation:
+The invoke sheet selects the target Agent and model, optionally overrides the approval mode per call, and previews the invocation chain and deterministic precheck in real time; the real ACP subprocess starts only after a passing precheck and confirmation:
 
 ![Invoke sheet and precheck](docs/screenshots/invoke-sheet.png)
 
@@ -57,9 +57,27 @@ Register local ACP Agent commands, probe capabilities and models, edit icons and
 
 ### Settings
 
-Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JSON, short-lived token audit, limits, data-file information, and application updates (current version, automatic update toggle, and Check for Updates):
+Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JSON, and short-lived token lifecycle information:
 
 ![Settings screen](docs/screenshots/settings.png)
+
+### Website and docs (PolyGateWeb)
+
+`PolyGateWeb` (Vue 3 + Vite prerendered static site) ships five pages: home, docs, configuration reference, releases, and changelog:
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Home</strong> · <code>/</code><br><img src="docs/screenshots/web-home.png" alt="PolyGate home"></td>
+    <td align="center" width="50%"><strong>Docs</strong> · <code>/docs/</code><br><img src="docs/screenshots/web-docs.png" alt="PolyGate docs"></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><strong>Configuration</strong> · <code>/config/</code><br><img src="docs/screenshots/web-config.png" alt="PolyGate configuration reference"></td>
+    <td align="center" width="50%"><strong>Releases</strong> · <code>/releases/</code><br><img src="docs/screenshots/web-releases.png" alt="PolyGate releases"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><strong>Changelog</strong> · <code>/changelog/</code><br><img src="docs/screenshots/web-changelog.png" width="50%" alt="PolyGate changelog"></td>
+  </tr>
+</table>
 
 ## Features
 
