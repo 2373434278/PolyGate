@@ -399,6 +399,18 @@ final class EnglishCatalog: @unchecked Sendable {
         if let m = captures(#"^agents\.json 写入失败：(.+)$"#, trimmed) {
             return "Failed to write agents.json: " + translated(m[1])
         }
+        if trimmed == "网关正在停止" {
+            return "Gateway is stopping"
+        }
+        if trimmed == "未获取监听地址" {
+            return "no listening address was obtained"
+        }
+        if let m = captures(#"^网关启动失败：(.+)$"#, trimmed) {
+            return "Gateway failed to start: " + translated(m[1])
+        }
+        if let m = captures(#"^旧网关未能释放端口 (\d+)，无法切换运行时$"#, trimmed) {
+            return "The old gateway did not release port " + m[1] + ", so the runtime could not be switched"
+        }
         if trimmed == "网关未能及时停止" {
             return "Gateway did not stop in time"
         }

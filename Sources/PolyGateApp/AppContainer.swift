@@ -23,7 +23,7 @@ private enum RuntimeSwitchError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .deferredByActiveInvocations:
-            return PGI18n.t("gateway_limits_active_calls_block")
+            return PGI18n.source("gateway_limits_active_calls_block")
         }
     }
 }
@@ -102,7 +102,7 @@ final class AppContainer {
             await self.recover(model: model, fileName: fileName)
         }
         model.limitsApplyHandler = { [weak self] in
-            guard let self else { return PGI18n.t("runtime_not_ready_yet") }
+            guard let self else { return PGI18n.source("runtime_not_ready_yet") }
             return await self.reloadRuntimeForLimits()
         }
         bootstrapTask = Task { [weak self] in

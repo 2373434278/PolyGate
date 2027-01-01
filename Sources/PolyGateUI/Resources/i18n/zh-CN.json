@@ -359,7 +359,7 @@
   "messages": "消息",
   "microsoft_s_playwright_mcp_service_gives_agents_browser_au": "微软 Playwright 的 MCP 服务，为 Agent 提供浏览器自动化能力：导航、点击、填表与提取。",
   "minimal_connectivity_test_pong": "最小连通性测试（pong）",
-  "missing_or_invalid_token_returns_http_401": "缺失或无效 token 返回 HTTP 401 ",
+  "missing_or_invalid_token_returns_http_401": "缺失或无效 token 返回 HTTP 401",
   "model": "模型",
   "model_not_reported": "模型未上报",
   "model_switch": "模型切换",

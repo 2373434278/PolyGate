@@ -61,7 +61,7 @@ public final class TokenProbeController {
         guard isGatewayRunning() else {
             authProbe = AuthProbeResult(
                 statusCode: nil,
-                body: "gateway_is_not_running_2",
+                body: PGI18n.source("gateway_is_not_running_2"),
                 note: "\(label)：网关未运行，无法发送 /mcp 请求"
             )
             showToast(PGI18n.t("gateway_is_not_running_2"), .waiting)
@@ -70,7 +70,7 @@ public final class TokenProbeController {
         guard let url = URL(string: mcpURLString()), let currentRuntime = runtime() else {
             authProbe = AuthProbeResult(
                 statusCode: nil,
-                body: "gateway_not_ready_yet",
+                body: PGI18n.source("gateway_not_ready_yet"),
                 note: "\(label)：网关未就绪，无法发送 /mcp 请求"
             )
             showToast(PGI18n.t("gateway_not_ready_yet"), .error)
@@ -94,7 +94,7 @@ public final class TokenProbeController {
             statusCode: outcome.statusCode,
             body: outcome.body,
             note: outcome.statusCode == 401
-                ? label + ": 缺失或无效 token 返回 HTTP 401"
+                ? label + ": " + PGI18n.source("missing_or_invalid_token_returns_http_401")
                 : "\(label)：请求 /mcp 返回 HTTP \(outcome.statusCode ?? 0)"
         )
     }

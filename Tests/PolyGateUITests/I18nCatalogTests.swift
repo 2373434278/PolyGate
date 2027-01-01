@@ -100,7 +100,27 @@ final class I18nCatalogTests: XCTestCase {
         )
         XCTAssertEqual(
             PGI18n.t("端口 17432 已被占用") + PGI18n.t("port_in_use_restart_hint"),
-            "Port 17432 is already in use, change the port and save and start again."
+            "Port 17432 is already in use; change the port, then save and start again."
+        )
+        XCTAssertEqual(
+            PGI18n.source("missing_or_invalid_token_returns_http_401"),
+            "缺失或无效 token 返回 HTTP 401"
+        )
+        XCTAssertEqual(
+            PGI18n.t("网关正在停止"),
+            "Gateway is stopping"
+        )
+        XCTAssertEqual(
+            PGI18n.t("网关启动失败：未获取监听地址"),
+            "Gateway failed to start: no listening address was obtained"
+        )
+        XCTAssertEqual(
+            PGI18n.t("网关启动失败：boom"),
+            "Gateway failed to start: boom"
+        )
+        XCTAssertEqual(
+            PGI18n.t("旧网关未能释放端口 7432，无法切换运行时"),
+            "The old gateway did not release port 7432, so the runtime could not be switched"
         )
         XCTAssertEqual(
             PGI18n.t("短期 token demo / abc12345：网关未就绪，无法发送 /mcp 请求"),

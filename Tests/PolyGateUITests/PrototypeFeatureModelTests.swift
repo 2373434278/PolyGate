@@ -110,6 +110,27 @@ final class PrototypeFeatureModelTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testSubmitInvokeFailureToastIsLocalizedForCurrentLanguage() async {
+        let previous = PGI18n.language
+        defer { PGI18n.language = previous }
+        let agentID = "00000000-0000-4000-8000-000000000001"
+        let harness = await makeUIHarness(agents: [
+            AgentConfig(id: agentID, name: "Agent A", command: "/usr/bin/true")
+        ])
+        let model = harness.model
+        PGI18n.language = .en
+        let draft = InvokeDraft(
+            targetAgentID: agentID,
+            caller: .parentInvocation("missing-parent"),
+            prompt: "ping",
+            cwd: "/tmp"
+        )
+        let report = await model.submitInvoke(draft)
+        XCTAssertFalse(report.ok)
+        XCTAssertEqual(model.toast?.text, "Parent call already ended or cleared: missing-parent")
+        await model.shutdown()
+    }
+
     func testAgentStatsCountTerminalSnapshotOnceAndRecordLastError() async {
         let harness = await makeUIHarness()
         let model = harness.model

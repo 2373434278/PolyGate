@@ -631,7 +631,7 @@ public final class AppModel {
             if let code = report.code {
                 recordPrecheckReject(draft: draft, code: code, message: report.message)
             }
-            showToast(report.message, kind: .error)
+            showToast(PGI18n.t(report.message), kind: .error)
             return report
         }
         let report = await runtime.invokeAgent.precheck(cmd)
@@ -639,7 +639,7 @@ public final class AppModel {
             if let code = report.code {
                 recordPrecheckReject(draft: draft, code: code, message: report.message)
             }
-            showToast(report.message, kind: .error)
+            showToast(PGI18n.t(report.message), kind: .error)
             return report
         }
         // 预检期间弹窗被取消/替换时不再启动真实调用。
