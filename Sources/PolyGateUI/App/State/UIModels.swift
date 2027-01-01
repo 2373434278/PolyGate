@@ -30,6 +30,8 @@ public enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
 public enum PipelineViewMode: String, CaseIterable, Identifiable, Sendable {
     /// 拓扑图视图。
     case topo
+    /// 管道图视图：按调用链分组展示调用方 → PolyGate → 目标 Agent。
+    case graph
     /// 调用列表视图。
     case list
 
@@ -40,6 +42,7 @@ public enum PipelineViewMode: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .topo: return PGI18n.t("topology")
+        case .graph: return PGI18n.t("pipeline")
         case .list: return PGI18n.t("call_list")
         }
     }

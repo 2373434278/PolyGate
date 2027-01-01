@@ -67,7 +67,7 @@ struct AgentCardView: View {
 
                 HStack(spacing: 5) {
                     Text(agent.id)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(PGTheme.faint)
                         .lineLimit(1)
                         .textSelection(.enabled)
@@ -103,13 +103,25 @@ struct AgentCardView: View {
                 .animation(PGMotion.quick, value: model.isLoadingModels(forAgentID: agent.id))
 
                 Text(commandLine)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(PGTheme.softCaption)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(PGTheme.inkSoft)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(PGTheme.metaBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(PGTheme.hairline, lineWidth: 1)
+                    )
+                    .help(commandLine)
 
-                HStack(spacing: 5) {
+                PGFlowLayout(spacing: 5) {
                     PGKeyValuePill(text: "ACP v1")
                     PGKeyValuePill(text: PGI18n.pick("审批模式：\(liveAgent.approvalMode.rawValue)", "approval: \(liveAgent.approvalMode.rawValue)"))
                     if observed?.promptImage == true { PGKeyValuePill(text: "image") }
@@ -118,16 +130,25 @@ struct AgentCardView: View {
                     if let modes = observed?.modes, !modes.isEmpty {
                         PGKeyValuePill(text: "modes: \(modes.prefix(2).joined(separator: ", "))\(modes.count > 2 ? "…" : "")")
                     }
-                }
-                HStack(spacing: 8) {
                     Text(PGI18n.t("调用 \(stats.calls) 次 · 成功率 \(String(format: "%.1f", stats.successRate))% · 均时 \(String(format: "%.1f", stats.averageSeconds))s"))
-                        .font(.system(size: 10))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(PGTheme.faint)
+                        .lineLimit(1)
                     if let lastError = stats.lastError {
                         Text(PGI18n.t("最近失败: \(lastError)"))
                             .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(PGTheme.danger.opacity(0.85))
+                            .foregroundStyle(PGTheme.danger)
                             .lineLimit(1)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(PGTheme.dangerSoft)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(PGTheme.danger.opacity(0.32), lineWidth: 1)
+                            )
                     }
                 }
             }
@@ -205,18 +226,19 @@ struct AgentCardView: View {
                 }
             }
         }
-        .padding(14)
+        .padding(.vertical, 13)
+        .padding(.horizontal, 14)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(PGTheme.card)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(displayedEnabled ? PGTheme.card : PGTheme.metaBackground)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(PGTheme.border, lineWidth: 1)
         )
-        .opacity(displayedEnabled ? 1 : 0.72)
+        .opacity(displayedEnabled ? 1 : 0.62)
         .animation(PGMotion.standard, value: displayedEnabled)
-        .pgHoverLift(radius: 12)
+        .pgHoverLift(radius: 14)
         .task(id: agent.id) {
             await model.loadModels(forAgentID: agent.id)
         }

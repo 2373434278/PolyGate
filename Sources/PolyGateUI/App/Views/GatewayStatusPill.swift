@@ -26,13 +26,14 @@ struct GatewayStatusPill: View {
                     .padding(2.1)
             }
             Text(model.gatewayPillText)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(colors.fg)
                 .lineLimit(1)
                 .contentTransition(.opacity)
         }
         .padding(.horizontal, 9)
         .frame(height: 26)
+        .contentShape(Capsule())
         .background(Capsule().fill(colors.bg))
         .overlay(Capsule().strokeBorder(colors.fg.opacity(0.18), lineWidth: 1))
         .animation(PGMotion.standard, value: model.gatewayPillText)

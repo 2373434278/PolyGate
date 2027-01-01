@@ -69,7 +69,7 @@ struct LibraryCategoryChips: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        LibraryFlowLayout(spacing: 2) {
+        PGFlowLayout(spacing: 2) {
             ForEach(LibraryCategory.displayOrder) { category in
                 let active = store.category == category
                 Button {

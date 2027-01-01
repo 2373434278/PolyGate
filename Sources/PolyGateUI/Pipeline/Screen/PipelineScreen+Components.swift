@@ -1,292 +1,361 @@
-
 import PolyGateDomain
 import SwiftUI
 
-/// 流水线空状态：以「调用方 → PolyGate → 目标 Agent」示意链路，并引导用户通过按钮新建调用。
-struct EmptyPipelineView: View {
-    /// 应用模型：读取展示端口并响应打开调用草稿操作。
+// MARK: - Stats
+
+/// 顶部四张紧凑统计卡：运行中、等待授权、已完成、失败/取消（原型 `.pipe-stats`）。
+struct PipelineStatsRow: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 0) {
-                PipelineEmptyCard(role: PGI18n.t("caller"), icon: "person.fill", title: PGI18n.t("your_agent"), subtitle: PGI18n.t("external_mcp_client"), caption: PGI18n.t("call_local_agents_through_mcp"))
-                ConnectorArrow()
-                PipelineEmptyCard(role: PGI18n.t("gateway"), icon: "server.rack", title: "PolyGate", subtitle: "127.0.0.1:\(model.displayPort)", caption: "ACP v1 ↔ MCP Streamable HTTP")
-                ConnectorArrow()
-                placeholderCard
-            }
-            Text(PGI18n.t("your_agent_polygate_target_agent_no_invocations_yet"))
-                .font(.system(size: 11.5))
-                .foregroundStyle(PGTheme.faint)
+        let active = model.runningCount + model.waitingCount
+        let concurrencyText = PGI18n.t("并发 \(active)/\(model.limits.maxConcurrent) · token \(model.activeTokenCount)")
+        let pendingCount = model.pendingPermissionCount
+        HStack(spacing: 8) {
+            PipelineStatCard(
+                title: PGI18n.t("running_2"),
+                value: "\(active)",
+                subtitle: concurrencyText,
+                icon: "bolt.fill",
+                tint: PGTheme.indigo,
+                isHot: active > 0
+            )
+            PipelineStatCard(
+                title: PGI18n.t("waiting_approval"),
+                value: "\(model.waitingCount)",
+                subtitle: pendingCount > 0
+                    ? PGI18n.t("\(pendingCount) 个待处理请求")
+                    : PGI18n.t("pipeline_stat_no_pending_requests"),
+                icon: "clock.fill",
+                tint: PGTheme.waiting,
+                isHot: model.waitingCount > 0
+            )
+            PipelineStatCard(
+                title: PGI18n.t("completed"),
+                value: "\(model.completedCount)",
+                subtitle: PGI18n.t("pipeline_stat_completed_subtitle"),
+                icon: "checkmark.circle.fill",
+                tint: PGTheme.success,
+                isHot: false
+            )
+            PipelineStatCard(
+                title: PGI18n.t("failed_cancelled"),
+                value: "\(model.failedCount)",
+                subtitle: PGI18n.t("pipeline_stat_failed_subtitle"),
+                icon: "xmark.octagon.fill",
+                tint: PGTheme.danger,
+                isHot: model.failedCount > 0
+            )
         }
-        .padding(.leading, 34)
-        .padding(.top, 34)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DotPatternBackground())
-    }
-
-    private var placeholderCard: some View {
-        VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(PGTheme.runningSoft)
-                .frame(width: 32, height: 32)
-                .overlay(
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(PGTheme.accent)
-                )
-            Text(PGI18n.t("no_requests_yet"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(PGTheme.ink)
-            Text(PGI18n.t("will_appear_here_live_after_an_invocation_starts"))
-                .font(.system(size: 11))
-                .foregroundStyle(PGTheme.faint)
-            Button {
-                model.openInvokeDraft()
-            } label: {
-                Label(PGI18n.t("new_call"), systemImage: "plus")
-                    .font(.system(size: 11.5, weight: .semibold))
-            }
-            .buttonStyle(PGSoftButtonStyle(compact: true, tint: PGTheme.accent))
-            .disabled(model.fatalBanner != nil)
-        }
-        .frame(width: 210, height: 118)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(PGTheme.card.opacity(0.86))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(PGTheme.edge, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-        )
-        .pgHoverLift(radius: 12, scale: 1.01, lift: 3)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
     }
 }
 
-/// 空状态链路中的角色卡片，展示角色名、图标、标题、副标题与说明。
-private struct PipelineEmptyCard: View {
-    let role: String
-    let icon: String
+/// 单张横向统计卡：左侧色块图标、标题、数值，右侧单行说明。
+private struct PipelineStatCard: View {
     let title: String
+    let value: String
     let subtitle: String
-    let caption: String
+    let icon: String
+    let tint: Color
+    let isHot: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(PGTheme.runningSoft)
-                    .frame(width: 22, height: 22)
-                    .overlay(
-                        Image(systemName: icon)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(PGTheme.accent)
-                    )
-                Text(role)
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.4)
-                    .foregroundStyle(PGTheme.muted)
-            }
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(tint.opacity(isHot ? 0.2 : 0.13))
+                )
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(PGTheme.ink)
-            Text(subtitle)
-                .font(.system(size: 11))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(PGTheme.muted)
                 .lineLimit(1)
-            Text(caption)
+                .fixedSize(horizontal: true, vertical: false)
+            Text(value)
+                .font(.system(size: 15, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(PGTheme.ink)
+                .contentTransition(.numericText())
+            Spacer(minLength: 4)
+            Text(subtitle)
                 .font(.system(size: 10.5))
                 .foregroundStyle(PGTheme.faint)
-                .lineLimit(2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(-1)
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
-        .frame(width: 196, height: 118, alignment: .topLeading)
+        .padding(.leading, 7)
+        .padding(.trailing, 10)
+        .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(PGTheme.card)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(PGTheme.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(PGTheme.border, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 2)
+        .shadow(color: PGTheme.topoShadowXS, radius: 1.5, x: 0, y: 1)
+        .animation(PGMotion.quick, value: isHot)
     }
 }
 
-/// 空状态链路中连接两张卡片的右向箭头装饰。
-struct ConnectorArrow: View {
-    var body: some View {
-        HStack(spacing: 0) {
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [PGTheme.edge.opacity(0.3), PGTheme.edge],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(width: 44, height: 1.8)
-            Image(systemName: "arrowtriangle.right.fill")
-                .font(.system(size: 7))
-                .foregroundStyle(PGTheme.edge)
-        }
-        .frame(width: 52)
-    }
-}
+// MARK: - List
 
-/// 点阵背景装饰：按 18pt 间距绘制低透明度圆点，不拦截点击事件。
-struct DotPatternBackground: View {
-    var body: some View {
-        Canvas { context, size in
-            let spacing: CGFloat = 18
-            let dot = Path(ellipseIn: CGRect(x: 0, y: 0, width: 1.5, height: 1.5))
-            var y: CGFloat = 9
-            while y < size.height {
-                var x: CGFloat = 9
-                while x < size.width {
-                    context.fill(dot.offsetBy(dx: x, dy: y), with: .color(PGTheme.edge.opacity(0.45)))
-                    x += spacing
-                }
-                y += spacing
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-// MARK: - List view
-
-/// 调用列表视图：按调用方传入的筛选结果惰性渲染行，每行可点击以选中对应调用。
+/// 调用列表：带筛选结果的纵向滚动列表，行间 8pt 间距。
 struct PipelineListView: View {
-    /// 应用模型：响应行选中。
     @Bindable var model: AppModel
-    /// 已按当前筛选条件过滤并排序的可见行。
     let rows: [PipelineRow]
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
-                ForEach(rows) { row in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { _, row in
                     PipelineListRow(model: model, row: row)
-                        .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .animation(PGMotion.standard, value: rows.map(\.id))
         }
         .background(PGTheme.canvas)
     }
 }
 
-/// 调用列表行：显示调用方 → 目标、状态徽章、深度、prompt 与输出摘要、耗时及调用路径，点击选中该调用。
+/// 单条调用行：状态点、调用路径与输出摘要，右侧为耗时与链路路径；
+/// 点击选中对应调用，选中行带 accent 边框与柔光外环。
 private struct PipelineListRow: View {
     @Bindable var model: AppModel
-    /// 当前行对应的流水线行数据，其快照用于所有展示与选中状态比较。
     let row: PipelineRow
+    @State private var hovering = false
+
+    private var snapshot: InvocationSnapshot { row.snapshot }
+    private var isSelected: Bool { model.selectedInvocationID == snapshot.id }
 
     var body: some View {
-        let snapshot = row.snapshot
-        let selected = model.selectedInvocationID == snapshot.id
-        let statusColor = pipelineStatusColor(snapshot.state)
         Button {
             model.selectInvocation(snapshot.id)
         } label: {
             HStack(alignment: .center, spacing: 11) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: statusColor.opacity(0.5), radius: 3)
-
+                statusDot
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(model.callerName(for: snapshot))
-                            .font(.system(size: 12, weight: .semibold))
+                        Text(model.agentName(snapshot.callerAgentID ?? snapshot.path.first ?? ""))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(PGTheme.ink)
+                            .lineLimit(1)
                         Image(systemName: "arrow.right")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(PGTheme.faint)
-                        Text(model.targetName(for: snapshot))
-                            .font(.system(size: 12, weight: .semibold))
+                        Text(model.agentName(snapshot.targetAgentID))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(PGTheme.ink)
+                            .lineLimit(1)
                         StatusBadge(state: snapshot.state, compact: true)
-                        PGKeyValuePill(text: PGI18n.t("深度 \(snapshot.path.count)"))
+                        PGKeyValuePill(text: PGI18n.t("深度 \(row.depth)"))
                     }
                     Text(snapshot.prompt)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(PGTheme.softCaption)
-                        .lineLimit(2)
-                    Text(preview)
+                        .font(.system(size: 12))
+                        .foregroundStyle(PGTheme.muted)
+                        .lineLimit(1)
+                    Text(previewText)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(PGTheme.inkSoft)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .trailing, spacing: 3) {
+                    durationView
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(PGTheme.muted)
+                    Text(pathText)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(PGTheme.faint)
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 220, alignment: .trailing)
                 }
-                Spacer(minLength: 6)
-                VStack(alignment: .trailing, spacing: 3) {
-                    if snapshot.state.isActive {
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            durationText(snapshot)
-                        }
-                    } else {
-                        durationText(snapshot)
-                    }
-                    Text("path [\(snapshot.path.map { model.agentName($0) }.joined(separator: " → "))]")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(PGTheme.faint)
-                        .lineLimit(1)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(PGTheme.faint)
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? PGTheme.runningSoft : PGTheme.card)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected ? PGTheme.runningSoft : PGTheme.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(selected ? PGTheme.accent.opacity(0.55) : PGTheme.border, lineWidth: selected ? 1.5 : 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: isSelected ? 1.5 : 1)
             )
-            .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(statusColor)
-                    .frame(width: 3)
-                    .padding(.vertical, 8)
-            }
-            .shadow(color: Color.black.opacity(selected ? 0.04 : 0), radius: 6, x: 0, y: 2)
-            .animation(PGMotion.quick, value: selected)
-            .animation(PGMotion.fade, value: statusColor)
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(isSelected ? PGTheme.accent.opacity(0.22) : .clear, lineWidth: 3)
+                    .padding(-3)
+            )
+            .shadow(color: hovering || isSelected ? PGTheme.topoShadowHover : PGTheme.topoShadowXS, radius: hovering ? 6 : 1.5, x: 0, y: hovering ? 2 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
-        .pgHoverLift(radius: 10, scale: 1.004, lift: 2)
+        .onHover { hovering = $0 }
+        .animation(PGMotion.quick, value: hovering)
+        .animation(PGMotion.quick, value: isSelected)
     }
 
-    private func durationText(_ snapshot: InvocationSnapshot) -> some View {
-        Text(durationLabel((snapshot.finishedAt ?? Date()).timeIntervalSince(snapshot.createdAt)))
-            .font(.system(size: 10.5, design: .monospaced))
-            .foregroundStyle(PGTheme.muted)
+    private var borderColor: Color {
+        if isSelected { return PGTheme.accent }
+        if hovering { return PGTheme.borderStrong }
+        return PGTheme.border
     }
 
-    /// 列表行摘要：优先取输出末尾 80 个字符；无输出时按状态显示等待授权、错误码与消息、取消或停止原因。
-    private var preview: String {
-        let snapshot = row.snapshot
-        if !snapshot.output.isEmpty { return String(snapshot.output.suffix(80)) }
+    /// 状态色点与柔环（9pt 点 + 16pt 柔环）。
+    private var statusDot: some View {
+        ZStack {
+            Circle()
+                .fill(pipelineStatusColor(snapshot.state).opacity(0.18))
+                .frame(width: 16, height: 16)
+            Circle()
+                .fill(pipelineStatusColor(snapshot.state))
+                .frame(width: 9, height: 9)
+        }
+        .frame(width: 16, height: 16)
+    }
+
+    /// 运行中耗时按秒刷新，终态使用 finishedAt - createdAt。
+    @ViewBuilder
+    private var durationView: some View {
+        if snapshot.isTerminal {
+            Text(durationLabel((snapshot.finishedAt ?? snapshot.updatedAt).timeIntervalSince(snapshot.createdAt)))
+        } else {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(durationLabel(context.date.timeIntervalSince(snapshot.createdAt)))
+            }
+        }
+    }
+
+    private var pathText: String {
+        snapshot.path.map { model.agentName($0) }.joined(separator: " → ")
+    }
+
+    /// 输出摘要：取输出尾部 80 字；等待授权、失败、取消与无文本完成给出对应占位说明。
+    private var previewText: String {
+        if !snapshot.output.isEmpty {
+            return String(snapshot.output.suffix(80))
+        }
         switch snapshot.state {
         case .waitingForPermission:
             return PGI18n.t("waiting_for_approval")
         case .failed:
-            if let error = snapshot.error { return "\(error.code.rawValue)：\(error.message)" }
+            if let error = snapshot.error {
+                return "\(error.code.rawValue): \(error.message)"
+            }
             return PGI18n.t("failed")
         case .cancelled:
             return PGI18n.t("cancelled")
         case .completed:
-            return "(no text output; stopReason: \(snapshot.stopReason ?? "end_turn"))"
+            return PGI18n.t("(no text output; stopReason: \(snapshot.stopReason ?? "none"))")
         default:
             return PGI18n.t("waiting_for_first_text_chunk")
         }
+    }
+
+    /// 格式化耗时：小于 1 秒用毫秒，小于 60 秒保留一位小数，否则分秒。
+    private func durationLabel(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 1 {
+            return "\(Int((clamped * 1000).rounded()))ms"
+        }
+        if clamped < 60 {
+            return String(format: "%.1fs", clamped)
+        }
+        let totalSeconds = Int(clamped.rounded())
+        return "\(totalSeconds / 60)m \(totalSeconds % 60)s"
+    }
+}
+
+// MARK: - Empty states
+
+/// 列表空态：居中虚线卡片（原型 `.empty-card`）。
+struct EmptyPipelineView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        PipelineEmptyCard(
+            title: PGI18n.t("no_calls_yet"),
+            message: PGI18n.t("pipeline_empty_call_hint")
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PGTheme.canvas)
+    }
+}
+
+/// 列表无匹配筛选结果空态：虚线卡片 + 重置筛选按钮。
+struct PipelineFilteredEmptyView: View {
+    let isGraph: Bool
+    let onReset: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(PGTheme.faint)
+            Text(PGI18n.t("no_matching_calls"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PGTheme.inkSoft)
+            Text(isGraph
+                ? PGI18n.t("adjust_the_search_keyword_status_or_target_agent_filter")
+                : PGI18n.t("adjust_the_search_keyword_or_filters"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(PGTheme.muted)
+                .multilineTextAlignment(.center)
+            Button(PGI18n.t("reset_filters"), action: onReset)
+                .buttonStyle(PGSoftButtonStyle(compact: true))
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 24)
+        .frame(maxWidth: 360)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(PGTheme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(PGTheme.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        )
+    }
+}
+
+/// 通用虚线空态卡片：可选标题与说明文本。
+struct PipelineEmptyCard: View {
+    let title: String
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(PGTheme.inkSoft)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(PGTheme.muted)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .frame(maxWidth: 360)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 30)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(PGTheme.surface.opacity(0.85))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(PGTheme.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        )
     }
 }

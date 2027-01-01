@@ -125,12 +125,12 @@ public struct RootView: View {
                     brand
                 }
             }
-            .padding(.horizontal, sidebarCollapsed ? 10 : 16)
-            .padding(.top, hasVisibleBanner ? 0 : 46)
+            .padding(.horizontal, sidebarCollapsed ? 10 : 12)
+            .padding(.top, hasVisibleBanner ? 0 : (sidebarCollapsed ? 46 : 0))
 
             nav
-                .padding(.horizontal, sidebarCollapsed ? 12 : 10)
-                .padding(.top, 20)
+                .padding(.horizontal, 12)
+                .padding(.top, sidebarCollapsed ? 20 : 4)
 
             Spacer(minLength: 12)
 
@@ -143,7 +143,7 @@ public struct RootView: View {
                     .padding(.horizontal, 12)
 
                 footer
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 12)
                     .padding(.top, 10)
                     .padding(.bottom, 12)
             }
@@ -160,37 +160,51 @@ public struct RootView: View {
                 .frame(width: 1)
                 .ignoresSafeArea()
         }
+        .overlay(alignment: .topTrailing) {
+            if sidebarCollapsed {
+                sidebarToggle
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(PGTheme.cardRaised))
+                    .overlay(Circle().strokeBorder(PGTheme.borderStrong, lineWidth: 1))
+                    .shadow(color: PGTheme.topoShadowHover, radius: 4, x: 0, y: 1)
+                    .offset(x: 12, y: 34)
+            }
+        }
     }
 
     private var brandLogo: some View {
-        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill(PGTheme.brandGradient)
-            .frame(width: 30, height: 30)
+            .frame(width: 28, height: 28)
             .overlay(
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                BrandGlyph()
+                    .stroke(
+                        Color.white,
+                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
+                    )
+                    .frame(width: 17, height: 17)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
             )
             .shadow(color: PGTheme.accent.opacity(0.30), radius: 6, x: 0, y: 2)
     }
 
     private var brand: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
+            // 原生交通灯按钮位于窗口左上角；预留 48pt 使品牌行与 52pt 顶栏同高对齐。
+            Color.clear
+                .frame(width: 48, height: 1)
             brandLogo
-            VStack(alignment: .leading, spacing: 1) {
-                Text("PolyGate")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(PGTheme.sidebarText)
-                Text(PGI18n.t("local_agent_gateway"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(PGTheme.sidebarMuted)
-            }
+            Text("PolyGate")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(PGTheme.sidebarText)
+                .lineLimit(1)
             Spacer(minLength: 0)
+            sidebarToggle
         }
+        .frame(height: 52)
     }
 
     private var collapsedBrand: some View {
@@ -237,25 +251,24 @@ public struct RootView: View {
                 sidebarButton(.agents)
                 sidebarButton(.settings)
             } else {
-                sectionLabel(PGI18n.t("workspace"))
+                sectionLabel(PGI18n.t("workspace"), topPadding: 6)
                 sidebarButton(.pipeline)
                 sidebarButton(.library)
-                sectionLabel(PGI18n.t("manage"))
-                    .padding(.top, 14)
+                sectionLabel(PGI18n.t("configure_section"), topPadding: 12)
                 sidebarButton(.agents)
                 sidebarButton(.settings)
             }
         }
     }
 
-    private func sectionLabel(_ text: String) -> some View {
+    private func sectionLabel(_ text: String, topPadding: CGFloat = 12) -> some View {
         Text(text)
             .font(.system(size: 11, weight: .semibold))
             .tracking(0.3)
             .foregroundStyle(PGTheme.sidebarMuted)
             .padding(.horizontal, 10)
-            .padding(.top, 4)
-            .padding(.bottom, 3)
+            .padding(.top, topPadding)
+            .padding(.bottom, 4)
     }
 
     private func sidebarButton(_ page: SidebarPage) -> some View {
@@ -268,10 +281,10 @@ public struct RootView: View {
         } label: {
             Group {
                 if sidebarCollapsed {
-                    Image(systemName: page.systemImage)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(isSelected ? Color.white : (isHovered ? PGTheme.sidebarText : PGTheme.muted))
-                        .frame(width: 40, height: 32)
+                        Image(systemName: page.systemImage)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(isSelected ? Color.white : (isHovered ? PGTheme.sidebarText : PGTheme.muted))
+                            .frame(width: 40, height: 34)
                         .background { sidebarButtonBackground(isSelected: isSelected, isHovered: isHovered) }
                         .overlay(alignment: .topTrailing) {
                             collapsedBadge(for: page, isSelected: isSelected)
@@ -281,7 +294,7 @@ public struct RootView: View {
                 } else {
                     HStack(spacing: 9) {
                         Image(systemName: page.systemImage)
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                             .frame(width: 18)
                             .foregroundStyle(isSelected ? Color.white : PGTheme.muted)
                         Text(page.title)
@@ -291,8 +304,8 @@ public struct RootView: View {
                         trailingBadge(for: page, isSelected: isSelected)
                     }
                     .foregroundStyle(isSelected ? Color.white : PGTheme.sidebarText)
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
+                    .padding(.horizontal, 9)
+                    .frame(height: 34)
                     .background { sidebarButtonBackground(isSelected: isSelected, isHovered: isHovered) }
                     .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
                 }
@@ -478,42 +491,73 @@ public struct RootView: View {
 
     // MARK: - 顶栏
 
-    /// 顶栏：状态药丸、可复制 MCP URL、待授权快捷入口、主题/语言菜单、并发徽标与网关启停按钮。
+    /// 顶栏：左侧网关胶囊（状态 + 可复制 MCP URL）、右侧待授权 / 负载 / 网关启停 / 偏好。
     private var topBar: some View {
-        HStack(spacing: 8) {
-            sidebarToggle
+        GeometryReader { proxy in
+            let isCompact = proxy.size.width < 960
+            HStack(spacing: 8) {
+                gatewayChip(showsURLText: !isCompact)
+                Spacer(minLength: 6)
+                topbarRightControls
+            }
+            .padding(.horizontal, 16)
+            .frame(width: proxy.size.width, height: 52)
+        }
+        .frame(height: 52)
+        .background {
+            ZStack {
+                PGVisualEffect(material: .headerView, blending: .withinWindow)
+                PGTheme.surface.opacity(0.62)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(PGTheme.border).frame(height: 1)
+            }
+        }
+        .animation(PGMotion.bouncy, value: model.pendingPermissionCount)
+        .animation(PGMotion.standard, value: model.gatewayPillText)
+        .animation(PGMotion.standard, value: model.activeInvocationCount)
+        .animation(PGMotion.standard, value: model.runningCount)
+    }
 
+    /// 网关胶囊：内嵌运行状态药丸与可复制的 MCP 端点；窄窗口仅保留复制图标，避免顶栏溢出。
+    private func gatewayChip(showsURLText: Bool) -> some View {
+        HStack(spacing: 0) {
             GatewayStatusPill(model: model)
-
+            Rectangle()
+                .fill(PGTheme.hairline)
+                .frame(width: 1, height: 14)
             Button {
                 copyToPasteboard(model.mcpURLString)
                 model.showToast(PGI18n.t("mcp_url_copied"), kind: .success)
             } label: {
                 HStack(spacing: 5) {
-                    Text(model.mcpURLString)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .lineLimit(1)
+                    if showsURLText {
+                        Text(model.mcpURLString)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(PGTheme.softCaption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     Image(systemName: "doc.on.doc")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(PGTheme.faint)
                 }
-                .foregroundStyle(PGTheme.softCaption)
-                .padding(.horizontal, 9)
+                .padding(.horizontal, showsURLText ? 8 : 7)
                 .frame(height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(PGTheme.neutralSoft)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(PGTheme.border, lineWidth: 1)
-                )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(PGI18n.t("copy_mcp_url"))
+        }
+        .frame(height: 30)
+        .background(Capsule().fill(PGTheme.surface))
+        .overlay(Capsule().strokeBorder(PGTheme.border, lineWidth: 1))
+        .shadow(color: PGTheme.topoShadowXS, radius: 2, x: 0, y: 1)
+    }
 
-            Spacer(minLength: 6)
-
+    /// 顶栏右侧控件：待授权快捷入口、负载胶囊、网关启停与外观/语言菜单。
+    private var topbarRightControls: some View {
+        HStack(spacing: 6) {
             if model.pendingPermissionCount > 0 {
                 Button {
                     if let request = model.pendingPermissions.first {
@@ -522,77 +566,80 @@ public struct RootView: View {
                         model.inspectorTab = .session
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         Image(systemName: "shield.lefthalf.filled")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         Text(PGI18n.t("\(model.pendingPermissionCount) 个待授权"))
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .monospacedDigit()
                     }
-                    .foregroundStyle(PGTheme.waiting)
-                    .padding(.horizontal, 9)
-                    .frame(height: 26)
-                    .background(Capsule().fill(PGTheme.waitingSoft))
-                    .overlay(Capsule().strokeBorder(PGTheme.waiting.opacity(0.30), lineWidth: 1))
+                    .foregroundStyle(PGTheme.topoWaitingInk)
+                    .padding(.horizontal, 11)
+                    .frame(height: 28)
+                    .background(Capsule().fill(PGTheme.topoWaitingSoft))
+                    .overlay(Capsule().strokeBorder(PGTheme.topoWaitingLine, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .transition(.scale(scale: 0.85, anchor: .trailing).combined(with: .opacity))
             }
 
-            HStack(spacing: 4) {
-                ThemeMenuButton(model: model)
-                LanguageMenuButton(model: model)
-            }
-
-            PGBadge(
-                text: concurrencyBadgeText,
-                tone: concurrencyTone,
-                icon: "bolt.fill"
-            )
-
-            Text(PGI18n.t("\(model.runningCount) 个运行中"))
-                .font(.system(size: 12))
-                .foregroundStyle(PGTheme.muted)
-                .monospacedDigit()
-                .contentTransition(.numericText(value: Double(model.runningCount)))
+            loadChip
 
             Button(model.gatewayToggleTitle) {
                 Task { await model.toggleGateway() }
             }
             .buttonStyle(model.isGatewayRunning ? AnyButtonStyle(PGSoftButtonStyle(compact: true)) : AnyButtonStyle(PGPrimaryButtonStyle(compact: true)))
+            .frame(minHeight: 28)
             .disabled(model.isStartingGateway || model.fatalBanner != nil)
             .animation(PGMotion.quick, value: model.isGatewayRunning)
+
+            HStack(spacing: 2) {
+                ThemeMenuButton(model: model)
+                LanguageMenuButton(model: model)
+            }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 52)
-        .background(
-            PGTheme.surface.opacity(0.86)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(PGTheme.border).frame(height: 1)
-                }
-        )
-        .animation(PGMotion.bouncy, value: model.pendingPermissionCount)
-        .animation(PGMotion.standard, value: model.gatewayPillText)
+    }
+
+    /// 负载胶囊：并发计数、运行中汇总；达到上限显示危险色，存在待授权调用时显示等待色。
+    private var loadChip: some View {
+        let active = model.activeInvocationCount
+        let limit = model.limits.maxConcurrent
+        let isFull = active >= limit
+        let isWaiting = !isFull && model.waitingCount > 0
+        let ink = isFull ? PGTheme.topoDangerInk : (isWaiting ? PGTheme.topoWaitingInk : PGTheme.muted)
+        let fill = isFull ? PGTheme.dangerSoft : (isWaiting ? PGTheme.topoWaitingSoft : PGTheme.topoFill2)
+        let border = isFull ? PGTheme.topoDangerLine : (isWaiting ? PGTheme.topoWaitingLine : PGTheme.border)
+        return HStack(spacing: 6) {
+            Image(systemName: "gauge")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(ink)
+            Text(concurrencyBadgeText)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isFull || isWaiting ? ink : PGTheme.inkSoft)
+                .monospacedDigit()
+            Rectangle()
+                .fill(PGTheme.border)
+                .frame(width: 1, height: 12)
+            Text(PGI18n.t("\(active) 个运行中"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(ink)
+                .monospacedDigit()
+                .contentTransition(.numericText(value: Double(active)))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(Capsule().fill(fill))
+        .overlay(Capsule().strokeBorder(border, lineWidth: 1))
         .animation(PGMotion.standard, value: model.activeInvocationCount)
-        .animation(PGMotion.standard, value: model.runningCount)
     }
 
     /// 并发徽标文案：以本地化模板替换当前计数与上限，避免动态正则写死默认上限 16。
     private var concurrencyBadgeText: String {
-        let template = PGI18n.t("并发 0/16")
+        let template = PGI18n.t("concurrency_0_16")
         return template.replacingOccurrences(
             of: "0/16",
             with: "\(model.activeInvocationCount)/\(model.limits.maxConcurrent)"
         )
-    }
-
-    /// 并发徽标色调：达到上限为危险色，达到上限 75% 为警告色，否则为强调色。
-    private var concurrencyTone: PGBadge.Tone {
-        let active = model.activeInvocationCount
-        let limit = model.limits.maxConcurrent
-        if active >= limit { return .danger }
-        if active * 4 >= limit * 3 { return .amber }
-        return .accent
     }
 
     /// 当前页面内容；以 `selectedPage` 作为身份标识触发页面切换过渡。
@@ -646,5 +693,25 @@ public struct RootView: View {
         }
         .transition(.opacity)
         .zIndex(2)
+    }
+}
+
+/// 品牌标记：PolyGate 原型中的「闸门」线条图标（24×24 视窗，描边圆角端点）。
+private struct BrandGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height) / 24
+        let ox = rect.midX - 12 * scale
+        let oy = rect.midY - 12 * scale
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * scale, y: oy + y * scale)
+        }
+        var path = Path()
+        path.move(to: point(4, 7))
+        path.addLine(to: point(13, 7))
+        path.addCurve(to: point(13, 17), control1: point(15.761, 7), control2: point(15.761, 17))
+        path.addLine(to: point(8, 17))
+        path.move(to: point(4, 17))
+        path.addLine(to: point(20, 17))
+        return path
     }
 }

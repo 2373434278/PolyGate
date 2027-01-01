@@ -19,6 +19,8 @@ enum TopoNodeMetrics {
 struct TopoCallerNode: View {
     /// 调用方聚合数据。
     let caller: TopologyGraph.Caller
+    /// 调用方分配色：用于左侧色条与图标前景。
+    let color: Color
     /// 悬停高亮状态。
     @State private var hovering = false
 
@@ -30,7 +32,7 @@ struct TopoCallerNode: View {
                 .overlay(
                     Image(systemName: caller.isAgent ? "cpu" : "person")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(PGTheme.muted)
+                        .foregroundStyle(color)
                 )
             VStack(alignment: .leading, spacing: 1) {
                 Text(caller.name)
@@ -53,10 +55,16 @@ struct TopoCallerNode: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(PGTheme.surface)
         )
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(color)
+                .frame(width: 3)
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(hovering ? PGTheme.topoLine : PGTheme.topoBorderStrong, lineWidth: 1)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .shadow(color: hovering ? PGTheme.topoShadowHover : PGTheme.topoShadowXS, radius: hovering ? 6 : 1, x: 0, y: hovering ? 3 : 0.5)
         .offset(y: hovering ? -1 : 0)
         .animation(PGMotion.quick, value: hovering)
@@ -136,6 +144,10 @@ struct TopoAgentNode: View {
     let agent: TopologyGraph.Agent
     /// 允许的最大调用深度，用于显示 "深度 n/maxDepth"。
     let maxDepth: Int
+    /// 模型是否由调用方显式切换；为真时在模型行展示切换徽标。
+    var modelExplicit: Bool = false
+    /// 是否处于调用回路（同一 Agent 在调用路径中重复出现）。
+    var isCycle: Bool = false
     /// 点击卡片时执行的选择回调。
     let onSelect: () -> Void
 
@@ -156,7 +168,7 @@ struct TopoAgentNode: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(PGI18n.t("深度 \(agent.depth)/\(maxDepth)"))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(PGTheme.faint)
+                        .foregroundStyle(isCycle ? PGTheme.topoWaitingInk : PGTheme.faint)
                         .fixedSize(horizontal: true, vertical: true)
                 }
                 .padding(.trailing, 14)
@@ -168,6 +180,16 @@ struct TopoAgentNode: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if modelExplicit {
+                        Text(PGI18n.t("switched_by_caller"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(PGTheme.violetInk)
+                            .lineLimit(1)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(PGTheme.violetSoft))
+                            .fixedSize(horizontal: true, vertical: true)
+                    }
                     Text(agent.supportsHTTPMCP ? "MCP" : "ACP stdio")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(PGTheme.muted)
@@ -204,6 +226,13 @@ struct TopoAgentNode: View {
             .padding(.bottom, 10)
             .frame(width: TopoNodeMetrics.cardWidth, alignment: .leading)
             .background(cardBackground)
+            .overlay(alignment: .leading) {
+                if isCycle {
+                    Rectangle()
+                        .fill(PGTheme.waiting)
+                        .frame(width: 3)
+                }
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: 1)
@@ -251,6 +280,9 @@ struct TopoAgentNode: View {
 
     /// 卡片边框色，优先级：运行中呼吸色 > 主导状态色。
     private var borderColor: Color {
+        if isCycle {
+            return PGTheme.waiting
+        }
         if agent.running > 0 {
             return breathing ? PGTheme.running : PGTheme.topoRunningLine
         }

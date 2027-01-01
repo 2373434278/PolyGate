@@ -78,11 +78,16 @@ struct PGKeyValuePill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .font(.system(size: 11, weight: .medium))
             .foregroundStyle(PGTheme.softCaption)
+            .lineLimit(1)
             .padding(.horizontal, 7)
-            .padding(.vertical, 2.8)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(PGTheme.neutralSoft))
+            .frame(minHeight: 20)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(PGTheme.metaBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(PGTheme.hairline, lineWidth: 1)
+            )
     }
 }
 
@@ -94,7 +99,16 @@ struct PGSearchField: View {
     let placeholder: String
     /// 输入文本的双向绑定。
     @Binding var text: String
+    /// 是否使用工具栏紧凑样式（26pt 高、无边框、浅填充）。
+    let compact: Bool
     @FocusState private var focused: Bool
+
+    /// 创建搜索框；默认使用常规 29pt 样式，工具栏可开启紧凑样式。
+    init(placeholder: String, text: Binding<String>, compact: Bool = false) {
+        self.placeholder = placeholder
+        self._text = text
+        self.compact = compact
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -104,7 +118,7 @@ struct PGSearchField: View {
                 .animation(PGMotion.quick, value: focused)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .font(.system(size: compact ? 12 : 12.5))
                 .focused($focused)
             if !text.isEmpty {
                 Button {
@@ -119,19 +133,22 @@ struct PGSearchField: View {
                 .transition(.scale.combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 9)
-        .frame(height: 29)
+        .padding(.horizontal, compact ? 8 : 9)
+        .frame(height: compact ? 26 : 29)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(PGTheme.card)
+            RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
+                .fill(compact ? PGTheme.topoFill2 : PGTheme.card)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(focused ? PGTheme.accent : PGTheme.border, lineWidth: 1)
+            RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
+                .strokeBorder(
+                    focused ? PGTheme.accent : (compact ? Color.clear : PGTheme.border),
+                    lineWidth: 1
+                )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(PGTheme.accent.opacity(focused ? 0.22 : 0), lineWidth: 3)
+            RoundedRectangle(cornerRadius: compact ? 10 : 11, style: .continuous)
+                .strokeBorder(PGTheme.accent.opacity(focused ? 0.20 : 0), lineWidth: compact ? 2 : 3)
                 .padding(-2.5)
                 .allowsHitTesting(false)
         )
@@ -202,24 +219,25 @@ struct PGStatTile: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(tint.opacity(0.15))
-                    .frame(width: 22, height: 22)
-                    .overlay(
-                        Image(systemName: icon)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(tint)
-                    )
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(PGTheme.muted)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(tint.opacity(0.07))
+                    .frame(width: 26, height: 26)
+                    .overlay(
+                        Image(systemName: icon)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(tint)
+                    )
             }
             Text(value)
-                .font(.system(size: 21, weight: .semibold))
+                .font(.system(size: 22, weight: .bold))
+                .tracking(-0.4)
                 .foregroundStyle(PGTheme.ink)
                 .monospacedDigit()
                 .contentTransition(.numericText(value: numericValue))
@@ -227,13 +245,14 @@ struct PGStatTile: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(subtitle)
-                .font(.system(size: 11))
+                .font(.system(size: 11.5))
                 .foregroundStyle(PGTheme.faint)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -243,8 +262,7 @@ struct PGStatTile: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(PGTheme.border, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.04), radius: 6, x: 0, y: 2)
-        .pgHoverLift(radius: 12, scale: 1.008, lift: 2)
+        .shadow(color: PGTheme.topoShadowXS, radius: 1.5, x: 0, y: 1)
     }
 }
 

@@ -136,7 +136,7 @@ struct LibrarySheetView: View {
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
 
-            LibraryFlowLayout(spacing: 5) {
+            PGFlowLayout(spacing: 5) {
                 ForEach(Array(item.tags.enumerated()), id: \.offset) { _, tag in
                     LibraryTagChip(text: tag)
                 }

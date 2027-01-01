@@ -24,6 +24,7 @@ enum PGI18nDynamicRules {
         ("^最近失败: (.+)$", "Last failure: $1"),
         ("^活动中 (\\d+)$", "Active $1"),
         ("^调用中 (\\d+)$", "Calling $1"),
+        ("^(\\d+) 个待处理请求$", "$1 pending requests"),
         ("^完成 (\\d+)$", "Done $1"),
         ("^等待 (\\d+)$", "Waiting $1"),
         ("^失败 (\\d+)$", "Failed $1"),

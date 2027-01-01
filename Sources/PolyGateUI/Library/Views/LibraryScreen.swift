@@ -277,15 +277,16 @@ public struct LibraryScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 PGSearchField(placeholder: PGI18n.t("search_agents_mcp_services_capabilities_or_maintainers"), text: $store.query)
-                    .frame(maxWidth: 340)
+                    .frame(minWidth: 220, maxWidth: 340)
+                LibraryCategoryChips(store: store, counts: counts)
+                    .fixedSize()
                 Spacer(minLength: 4)
                 Text(PGI18n.t("recommended_order"))
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(PGTheme.faint)
                     .lineLimit(1)
                     .fixedSize()
             }
-            LibraryCategoryChips(store: store, counts: counts)
             systemDetectionSummary
         }
     }

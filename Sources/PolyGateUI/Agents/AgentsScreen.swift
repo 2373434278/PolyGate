@@ -146,17 +146,19 @@ struct AgentsScreen: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             PGSearchField(placeholder: PGI18n.t("search_name_command_uuid"), text: $search)
-                .frame(maxWidth: 280)
+                .frame(maxWidth: 340)
             PGFilterChips(
                 options: AgentFilter.allCases.map { ($0, $0.title) },
                 selection: $filter
             )
             Spacer(minLength: 4)
             Text(PGI18n.t("sort_by_name"))
-                .font(.system(size: 10.5))
+                .font(.system(size: 11))
                 .foregroundStyle(PGTheme.faint)
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 

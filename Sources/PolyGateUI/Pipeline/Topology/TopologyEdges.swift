@@ -1,44 +1,56 @@
 import Foundation
 import SwiftUI
 
-// MARK: - Edges
+// MARK: - Per-call flow edges
 
-/// 连线几何：起于来源节点右缘中点，止于目标节点左缘中点。
-struct TopoEdgeGeometry: Equatable {
-    /// 起点 x 坐标（来源节点右缘）。
+/// 单次调用某一段（调用方 → 枢纽，或枢纽 → 目标 Agent）的贝塞尔连线几何。
+struct TopoFlowGeometry: Equatable {
+    /// 起点 x（来源节点右缘）。
     let x1: CGFloat
-    /// 起点 y 坐标（来源节点垂直中点）。
+    /// 起点 y（按同节点对轨道偏移后的来源节点侧边位置）。
     let y1: CGFloat
-    /// 终点 x 坐标（目标节点左缘）。
+    /// 终点 x（目标节点左缘）。
     let x2: CGFloat
-    /// 终点 y 坐标（目标节点垂直中点）。
+    /// 终点 y（按轨道偏移后的目标节点侧边位置）。
     let y2: CGFloat
 
-    /// 由来源与目标节点的 frame 推导连线起止点。
-    init(from: CGRect, to: CGRect) {
-        x1 = from.maxX
-        y1 = from.midY
-        x2 = to.minX
-        y2 = to.midY
+    /// 两个控制点共用的横向中点。
+    var midX: CGFloat { (x1 + x2) / 2 }
+    /// 曲线中点（调用编号徽标位置）。
+    var midPoint: CGPoint { CGPoint(x: midX, y: (y1 + y2) / 2) }
+
+    /// 返回参数 t（0...1）处曲线上的点。
+    func point(at t: CGFloat) -> CGPoint {
+        let u = 1 - t
+        let c1 = CGPoint(x: midX, y: y1)
+        let c2 = CGPoint(x: midX, y: y2)
+        let p0 = CGPoint(x: x1, y: y1)
+        let p3 = CGPoint(x: x2, y: y2)
+        let x = u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x
+        let y = u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y
+        return CGPoint(x: x, y: y)
     }
 
-    /// 两个控制点使用的横向中点。
-    var midX: CGFloat {
-        (x1 + x2) / 2
-    }
-
-    /// 调用数标签的 Y 位置（连线中点上方偏移 6pt）。
-    var labelY: CGFloat {
-        (y1 + y2) / 2 - 6
+    /// 点到曲线的最近距离（按约每 4pt 一段采样），用于点击命中测试。
+    func distance(to point: CGPoint) -> CGFloat {
+        let chord = hypot(midX - x1, y1 - y1)
+            + hypot(midX - midX, y2 - y1)
+            + hypot(x2 - midX, y2 - y2)
+        let steps = max(32, min(160, Int(ceil(chord / 4))))
+        var minimum = CGFloat.greatestFiniteMagnitude
+        for index in 0...steps {
+            let sample = self.point(at: CGFloat(index) / CGFloat(steps))
+            minimum = min(minimum, hypot(point.x - sample.x, point.y - sample.y))
+        }
+        return minimum
     }
 }
 
-/// 以横向中点作为两个控制点的水平三次贝塞尔连线形状。
-struct TopoEdgeShape: Shape {
-    /// 连线起止几何。
-    let geometry: TopoEdgeGeometry
+/// 横跨两个控制点的水平三次贝塞尔曲线形状。
+struct TopoFlowCurveShape: Shape {
+    /// 连线几何。
+    let geometry: TopoFlowGeometry
 
-    /// 在包围盒内生成从左端点到右端点的三次贝塞尔路径。
     func path(in _: CGRect) -> Path {
         var path = Path()
         path.move(to: CGPoint(x: geometry.x1, y: geometry.y1))
@@ -51,88 +63,102 @@ struct TopoEdgeShape: Shape {
     }
 }
 
-/// 单条聚合连线的绘制视图，按色调决定颜色、虚线样式、线宽与流动动画。
-struct TopoEdgeView: View {
-    /// 被绘制的聚合连线数据。
-    let edge: TopologyGraph.Edge
-    /// 连线起止几何。
-    let geometry: TopoEdgeGeometry
-
-    /// 当前虚线相位；运行/等待时持续递减形成流动效果。
+/// 一次调用的一段连线：调用者色底轨 + 状态语义流动虚线 + 调用编号徽标。
+struct TopoFlowSegmentView: View {
+    /// 该段连线所属调用 ID。
+    let invocationID: String
+    /// 连线几何。
+    let geometry: TopoFlowGeometry
+    /// 调用者分配色。
+    let color: Color
+    /// 调用状态分类（运行/等待/失败/其余）。
+    let edgeClass: TopologyPipModel.EdgeClass
+    /// 调用序号（从 1 开始）。
+    let number: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dashPhase: CGFloat = 0
 
-    /// 单条连线的视觉样式配置。
-    private struct EdgeStyle {
-        let color: Color
-        let dash: [CGFloat]
-        let opacity: Double
-        let duration: TimeInterval?
-    }
-
-    /// 当前色调对应的视觉样式。
-    private var style: EdgeStyle {
-        style(for: edge.tone)
-    }
-
-    /// 按连线色调选择颜色、虚线、透明度与流动动画时长。
-    private func style(for tone: TopologyGraph.Tone) -> EdgeStyle {
-        switch tone {
-        case .idle:
-            return EdgeStyle(color: PGTheme.topoLine, dash: [4, 6], opacity: 0.7, duration: nil)
-        case .running:
-            return EdgeStyle(color: PGTheme.running, dash: [6, 6], opacity: 1, duration: 1.1)
-        case .waiting:
-            return EdgeStyle(color: PGTheme.waiting, dash: [6, 6], opacity: 1, duration: 1.6)
-        case .failed:
-            return EdgeStyle(color: PGTheme.danger, dash: [2, 5], opacity: 1, duration: nil)
-        }
-    }
-
     var body: some View {
-        let currentStyle = style
-        TopoEdgeShape(geometry: geometry)
-            .stroke(
-                currentStyle.color.opacity(currentStyle.opacity),
-                style: StrokeStyle(
-                    lineWidth: 2 + min(CGFloat(edge.total), 5) * 0.6,
-                    lineCap: .round,
-                    lineJoin: .round,
-                    dash: currentStyle.dash,
-                    dashPhase: dashPhase
+        ZStack(alignment: .topLeading) {
+            TopoFlowCurveShape(geometry: geometry)
+                .stroke(
+                    color.opacity(baseOpacity),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
                 )
-            )
-            .onAppear {
-                updateFlow(duration: currentStyle.duration, dash: currentStyle.dash)
-            }
-            .onChange(of: edge.tone) { _, newTone in
-                let nextStyle = style(for: newTone)
-                updateFlow(duration: nextStyle.duration, dash: nextStyle.dash)
-            }
+            TopoFlowCurveShape(geometry: geometry)
+                .stroke(
+                    color.opacity(flowOpacity),
+                    style: StrokeStyle(
+                        lineWidth: 2.3,
+                        lineCap: .round,
+                        lineJoin: .round,
+                        dash: flowDash,
+                        dashPhase: dashPhase
+                    )
+                )
+            badge
+                .position(x: geometry.midPoint.x, y: geometry.midPoint.y)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { startFlow() }
+        .onChange(of: edgeClass) { _, _ in startFlow() }
+        .onChange(of: reduceMotion) { _, _ in startFlow() }
     }
 
-    /// 根据时长与虚线样式启动或停止流动动画；无动画或空虚线样式时复位相位。
-    private func updateFlow(duration: TimeInterval?, dash: [CGFloat]) {
-        guard let duration, !dash.isEmpty else {
-            resetFlow()
+    /// 调用编号圆徽：表面色填充、调用者色描边与数字。
+    private var badge: some View {
+        ZStack {
+            Circle()
+                .fill(PGTheme.surface)
+            Circle()
+                .strokeBorder(color, lineWidth: 1.4)
+            Text(verbatim: "\(number)")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+                .monospacedDigit()
+        }
+        .frame(width: 16, height: 16)
+        .allowsHitTesting(false)
+    }
+
+    private var baseOpacity: Double {
+        switch edgeClass {
+        case .failed: 0.08
+        case .running, .waiting: 0.22
+        case .rest: 0.15
+        }
+    }
+
+    private var flowOpacity: Double {
+        switch edgeClass {
+        case .running: 1
+        case .waiting: 0.88
+        case .rest: 0.76
+        case .failed: 0.56
+        }
+    }
+
+    private var flowDash: [CGFloat] {
+        if reduceMotion { return [3.2, 6.4] }
+        switch edgeClass {
+        case .running, .waiting: return [0.1, 8.1]
+        case .rest: return [3.2, 6.4]
+        case .failed: return [2, 6]
+        }
+    }
+
+    /// 按状态类启动或停止虚线流动；运行 0.85s、等待 1.7s 线性循环。
+    private func startFlow() {
+        guard !reduceMotion, edgeClass == .running || edgeClass == .waiting else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { dashPhase = 0 }
             return
         }
-        let period = dash.reduce(0, +)
-        guard period > 0 else {
-            resetFlow()
-            return
-        }
+        let duration: TimeInterval = edgeClass == .running ? 0.85 : 1.7
         dashPhase = 0
         withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
-            dashPhase = -period
-        }
-    }
-
-    /// 禁用动画并将虚线相位复位到 0。
-    private func resetFlow() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            dashPhase = 0
+            dashPhase = -16.2
         }
     }
 }

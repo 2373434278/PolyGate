@@ -71,6 +71,8 @@ enum PGTheme {
     static let indigo = dynamic(light: hex(0x5856D6), dark: hex(0x5E5CE6))
     /// 紫罗兰语义色。
     static let violet = dynamic(light: hex(0xAF52DE), dark: hex(0xBF5AF2))
+    /// 紫罗兰文字强调色（徽标文字）。
+    static let violetInk = dynamic(light: hex(0x8944AB), dark: hex(0xDA8FFF))
     /// 青色语义色。
     static let cyan = dynamic(light: hex(0x32ADE6), dark: hex(0x64D2FF))
     /// 蓝绿色语义色。

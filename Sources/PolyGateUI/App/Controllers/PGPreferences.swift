@@ -22,8 +22,29 @@ public enum PGAppearance: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// 主题菜单展示 label 的文案 key（跟随系统/浅色/深色）。
+    public var labelKey: String {
+        switch self {
+        case .auto: return "system"
+        case .light: return "light"
+        case .dark: return "dark"
+        }
+    }
+
+    /// 带“主题：”前缀的标题文案 key（用于悬停提示与无障碍值）。
+    public var titleKey: String {
+        switch self {
+        case .auto: return "theme_system"
+        case .light: return "theme_light"
+        case .dark: return "theme_dark"
+        }
+    }
+
     /// 当前语言下的展示名称。
-    public var label: String { PGI18n.t(zhLabel) }
+    public var label: String { PGI18n.t(labelKey) }
+
+    /// 当前语言下带“主题：”前缀的标题。
+    public var titleLabel: String { PGI18n.t(titleKey) }
 
     /// SF Symbol 名称（对应原型 `monitor` / `sun` / `moon` 图标）。
     public var systemImage: String {
@@ -60,6 +81,8 @@ import SwiftUI
 struct ThemeMenuButton: View {
     /// 持有外观偏好与主题应用方法的根模型。
     @Bindable var model: AppModel
+    /// 悬停高亮状态。
+    @State private var hovering = false
 
     var body: some View {
         Menu {
@@ -76,24 +99,24 @@ struct ThemeMenuButton: View {
             }
         } label: {
             Image(systemName: model.appearance.systemImage)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(PGTheme.softCaption)
-                .frame(width: 28, height: 26)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(hovering ? PGTheme.ink : PGTheme.muted)
+                .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(PGTheme.neutralSoft)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(hovering ? PGTheme.neutralSoft : Color.clear)
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(PGTheme.border, lineWidth: 1)
-                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .onHover { inside in
+                    withAnimation(PGMotion.quick) { hovering = inside }
+                }
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(PGI18n.t("主题：" + model.appearance.zhLabel))
-        .accessibilityLabel(PGI18n.t("切换主题"))
-        .accessibilityValue(PGI18n.t("主题：" + model.appearance.zhLabel))
+        .help(model.appearance.titleLabel)
+        .accessibilityLabel(PGI18n.t("switch_theme"))
+        .accessibilityValue(model.appearance.titleLabel)
     }
 }
 
@@ -101,6 +124,8 @@ struct ThemeMenuButton: View {
 struct LanguageMenuButton: View {
     /// 持有语言偏好与语言切换方法的根模型。
     @Bindable var model: AppModel
+    /// 悬停高亮状态。
+    @State private var hovering = false
 
     var body: some View {
         Menu {
@@ -116,29 +141,24 @@ struct LanguageMenuButton: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "globe")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(model.language.shortCode)
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-            }
-            .foregroundStyle(PGTheme.softCaption)
-            .padding(.horizontal, 7)
-            .frame(height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(PGTheme.neutralSoft)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(PGTheme.border, lineWidth: 1)
-            )
+            Image(systemName: "globe")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(hovering ? PGTheme.ink : PGTheme.muted)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(hovering ? PGTheme.neutralSoft : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .onHover { inside in
+                    withAnimation(PGMotion.quick) { hovering = inside }
+                }
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(PGI18n.t("语言：" + model.language.label))
-        .accessibilityLabel(PGI18n.t("切换语言"))
-        .accessibilityValue(PGI18n.t("语言：" + model.language.label))
+        .help(model.language == .zhCN ? PGI18n.t("language_2") : PGI18n.t("language_english"))
+        .accessibilityLabel(PGI18n.t("switch_language"))
+        .accessibilityValue(model.language == .zhCN ? PGI18n.t("language_2") : PGI18n.t("language_english"))
     }
 }

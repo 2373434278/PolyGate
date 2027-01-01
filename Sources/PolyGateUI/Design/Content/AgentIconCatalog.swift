@@ -132,20 +132,21 @@ struct AgentIconTile: View {
     var size: CGFloat = 42
 
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-            .fill(accent.opacity(0.13))
+        let radius = size * 0.262
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(accent.opacity(0.08))
             .frame(width: size, height: size)
             .overlay(
                 AgentIconView(
                     icon: icon,
                     fallbackSymbol: "cpu",
                     fallbackTint: accent,
-                    size: size * 0.56
+                    size: size * 0.48
                 )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                    .strokeBorder(accent.opacity(0.22), lineWidth: 1)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(accent.opacity(0.19), lineWidth: 1)
             )
     }
 }

@@ -2,7 +2,7 @@ import PolyGateDomain
 import SwiftUI
 
 /// 流水线主屏：汇总实时调用状态，顶部提供视图模式切换、发起调用与清理已完成；
-/// 可按拓扑或列表浏览调用，存在预检拒绝时显示提示条，选中调用后在右侧内嵌检查器。
+/// 可按拓扑、管道图或列表浏览调用，存在预检拒绝时显示提示条，选中调用后在右侧内嵌检查器。
 struct PipelineScreen: View {
     /// 应用模型：提供流水线状态投影（行、活动数、预检拒绝），并承接筛选、选择、清理与打开调用草稿等操作。
     @Bindable var model: AppModel
@@ -12,15 +12,15 @@ struct PipelineScreen: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 header
-                actionBar
-                if !model.precheckRejects.isEmpty {
-                    precheckStrip
-                }
-                Divider()
+                PipelineStatsRow(model: model)
                 if model.pipeViewMode == .topo {
                     PipelineTopologyView(model: model)
                 } else {
-                    listModeContent
+                    if !model.precheckRejects.isEmpty {
+                        precheckStrip
+                    }
+                    toolbar
+                    contentArea
                 }
             }
             if model.inspectorOpen, let snapshot = model.selectedSnapshot {
@@ -59,100 +59,126 @@ struct PipelineScreen: View {
         return PGI18n.t("all_invocations_finished_click_clear_completed_to_return_t")
     }
 
+    /// 页头：标题与副文案单行并排，右侧为视图切换、发起调用与清理已完成。
     private var header: some View {
-        headerTitle
+        HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(PGI18n.t("live_pipeline"))
+                    .font(.system(size: 18, weight: .bold))
+                    .tracking(-0.36)
+                    .foregroundStyle(PGTheme.ink)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text(subtitleText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(PGTheme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .contentTransition(.opacity)
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 10)
-            .animation(PGMotion.fade, value: subtitleText)
-    }
 
-    private var headerTitle: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(PGI18n.t("live_pipeline"))
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundStyle(PGTheme.ink)
-            Text(subtitleText)
-                .font(.system(size: 12.5))
-                .foregroundStyle(PGTheme.muted)
-                .contentTransition(.opacity)
-        }
-    }
+            HStack(spacing: 6) {
+                PGFilterChips(
+                    options: PipelineViewMode.allCases.map { ($0, $0.title) },
+                    selection: $model.pipeViewMode
+                )
 
-    /// 顶部操作栏：视图切换、发起调用、清理已完成，独立成一栏放在标题下方。
-    private var actionBar: some View {
-        HStack(spacing: 8) {
-            PGFilterChips(
-                options: PipelineViewMode.allCases.map { ($0, $0.title) },
-                selection: $model.pipeViewMode
-            )
+                Button {
+                    model.openInvokeDraft()
+                } label: {
+                    Label(PGI18n.t("new_call"), systemImage: "plus")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .buttonStyle(PGPrimaryButtonStyle(compact: true))
+                .frame(minHeight: 30)
+                .disabled(model.fatalBanner != nil)
 
-            Spacer(minLength: 8)
-
-            Button {
-                model.openInvokeDraft()
-            } label: {
-                Label(PGI18n.t("new_call"), systemImage: "plus")
+                Button {
+                    Task { await model.clearFinished() }
+                } label: {
+                    Label(PGI18n.t("clear_completed"), systemImage: "trash")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .buttonStyle(PGSoftButtonStyle(compact: true))
+                .frame(minHeight: 30)
+                .disabled(!model.clearFinishedEnabled)
+                .help(PGI18n.t("removes_only_finished_root_call_trees_terminal_subcalls_un"))
             }
-            .buttonStyle(PGPrimaryButtonStyle(compact: true))
-            .disabled(model.fatalBanner != nil)
-
-            Button {
-                Task { await model.clearFinished() }
-            } label: {
-                Label(PGI18n.t("clear_completed"), systemImage: "trash")
-            }
-            .buttonStyle(PGSoftButtonStyle(compact: true))
-            .disabled(!model.clearFinishedEnabled)
-            .help(PGI18n.t("removes_only_finished_root_call_trees_terminal_subcalls_un"))
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(PGTheme.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(PGTheme.border)
-                .frame(height: 1)
-        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+        .animation(PGMotion.fade, value: subtitleText)
         .animation(PGMotion.fade, value: model.clearFinishedEnabled)
     }
 
     // MARK: - Toolbar
 
+    /// 单行工具栏：紧凑搜索、状态筛选、重置筛选与目标 Agent 选择（原型 `.pipe-toolbar`）。
     private var toolbar: some View {
-        VStack(spacing: 7) {
-            HStack(spacing: 8) {
-                PGSearchField(placeholder: PGI18n.t("search_agents_prompts_call_ids"), text: $model.pipeSearchText)
-                Picker("", selection: $model.pipeAgentFilter) {
-                    Text(PGI18n.t("all_target_agents")).tag(String?.none)
-                    ForEach(model.agents) { agent in
-                        Text(agent.name).tag(String?.some(agent.id))
-                    }
+        HStack(spacing: 6) {
+            PGSearchField(
+                placeholder: PGI18n.t("search_agents_prompts_call_ids"),
+                text: $model.pipeSearchText,
+                compact: true
+            )
+            .frame(minWidth: 110, maxWidth: 280)
+
+            PGFilterChips(
+                options: InvocationFilter.allCases.map { ($0, $0.title) },
+                selection: $model.pipeStateFilter
+            )
+            .fixedSize(horizontal: true, vertical: false)
+
+            Spacer(minLength: 0)
+
+            if hasActiveFilters {
+                Button {
+                    resetFilters()
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(PGTheme.accent)
+                        .frame(width: 24, height: 26)
+                        .contentShape(Rectangle())
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 150)
+                .buttonStyle(.plain)
+                .help(PGI18n.t("reset_filters"))
+                .accessibilityLabel(PGI18n.t("reset_filters"))
+                .transition(.opacity)
             }
-            HStack(spacing: 8) {
-                PGFilterChips(
-                    options: InvocationFilter.allCases.map { ($0, $0.title) },
-                    selection: $model.pipeStateFilter
-                )
-                Spacer(minLength: 0)
-                if !model.pipeSearchText.isEmpty || model.pipeStateFilter != .all || model.pipeAgentFilter != nil {
-                    Button(PGI18n.t("reset_filters")) {
-                        resetFilters()
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(PGTheme.accent)
+
+            Picker("", selection: $model.pipeAgentFilter) {
+                Text(PGI18n.t("all_target_agents")).tag(String?.none)
+                ForEach(model.agents) { agent in
+                    Text(agent.name).tag(String?.some(agent.id))
                 }
             }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 140)
+            .help(PGI18n.t("all_target_agents"))
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(PGTheme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(PGTheme.border, lineWidth: 1)
+        )
+        .shadow(color: PGTheme.topoShadowXS, radius: 1.5, x: 0, y: 1)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
+        .animation(PGMotion.quick, value: hasActiveFilters)
+    }
+
+    /// 是否存在任意搜索/状态/目标 Agent 筛选条件。
+    private var hasActiveFilters: Bool {
+        !model.pipeSearchText.isEmpty || model.pipeStateFilter != .all || model.pipeAgentFilter != nil
     }
 
     // MARK: - Precheck strip
@@ -227,35 +253,41 @@ struct PipelineScreen: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(PGTheme.waiting.opacity(0.3), lineWidth: 1)
         )
-        .padding(.horizontal, 20)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     // MARK: - Content
 
-    /// 调用列表模式：保留完整列表页面。
-    private var listModeContent: some View {
+    /// 非拓扑模式内容：管道图或调用列表，按当前筛选结果渲染空态、无匹配或实际内容。
+    @ViewBuilder
+    private var contentArea: some View {
         let rows = model.rows
         let visibleRows = model.visibleRows
-        return VStack(spacing: 0) {
-            toolbar
-            Divider()
-            Group {
-                if rows.isEmpty {
-                    EmptyPipelineView(model: model)
-                } else if visibleRows.isEmpty {
-                    filteredEmptyState
-                } else {
-                    PipelineListView(model: model, rows: visibleRows)
-                }
+        Group {
+            if model.pipeViewMode == .graph {
+                PipelineGraphView(model: model, rows: visibleRows, allRowsEmpty: rows.isEmpty)
+            } else {
+                listModeContent(rows: rows, visibleRows: visibleRows)
             }
-            .transition(.opacity)
-            .animation(PGMotion.fade, value: rows.isEmpty)
-            .animation(PGMotion.standard, value: visibleRows.map(\.id))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .transition(.opacity)
+        .animation(PGMotion.fade, value: rows.isEmpty)
+        .animation(PGMotion.standard, value: visibleRows.map(\.id))
+    }
+
+    /// 调用列表模式：空态或无匹配时显示居中虚线卡片，否则显示完整列表。
+    @ViewBuilder
+    private func listModeContent(rows: [PipelineRow], visibleRows: [PipelineRow]) -> some View {
+        if rows.isEmpty {
+            EmptyPipelineView(model: model)
+        } else if visibleRows.isEmpty {
+            filteredEmptyState
+        } else {
+            PipelineListView(model: model, rows: visibleRows)
+        }
     }
 
     /// 清空搜索、状态与目标 Agent 筛选条件。
@@ -265,23 +297,10 @@ struct PipelineScreen: View {
         model.pipeAgentFilter = nil
     }
 
+    /// 列表无匹配筛选结果：虚线空态卡片 + 重置筛选按钮。
     private var filteredEmptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "line.3.horizontal.decrease.circle")
-                .font(.system(size: 26))
-                .foregroundStyle(PGTheme.faint)
-            Text(PGI18n.t("no_matching_calls"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(PGTheme.softCaption)
-            Text(PGI18n.t("adjust_the_search_keyword_status_or_target_agent_filter"))
-                .font(.system(size: 11.5))
-                .foregroundStyle(PGTheme.muted)
-            Button(PGI18n.t("reset_filters")) {
-                resetFilters()
-            }
-            .buttonStyle(PGSoftButtonStyle(compact: true))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DotPatternBackground())
+        PipelineFilteredEmptyView(isGraph: false, onReset: resetFilters)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(PGTheme.canvas)
     }
 }

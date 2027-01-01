@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 自动换行的标签流（详情页标签区）。
-struct LibraryFlowLayout: Layout {
+/// 自动换行的标签流：用于标签、能力徽标与详情元数据，按可用宽度贪心换行。
+struct PGFlowLayout: Layout {
     /// 同一行相邻子视图的水平间距；默认 5。
     var spacing: CGFloat = 5
 
