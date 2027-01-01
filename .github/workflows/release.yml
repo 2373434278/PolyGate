@@ -140,7 +140,9 @@ jobs:
           test -f "$ASSET"
           test -f "$PKG"
           test -f "$CHECKSUMS"
-          if [[ -f "$NOTES_FILE" ]]; then
+          HAS_NOTES=false
+          if [[ -s "$NOTES_FILE" ]] && grep -q '[^[:space:]]' "$NOTES_FILE"; then
+            HAS_NOTES=true
             NOTES_ARGS=(--notes-file "$NOTES_FILE")
           else
             NOTES_ARGS=(--generate-notes)
@@ -149,9 +151,14 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; uploading assets with --clobber"
             gh release upload "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --clobber
-            if [[ -f "$NOTES_FILE" ]]; then
-              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES_FILE"
+            EDIT_ARGS=(--title "PolyGate $TAG")
+            if [[ "$TAG" == *-* ]]; then
+              EDIT_ARGS+=(--prerelease)
             fi
+            if [[ "$HAS_NOTES" == true ]]; then
+              EDIT_ARGS+=(--notes-file "$NOTES_FILE")
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${EDIT_ARGS[@]}"
           elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
             if [[ "$TAG" == *-* ]]; then
               gh release create "$TAG" "$ASSET" "$PKG" "$CHECKSUMS" --repo "$GITHUB_REPOSITORY" --title "PolyGate $TAG" "${NOTES_ARGS[@]}" --verify-tag --prerelease
