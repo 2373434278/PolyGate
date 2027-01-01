@@ -23,7 +23,7 @@ PolyGate 是一个 macOS 原生 SwiftUI 应用，也是本机 Agent-to-Agent 网
 
 ## 界面截图
 
-> 应用截图取自 macOS 深色模式、简体中文界面，应用版本 `0.1.3`；官网截图取自 `PolyGateWeb` 预渲染站点（v0.1.3）。
+> 应用截图取自 macOS 深色模式、简体中文界面，应用版本 `0.1.3`。
 
 ### 实时管道：拓扑与调用检查器
 
@@ -60,24 +60,6 @@ Agent 发出 `session/request_permission` 后，工作台在拓扑与调用检�
 网关启停、端口、入口地址与凭据、一键复制的 MCP 配置 JSON，以及短期 Token 生命周期说明：
 
 ![设置页面](docs/screenshots/settings.png)
-
-### 官网与文档站（PolyGateWeb）
-
-`PolyGateWeb`（Vue 3 + Vite 预渲染静态站点）提供首页、文档、配置参考、发布与更新记录五个页面：
-
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>首页</strong> · <code>/</code><br><img src="docs/screenshots/web-home.png" alt="PolyGate 官网首页"></td>
-    <td align="center" width="50%"><strong>文档</strong> · <code>/docs/</code><br><img src="docs/screenshots/web-docs.png" alt="PolyGate 文档"></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><strong>配置参考</strong> · <code>/config/</code><br><img src="docs/screenshots/web-config.png" alt="PolyGate 配置参考"></td>
-    <td align="center" width="50%"><strong>发布</strong> · <code>/releases/</code><br><img src="docs/screenshots/web-releases.png" alt="PolyGate 发布"></td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2"><strong>更新记录</strong> · <code>/changelog/</code><br><img src="docs/screenshots/web-changelog.png" width="50%" alt="PolyGate 更新记录"></td>
-  </tr>
-</table>
 
 ## 功能特性
 

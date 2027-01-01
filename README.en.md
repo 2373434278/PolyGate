@@ -23,7 +23,7 @@ The gateway listens on `127.0.0.1` only, and every request must carry an `ingres
 
 ## Screenshots
 
-> App screenshots use macOS dark mode with the Simplified Chinese UI on app version `0.1.3`; website screenshots show the prerendered `PolyGateWeb` site (v0.1.3).
+> App screenshots use macOS dark mode with the Simplified Chinese UI on app version `0.1.3`.
 
 ### Live Pipeline: topology and call inspector
 
@@ -60,24 +60,6 @@ Register local ACP Agent commands, probe capabilities and models, edit icons and
 Gateway start/stop, port, endpoint and credentials, one-click-copy MCP config JSON, and short-lived token lifecycle information:
 
 ![Settings screen](docs/screenshots/settings.png)
-
-### Website and docs (PolyGateWeb)
-
-`PolyGateWeb` (Vue 3 + Vite prerendered static site) ships five pages: home, docs, configuration reference, releases, and changelog:
-
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>Home</strong> · <code>/</code><br><img src="docs/screenshots/web-home.png" alt="PolyGate home"></td>
-    <td align="center" width="50%"><strong>Docs</strong> · <code>/docs/</code><br><img src="docs/screenshots/web-docs.png" alt="PolyGate docs"></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><strong>Configuration</strong> · <code>/config/</code><br><img src="docs/screenshots/web-config.png" alt="PolyGate configuration reference"></td>
-    <td align="center" width="50%"><strong>Releases</strong> · <code>/releases/</code><br><img src="docs/screenshots/web-releases.png" alt="PolyGate releases"></td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2"><strong>Changelog</strong> · <code>/changelog/</code><br><img src="docs/screenshots/web-changelog.png" width="50%" alt="PolyGate changelog"></td>
-  </tr>
-</table>
 
 ## Features
 
