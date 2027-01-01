@@ -390,7 +390,7 @@ private struct GraphTargetNode: View {
     }
 
     private var contextUsage: (percent: Int, caption: String)? {
-        guard let usage = model.contextUsage(for: snapshot.id) else { return nil }
+        guard let usage = model.contextUsage(for: snapshot.id), usage.size > 0 else { return nil }
         let percent = Int((usage.fraction * 100).rounded())
         return (percent, PGI18n.t("上下文 \(percent)% · 剩余 \(max(0, 100 - percent))%"))
     }
