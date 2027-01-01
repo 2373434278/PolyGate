@@ -5,11 +5,24 @@ import Foundation
 /// 只接受恰好三段十进制数字，可选单个 `v`/`V` 前缀；拒绝预发布后缀、缺段与非数字。
 /// 比较按三段整数依次进行，`description` 固定输出不带前缀的 `major.minor.patch`。
 public struct AppVersion: Sendable, Hashable, Comparable, CustomStringConvertible {
-    /// 当前应用与 MCP/ACP 协议对外声明的版本字符串。
+    /// 应用与 MCP/ACP 协议对外声明的版本字符串。
     ///
-    /// MCP Server、MCP 探测客户端与 ACP `clientInfo` 共用此常量；
-    /// 发布新版本时需与 `Support/Info.plist` 的 `CFBundleShortVersionString` 同步更新。
-    public static let currentVersionString = "0.1.3"
+    /// 打包后的 `PolyGate.app` 优先读取主 bundle 的 `CFBundleShortVersionString`，
+    /// 使打包脚本 `--version` 覆盖的版本同时作用于 MCP Server、MCP 探测客户端与 ACP `clientInfo`；
+    /// 非应用 bundle 环境（源码运行、单元测试）回退到编译期默认版本，发布时由测试保证与
+    /// `Support/Info.plist` 的 `CFBundleShortVersionString` 同步。
+    public static var currentVersionString: String {
+        let bundle = Bundle.main
+        if bundle.bundleURL.pathExtension == "app",
+           let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+           AppVersion(version) != nil {
+            return version
+        }
+        return fallbackVersionString
+    }
+
+    /// 非应用 bundle 环境使用的编译期默认版本字符串。
+    private static let fallbackVersionString = "0.1.3"
 
     /// 主版本号。
     public let major: Int
