@@ -147,6 +147,11 @@ jobs:
           else
             NOTES_ARGS=(--generate-notes)
           fi
+          if [[ "$HAS_NOTES" == true ]]; then
+            echo "Using release notes from $NOTES_FILE"
+          else
+            echo "No non-empty release notes file at $NOTES_FILE; new releases will use generated notes"
+          fi
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; uploading assets with --clobber"
@@ -154,9 +159,13 @@ jobs:
             EDIT_ARGS=(--title "PolyGate $TAG")
             if [[ "$TAG" == *-* ]]; then
               EDIT_ARGS+=(--prerelease)
+            else
+              EDIT_ARGS+=(--prerelease=false)
             fi
             if [[ "$HAS_NOTES" == true ]]; then
               EDIT_ARGS+=(--notes-file "$NOTES_FILE")
+            else
+              echo "Existing release body kept: no non-empty release notes file at $NOTES_FILE"
             fi
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${EDIT_ARGS[@]}"
           elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
