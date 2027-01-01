@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import PolyGateDomain
+@testable import PolyGateDomain
 
 final class AppVersionTests: XCTestCase {
     private func infoPlistURL() -> URL {
@@ -11,14 +11,20 @@ final class AppVersionTests: XCTestCase {
             .appendingPathComponent("Support/Info.plist")
     }
 
-    func testCurrentVersionStringMatchesInfoPlistVersion() throws {
+    func testFallbackVersionStringMatchesInfoPlistVersion() throws {
         let data = try Data(contentsOf: infoPlistURL())
         let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
         guard let dictionary = plist as? [String: Any] else {
             XCTFail("Support/Info.plist 不是字典")
             return
         }
-        XCTAssertEqual(dictionary["CFBundleShortVersionString"] as? String, AppVersion.currentVersionString)
+        XCTAssertEqual(dictionary["CFBundleShortVersionString"] as? String, AppVersion.resolvedVersionString(plistVersion: nil))
+    }
+
+    func testResolvedVersionStringCanonicalizesPlistVersion() {
+        XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: "v0.1.3"), "0.1.3")
+        XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: " 0.1.3 "), "0.1.3")
+        XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: "not-a-version"), "0.1.3")
     }
 
     func testVersionComparisonOrdersComponentsNumerically() {

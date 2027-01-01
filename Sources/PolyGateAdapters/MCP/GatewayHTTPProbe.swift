@@ -16,8 +16,11 @@ public struct GatewayHTTPProbe: GatewayProbing {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-        let clientVersion = AppVersion.currentVersionString
-        request.httpBody = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"PolyGateProbe\",\"version\":\"\(clientVersion)\"}}}".utf8)
+        guard let body = Self.makeInitializeBody(clientVersion: AppVersion.currentVersionString) else {
+            let message = "无法编码 initialize 请求"
+            return GatewayProbeOutcome(statusCode: nil, body: message, failureMessage: message)
+        }
+        request.httpBody = body
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
@@ -56,6 +59,34 @@ public struct GatewayHTTPProbe: GatewayProbing {
                 body: error.localizedDescription,
                 failureMessage: error.localizedDescription
             )
+        }
+    }
+
+    /// 构造 MCP initialize 请求体，通过结构化序列化避免版本字符串拼接破坏 JSON。
+    ///
+    /// - Parameter clientVersion: 对外声明的 PolyGate 版本字符串。
+    /// - Returns: JSON 请求体；序列化失败时记录日志并返回 `nil`。
+    private static func makeInitializeBody(clientVersion: String) -> Data? {
+        let clientInfo: [String: String] = [
+            "name": "PolyGateProbe",
+            "version": clientVersion,
+        ]
+        let params: [String: Any] = [
+            "protocolVersion": "2025-06-18",
+            "capabilities": [String: String](),
+            "clientInfo": clientInfo,
+        ]
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": params,
+        ]
+        do {
+            return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        } catch {
+            Self.logger.error("failed to encode initialize request: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 }

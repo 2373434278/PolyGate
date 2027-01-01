@@ -13,10 +13,20 @@ public struct AppVersion: Sendable, Hashable, Comparable, CustomStringConvertibl
     /// `Support/Info.plist` 的 `CFBundleShortVersionString` 同步。
     public static var currentVersionString: String {
         let bundle = Bundle.main
-        if bundle.bundleURL.pathExtension == "app",
-           let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-           AppVersion(version) != nil {
-            return version
+        let plistVersion = bundle.bundleURL.pathExtension == "app"
+            ? bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            : nil
+        return resolvedVersionString(plistVersion: plistVersion)
+    }
+
+    /// 由 Info.plist 版本原文解析对外声明的版本字符串，并规范化输出。
+    ///
+    /// 无法解析或缺少版本原文时回退到编译期默认版本。
+    /// - Parameter plistVersion: `CFBundleShortVersionString` 原文；非应用 bundle 场景传 `nil`。
+    /// - Returns: 规范化后的 `major.minor.patch` 版本字符串。
+    static func resolvedVersionString(plistVersion: String?) -> String {
+        if let plistVersion, let parsed = AppVersion(plistVersion) {
+            return parsed.description
         }
         return fallbackVersionString
     }
