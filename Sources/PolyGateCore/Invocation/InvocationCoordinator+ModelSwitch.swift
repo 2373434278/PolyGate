@@ -42,7 +42,15 @@ extension InvocationCoordinator {
             throw GatewayError(code: .modelUnavailable, message: "会话尚未创建，暂不可切换模型")
         }
         if target == inv.snapshot.model {
-            return inv.snapshot
+            // 显式选择与当前（可能是自动观测得到的）默认模型相同，也必须记录显式决定，防止后续观测覆盖。
+            guard !inv.modelExplicit else { return inv.snapshot }
+            var updated = inv
+            updated.modelExplicit = true
+            updated.snapshot.modelExplicit = true
+            updated.snapshot.updatedAt = Date()
+            active[invocationID] = updated
+            await events.publish(.invocationUpdated(updated.snapshot))
+            return updated.snapshot
         }
         guard let configurable = session as? any ModelConfigurableSession else {
             throw GatewayError(code: .modelUnavailable, message: "目标 Agent 不支持切换模型：\(target)")
@@ -92,14 +100,21 @@ extension InvocationCoordinator {
         oldModel: String?,
         callerName: String
     ) async throws -> InvocationSnapshot {
+        if Task.isCancelled {
+            throw GatewayError(code: .cancelled, message: "模型切换已取消")
+        }
         guard modelSwitchSequence[invocationID] == sequence,
-              !Task.isCancelled,
               let locked = active[invocationID],
               isActiveInvocation(invocationID) else {
+            // 仅当请求被更晚的选择取代且调用仍可交互时返回当前快照；取消/收尾场景必须明确失败。
             if let current = active[invocationID],
-               !current.snapshot.state.isTerminal,
-               !current.finalizing {
+               isActiveInvocation(invocationID),
+               modelSwitchSequence[invocationID] != sequence {
                 return current.snapshot
+            }
+            if let current = active[invocationID],
+               current.cancelling || current.cancelReason != nil {
+                throw GatewayError(code: .cancelled, message: "模型切换已取消")
             }
             throw GatewayError(code: .invalidArgument, message: "调用已结束，模型不可再切换")
         }

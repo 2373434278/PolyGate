@@ -50,6 +50,7 @@ enum SyntaxHighlighter {
         private let lock = NSLock()
         private var regexCache = BoundedCache<String, NSRegularExpression>(maxEntries: 256, maxCost: 128_000)
         private var highlightCache = BoundedCache<HighlightCacheKey, AttributedString>(maxEntries: 512, maxCost: 4_000_000)
+        private var unresolvedCache = BoundedCache<HighlightCacheKey, Bool>(maxEntries: 256, maxCost: 64_000)
 
         func regex(_ pattern: String) -> NSRegularExpression? {
             lock.lock()
@@ -76,6 +77,18 @@ enum SyntaxHighlighter {
             defer { lock.unlock() }
             highlightCache.set(key, result, cost: key.text.utf8.count * 2 + 64)
         }
+
+        func isUnresolved(_ key: HighlightCacheKey) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return unresolvedCache.get(key) != nil
+        }
+
+        func storeUnresolved(_ key: HighlightCacheKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            unresolvedCache.set(key, true, cost: key.text.utf8.count + 16)
+        }
     }
 
     private static let cache = CacheStorage()
@@ -98,6 +111,7 @@ enum SyntaxHighlighter {
         guard !text.isEmpty, text.utf8.count <= maxHighlightBytes else { return result }
         let key = HighlightCacheKey(text: text, language: language, darkSurface: darkSurface)
         if let cached = cache.cachedHighlight(key) { return cached }
+        if cache.isUnresolved(key) { return result }
         let palette = darkSurface ? SyntaxPalette.dark : SyntaxPalette.adaptive
         let languageName = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let resolved: Language?
@@ -107,6 +121,7 @@ enum SyntaxHighlighter {
             resolved = Self.language(for: languageName) ?? detect(text)
         }
         guard let resolved else {
+            cache.storeUnresolved(key)
             return result
         }
         switch resolved {
@@ -127,6 +142,7 @@ enum SyntaxHighlighter {
         case .css:
             highlightCSS(text, palette: palette, into: &result)
         }
+        guard !Task.isCancelled else { return AttributedString(text) }
         cache.storeHighlight(result, for: key)
         return result
     }
@@ -338,7 +354,9 @@ enum SyntaxHighlighter {
     // MARK: 正则辅助
 
     /// 对文本应用一个正则；将每个非空匹配交给 `color` 决定前景色并写入结果对应范围，
-    /// `color` 返回 `nil`、范围为空或字符串范围转换失败时跳过该匹配。
+    /// `color` 返回 `nil`、范围为空或匹配边界未对齐字符边界时跳过该匹配。
+    /// 每次调用只遍历一次文本与结果建立 UTF-16 偏移到 `AttributedString.Index` 的映射，
+    /// 再以二分查找定位每个匹配，避免按匹配数重复从头计算索引。
     private static func apply(
         _ pattern: String,
         to text: String,
@@ -347,17 +365,47 @@ enum SyntaxHighlighter {
     ) {
         guard let regex = regex(pattern) else { return }
         let ns = text as NSString
-        let full = NSRange(location: 0, length: ns.length)
-        for match in regex.matches(in: text, options: [], range: full) {
+        let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return }
+        var utf16Offsets: [Int] = []
+        var attributedIndices: [AttributedString.Index] = []
+        utf16Offsets.reserveCapacity(text.count + 1)
+        attributedIndices.reserveCapacity(text.count + 1)
+        var offset = 0
+        var characterIterator = text.makeIterator()
+        var indexIterator = result.characters.indices.makeIterator()
+        while let character = characterIterator.next(), let attributedIndex = indexIterator.next() {
+            utf16Offsets.append(offset)
+            attributedIndices.append(attributedIndex)
+            offset += character.utf16.count
+        }
+        utf16Offsets.append(offset)
+        attributedIndices.append(result.characters.endIndex)
+
+        func boundaryIndex(forUTF16Offset target: Int) -> Int? {
+            var low = 0
+            var high = utf16Offsets.count - 1
+            while low <= high {
+                let mid = (low + high) / 2
+                let value = utf16Offsets[mid]
+                if value == target { return mid }
+                if value < target { low = mid + 1 } else { high = mid - 1 }
+            }
+            return nil
+        }
+
+        for match in matches {
+            if Task.isCancelled { return }
             guard match.range.length > 0 else { continue }
             let token = ns.substring(with: match.range)
             guard let color = color(token, match.range) else { continue }
-            guard let stringRange = Range(match.range, in: text),
-                  let lower = AttributedString.Index(stringRange.lowerBound, within: result),
-                  let upper = AttributedString.Index(stringRange.upperBound, within: result) else {
+            let end = match.range.location + match.range.length
+            guard let lowerBoundary = boundaryIndex(forUTF16Offset: match.range.location),
+                  let upperBoundary = boundaryIndex(forUTF16Offset: end),
+                  lowerBoundary < upperBoundary else {
                 continue
             }
-            result[lower..<upper].foregroundColor = color
+            result[attributedIndices[lowerBoundary]..<attributedIndices[upperBoundary]].foregroundColor = color
         }
     }
 
@@ -383,6 +431,8 @@ struct HighlightedCodeText: View {
     var darkSurface: Bool = true
     /// 基础前景色；为 `nil` 时按 `darkSurface` 选用 `PGTheme.codeText` 或 `PGTheme.softCaption`。
     var baseColor: Color? = nil
+    /// 高亮前的防抖等待时间（纳秒）；默认 120ms 合并流式更新，已格式化的静态代码块传 `0`。
+    var debounceNanoseconds: UInt64 = 120_000_000
     @State private var highlightedKey: HighlightTaskKey?
     @State private var highlightedAttributed: AttributedString?
 
@@ -402,18 +452,25 @@ struct HighlightedCodeText: View {
         .fixedSize(horizontal: true, vertical: true)
         .task(id: key) {
             // 流式更新期间先渲染纯文本；停顿后再把完整文本高亮放到后台线程，避免主线程阻塞。
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled else { return }
+            if debounceNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: debounceNanoseconds)
+                guard !Task.isCancelled else { return }
+            }
             let snapshotText = text
             let snapshotLanguage = language
             let snapshotDarkSurface = darkSurface
-            let attributed = await Task.detached(priority: .userInitiated) {
+            let highlightTask = Task.detached(priority: .userInitiated) {
                 SyntaxHighlighter.attributedString(
                     snapshotText,
                     language: snapshotLanguage,
                     darkSurface: snapshotDarkSurface
                 )
-            }.value
+            }
+            let attributed = await withTaskCancellationHandler {
+                await highlightTask.value
+            } onCancel: {
+                highlightTask.cancel()
+            }
             guard !Task.isCancelled else { return }
             highlightedAttributed = attributed
             highlightedKey = key

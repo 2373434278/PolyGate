@@ -13,6 +13,7 @@ extension AppModel {
         let generation = runtimeGeneration
         guard let runtime else {
             agents = []
+            store.retainObservedAgents(keeping: [])
             modelCatalog.removeStaleAgents(keeping: [])
             return
         }
@@ -44,11 +45,20 @@ extension AppModel {
             showToast(PGI18n.t("agents_sync_applied"), kind: .success)
         } catch {
             guard !Task.isCancelled, runtimeGeneration == generation else { return }
-            errorBanner = PGI18n.source("agents_sync_failed") + error.localizedDescription
+            errorBanner = PGI18n.source("agents_sync_failed") + SensitiveText.errorDescription(error)
         }
     }
 
     /// 校验并新增 Agent（名称、命令必填）；成功后刷新列表并返回新配置。
+    /// - Parameters:
+    ///   - name: 展示名称。
+    ///   - command: 可执行命令或插件哨兵。
+    ///   - arguments: 启动参数。
+    ///   - enabled: 是否启用。
+    ///   - icon: 图标 id。
+    ///   - libraryId: 资源库条目或插件 id。
+    ///   - approvalMode: 审批模式。
+    ///   - pluginID: 绑定的托管插件 id；非插件 Agent 为 nil。
     /// - Throws: `AgentEditError.notReady` / `.invalid`。
     @discardableResult
     public func addAgent(
@@ -58,7 +68,8 @@ extension AppModel {
         enabled: Bool,
         icon: String? = nil,
         libraryId: String? = nil,
-        approvalMode: ApprovalMode = .manual
+        approvalMode: ApprovalMode = .manual,
+        pluginID: String? = nil
     ) async throws -> AgentConfig {
         guard let runtime else { throw AgentEditError.notReady }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -74,7 +85,8 @@ extension AppModel {
             enabled: enabled,
             icon: icon,
             libraryId: libraryId,
-            approvalMode: approvalMode
+            approvalMode: approvalMode,
+            pluginID: pluginID
         )
         do {
             try await runtime.registry.add(config)
@@ -83,10 +95,10 @@ extension AppModel {
             case .invalid(let reason):
                 throw AgentEditError.invalid(reason)
             default:
-                throw AgentEditError.registry(error.localizedDescription)
+                throw AgentEditError.registry(SensitiveText.errorDescription(error))
             }
         } catch {
-            throw AgentEditError.registry(error.localizedDescription)
+            throw AgentEditError.registry(SensitiveText.errorDescription(error))
         }
         store.removeObservedAgent(config.id)
         modelCatalog.invalidateAgent(config.id)
@@ -100,26 +112,20 @@ extension AppModel {
     public func setAgentEnabled(id: String, enabled: Bool) async throws -> AgentConfig {
         guard let runtime else { throw AgentEditError.notReady }
         let generation = runtimeGeneration
-        guard let existing = await runtime.registry.find(id: id) else {
-            throw AgentEditError.registry(PGI18n.t("未找到 Agent：\(id)"))
-        }
-        guard runtimeGeneration == generation else { throw AgentEditError.notReady }
-        var updated = existing
-        updated.enabled = enabled
+        let updated: AgentConfig
         do {
-            try await runtime.registry.update(updated)
+            updated = try await runtime.registry.setEnabled(id: id, enabled: enabled)
         } catch let error as AgentRegistryError {
             switch error {
             case .invalid(let reason):
                 throw AgentEditError.invalid(reason)
             default:
-                throw AgentEditError.registry(error.localizedDescription)
+                throw AgentEditError.registry(SensitiveText.errorDescription(error))
             }
         } catch {
-            throw AgentEditError.registry(error.localizedDescription)
+            throw AgentEditError.registry(SensitiveText.errorDescription(error))
         }
-        guard runtimeGeneration == generation else { throw AgentEditError.notReady }
-        if let index = agents.firstIndex(where: { $0.id == id }) {
+        if runtimeGeneration == generation, let index = agents.firstIndex(where: { $0.id == id }) {
             agents[index].enabled = enabled
         }
         store.removeObservedAgent(id)
@@ -138,15 +144,14 @@ extension AppModel {
         guard !updated.name.isEmpty else { throw AgentEditError.invalid(PGI18n.t("name_is_required")) }
         guard !updated.command.isEmpty else { throw AgentEditError.invalid(PGI18n.t("command_is_required")) }
 
-        if hasActiveInvocation(agentID: updated.id) {
-            let generation = runtimeGeneration
-            guard let existing = await runtime.registry.find(id: updated.id) else {
-                throw AgentEditError.registry(PGI18n.t("未找到 Agent：\(updated.id)"))
-            }
-            guard runtimeGeneration == generation else { throw AgentEditError.notReady }
-            if existing.command != updated.command || existing.arguments != updated.arguments {
-                throw AgentEditError.activeInvocation
-            }
+        let generation = runtimeGeneration
+        guard let existing = await runtime.registry.find(id: updated.id) else {
+            throw AgentEditError.registry(PGI18n.t("未找到 Agent：\(updated.id)"))
+        }
+        guard runtimeGeneration == generation else { throw AgentEditError.notReady }
+        let changesLaunch = existing.command != updated.command || existing.arguments != updated.arguments
+        if hasActiveInvocation(agentID: updated.id), changesLaunch {
+            throw AgentEditError.activeInvocation
         }
         do {
             try await runtime.registry.update(updated)
@@ -155,10 +160,25 @@ extension AppModel {
             case .invalid(let reason):
                 throw AgentEditError.invalid(reason)
             default:
-                throw AgentEditError.registry(error.localizedDescription)
+                throw AgentEditError.registry(SensitiveText.errorDescription(error))
             }
         } catch {
-            throw AgentEditError.registry(error.localizedDescription)
+            throw AgentEditError.registry(SensitiveText.errorDescription(error))
+        }
+        if runtimeGeneration != generation {
+            store.removeObservedAgent(updated.id)
+            modelCatalog.invalidateAgent(updated.id)
+            await refreshAgents()
+            return
+        }
+        if changesLaunch, hasActiveInvocation(agentID: updated.id) {
+            // 等待注册表写入期间出现了新的活动调用：回滚启动命令/参数，保持运行中的调用不受影响。
+            do {
+                try await runtime.registry.update(existing)
+            } catch {
+                throw AgentEditError.registry(SensitiveText.errorDescription(error))
+            }
+            throw AgentEditError.activeInvocation
         }
         store.removeObservedAgent(updated.id)
         modelCatalog.invalidateAgent(updated.id)
@@ -168,6 +188,12 @@ extension AppModel {
     /// 删除 Agent；存在活动调用或运行时未就绪时抛出相应 `AgentEditError`。
     public func deleteAgent(id: String) async throws {
         guard let runtime else { throw AgentEditError.notReady }
+        let generation = runtimeGeneration
+        guard !hasActiveInvocation(agentID: id) else { throw AgentEditError.activeInvocation }
+        guard let existing = await runtime.registry.find(id: id) else {
+            throw AgentEditError.registry(PGI18n.t("未找到 Agent：\(id)"))
+        }
+        guard runtimeGeneration == generation else { throw AgentEditError.notReady }
         guard !hasActiveInvocation(agentID: id) else { throw AgentEditError.activeInvocation }
         do {
             try await runtime.registry.remove(id: id)
@@ -176,13 +202,26 @@ extension AppModel {
             case .invalid(let reason):
                 throw AgentEditError.invalid(reason)
             default:
-                throw AgentEditError.registry(error.localizedDescription)
+                throw AgentEditError.registry(SensitiveText.errorDescription(error))
             }
         } catch {
-            throw AgentEditError.registry(error.localizedDescription)
+            throw AgentEditError.registry(SensitiveText.errorDescription(error))
+        }
+        if runtimeGeneration != generation {
+            store.removeObservedAgent(id)
+            await refreshAgents()
+            return
+        }
+        if hasActiveInvocation(agentID: id) {
+            // 等待注册表写入期间该 Agent 又出现了活动调用：恢复配置并拒绝删除，避免运行中的调用失去定义。
+            do {
+                try await runtime.registry.add(existing)
+            } catch {
+                throw AgentEditError.registry(SensitiveText.errorDescription(error))
+            }
+            throw AgentEditError.activeInvocation
         }
         store.removeObservedAgent(id)
-        modelCatalog.removeStaleAgents(keeping: Set(agents.map(\.id)).subtracting([id]))
         await refreshAgents()
     }
 }

@@ -10,6 +10,8 @@ struct SettingsScreen: View {
     @State private var schemaCallOpen = false
     /// 当前正在进行认证探测的目标；仅对应按钮显示“验证中”，避免全局开关影响所有行。
     @State private var probingTarget: ProbeTarget?
+    /// 最近一次认证探测结果所属的目标，用于把结果展示在对应卡片中。
+    @State private var probeResultTarget: ProbeTarget?
 
     private enum ProbeTarget: Equatable {
         case ingress
@@ -25,6 +27,7 @@ struct SettingsScreen: View {
                 tokenVaultCard
                 limitsCard
                 dataCard
+                runtimeCard
                 preferencesCard
                 updateCard
             }
@@ -111,6 +114,7 @@ struct SettingsScreen: View {
                         }
                     }
                     .buttonStyle(PGSoftButtonStyle())
+                    .disabled(model.isApplyingLimits || model.isStartingGateway || model.fatalBanner != nil)
                     Text(PGI18n.t("after_stopping_the_mcp_endpoint_rejects_new_requests_you_c"))
                         .font(.system(size: 11))
                         .foregroundStyle(PGTheme.muted)
@@ -119,7 +123,7 @@ struct SettingsScreen: View {
                         Task { await model.saveAndStart() }
                     }
                     .buttonStyle(PGPrimaryButtonStyle())
-                    .disabled(model.isStartingGateway || model.fatalBanner != nil)
+                    .disabled(model.isStartingGateway || model.isApplyingLimits || model.fatalBanner != nil)
                     if model.isStartingGateway {
                         ProgressView().controlSize(.small)
                     }
@@ -186,15 +190,23 @@ struct SettingsScreen: View {
                 Button(probingTarget == .ingress ? PGI18n.t("verifying") : PGI18n.t("verify_token")) {
                     probingTarget = .ingress
                     Task {
+                        let previous = model.authProbe
                         defer {
                             if probingTarget == .ingress { probingTarget = nil }
                         }
                         await model.probeIngressToken()
+                        if model.authProbe != previous {
+                            probeResultTarget = .ingress
+                        }
                     }
                 }
                 .buttonStyle(PGSoftButtonStyle(compact: true))
                 .disabled(model.isProbing || probingTarget != nil)
                 .help(PGI18n.t("send_ingresstoken_to_mcp_and_verify_200_401"))
+            }
+
+            if probeResultTarget == .ingress, let probe = model.authProbe {
+                probeResultPanel(probe)
             }
 
             Rectangle().fill(PGTheme.border).frame(height: 1)
@@ -310,14 +322,21 @@ struct SettingsScreen: View {
                                 let target = ProbeTarget.token(record.id)
                                 probingTarget = target
                                 Task {
+                                    let previous = model.authProbe
                                     defer {
                                         if probingTarget == target { probingTarget = nil }
                                     }
                                     await model.probeToken(record)
+                                    if model.authProbe != previous {
+                                        probeResultTarget = target
+                                    }
                                 }
                             }
                             .buttonStyle(PGSoftButtonStyle(compact: true))
-                            .disabled(model.isProbing || probingTarget != nil)
+                            .disabled(model.isProbing || probingTarget != nil || !record.hasTokenInMemory)
+                            .help(record.hasTokenInMemory
+                                  ? PGI18n.t("request_mcp_with_this_token")
+                                  : PGI18n.t("token_not_in_memory_cannot_verify"))
                             .frame(width: 186, alignment: .leading)
                         }
                         .padding(.horizontal, 9)
@@ -330,35 +349,8 @@ struct SettingsScreen: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
-            if let probe = model.authProbe {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Image(systemName: probe.isOK ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                            .foregroundStyle(probe.isOK ? PGTheme.success : PGTheme.danger)
-                        Text(probe.statusCode.map { "HTTP/1.1 \($0) \(HTTPURLResponse.localizedString(forStatusCode: $0).localizedCapitalized)" } ?? PGI18n.t("request_failed"))
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(probe.isOK ? PGTheme.success : PGTheme.danger)
-                    }
-                    Text(PGI18n.t(probe.body))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(PGTheme.softCaption)
-                        .lineLimit(3)
-                        .textSelection(.enabled)
-                    Text(PGI18n.t(probe.note))
-                        .font(.system(size: 11))
-                        .foregroundStyle(PGTheme.muted)
-                }
-                .padding(11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(probe.isOK ? PGTheme.successSoft.opacity(0.65) : PGTheme.dangerSoft.opacity(0.6))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder((probe.isOK ? PGTheme.success : PGTheme.danger).opacity(0.28), lineWidth: 1)
-                )
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            if let target = probeResultTarget, case .token = target, let probe = model.authProbe {
+                probeResultPanel(probe)
             }
         }
         .pgCard(padding: 16)
@@ -426,13 +418,13 @@ struct SettingsScreen: View {
                 limitInputCell(
                     "invocationTimeout",
                     text: $model.limitsDraft.invocationTimeout,
-                    desc: PGI18n.t("counted_from_subprocess_launch_timeout_failed_timeout"),
+                    desc: PGI18n.t("invocation_idle_timeout_failed_timeout"),
                     suffix: PGI18n.pick("秒", "s")
                 )
                 limitInputCell(
                     "permissionTimeout",
                     text: $model.limitsDraft.permissionTimeout,
-                    desc: PGI18n.t("permission_timeout_is_treated_as_cancelled_cancelled"),
+                    desc: PGI18n.t("permission_timeout_treated_as_cancelled"),
                     suffix: PGI18n.pick("秒", "s")
                 )
                 limitInputCell(
@@ -622,7 +614,7 @@ struct SettingsScreen: View {
                 }
                 .buttonStyle(PGSoftButtonStyle(compact: true))
             }
-            Text(PGI18n.t("directory_permissions_0700_config_json_and_agents_json_060"))
+            Text(PGI18n.t("directory_permissions_0700_config_json_and_agents_json_0600"))
                 .font(.system(size: 11))
                 .foregroundStyle(PGTheme.faint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -695,6 +687,16 @@ struct SettingsScreen: View {
         .pgCard(padding: 16)
     }
 
+    // MARK: - 托管 Bun 运行时
+
+    /// 托管运行时状态卡片：组合根注入托管运行时服务后展示。
+    @ViewBuilder
+    private var runtimeCard: some View {
+        if let controller = model.runtimeController {
+            RuntimeStatusCard(controller: controller)
+        }
+    }
+
     // MARK: - 应用更新
 
     /// 应用更新卡片：当前版本、自动更新开关、状态文本与手动检查按钮。
@@ -765,10 +767,10 @@ struct SettingsScreen: View {
     ) -> some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(PGI18n.t(title))
+                Text(title)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(PGTheme.ink)
-                Text(PGI18n.t(copy))
+                Text(copy)
                     .font(.system(size: 11))
                     .foregroundStyle(PGTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -819,10 +821,45 @@ struct SettingsScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 将文本写入系统剪贴板，并弹出包含目标名称的成功 Toast。
+    /// 认证探测结果面板：展示状态码、响应体与补充说明，供端点卡片与令牌库卡片共用。
+    private func probeResultPanel(_ probe: AuthProbeResult) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: probe.isOK ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                    .foregroundStyle(probe.isOK ? PGTheme.success : PGTheme.danger)
+                Text(probe.statusCode.map { "HTTP/1.1 \($0) \(HTTPURLResponse.localizedString(forStatusCode: $0).localizedCapitalized)" } ?? PGI18n.t("request_failed"))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(probe.isOK ? PGTheme.success : PGTheme.danger)
+            }
+            Text(PGI18n.t(probe.body))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(PGTheme.softCaption)
+                .lineLimit(3)
+                .textSelection(.enabled)
+            Text(PGI18n.t(probe.note))
+                .font(.system(size: 11))
+                .foregroundStyle(PGTheme.muted)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(probe.isOK ? PGTheme.successSoft.opacity(0.65) : PGTheme.dangerSoft.opacity(0.6))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder((probe.isOK ? PGTheme.success : PGTheme.danger).opacity(0.28), lineWidth: 1)
+        )
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    /// 将文本写入系统剪贴板，并按写入结果弹出成功或失败 Toast。
     private func copy(_ text: String, label: String) {
-        copyToPasteboard(text)
-        model.showToast(PGI18n.t("已复制 \(label)"), kind: .success)
+        if copyToPasteboard(text) {
+            model.showToast(PGI18n.t("已复制 \(label)"), kind: .success)
+        } else {
+            model.showToast(PGI18n.pick("复制失败：\(label)", "Failed to copy: \(label)"), kind: .error)
+        }
     }
 }
 

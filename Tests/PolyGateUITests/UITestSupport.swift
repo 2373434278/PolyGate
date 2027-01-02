@@ -67,6 +67,7 @@ struct UITestHarness {
     let configProvider: MemoryConfigProvider
     let gateway: TestGateway
     let registry: FakeAgentRegistry
+    let historyStore: any CallHistoryReading & CallHistoryRecording
 }
 
 @MainActor
@@ -74,7 +75,8 @@ func makeUIHarness(
     config: GatewayConfig = GatewayConfig(port: 7432, ingressToken: "test-ingress-token"),
     agents: [AgentConfig] = [],
     textFlushInterval: Duration = .milliseconds(30),
-    libraryStore: LibraryStore? = nil
+    libraryStore: LibraryStore? = nil,
+    historyStore: any CallHistoryReading & CallHistoryRecording = FakeCallHistoryStore()
 ) async -> UITestHarness {
     let resolvedLibraryStore = libraryStore ?? makeLibraryStore()
     let provider = MemoryConfigProvider(config: config)
@@ -92,7 +94,8 @@ func makeUIHarness(
         tokenVault: tokenVault,
         events: events,
         permissions: broker,
-        endpoint: GatewayEndpoint(port: config.port)
+        endpoint: GatewayEndpoint(port: config.port),
+        history: historyStore
     )
     let invokeAgent = InvokeAgent(registry: registry, coordinator: coordinator, limits: limits)
     let runtime = AppRuntime(
@@ -104,6 +107,7 @@ func makeUIHarness(
         invokeAgent: invokeAgent,
         gatewayProbe: StubGatewayProbe(),
         tokenVault: tokenVault,
+        history: historyStore,
         limits: limits,
         config: config
     )
@@ -117,7 +121,13 @@ func makeUIHarness(
         updateService: FakeAppUpdateService()
     )
     await model.refreshAgents()
-    return UITestHarness(model: model, configProvider: provider, gateway: gateway, registry: registry)
+    return UITestHarness(
+        model: model,
+        configProvider: provider,
+        gateway: gateway,
+        registry: registry,
+        historyStore: historyStore
+    )
 }
 
 private struct EmptyOnlineFetcher: LibraryOnlineFetching {

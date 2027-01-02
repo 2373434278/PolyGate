@@ -131,7 +131,8 @@ final class GatewayE2ETests: XCTestCase {
             tokenVault: vault,
             events: events,
             permissions: broker,
-            endpoint: endpoint
+            endpoint: endpoint,
+            history: FakeCallHistoryStore()
         )
         let invokeAgent = InvokeAgent(registry: registry, coordinator: coordinator, limits: limits)
         let mcpHost = MCPServerHost(invokeAgent: invokeAgent, registry: registry, coordinator: coordinator)

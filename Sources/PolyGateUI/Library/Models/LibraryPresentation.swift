@@ -75,7 +75,7 @@ extension LibraryItem {
             itemID: id,
             adapterExecutables: systemAdapterExecutables,
             cliExecutables: systemCLIExecutables,
-            requiresCLI: sourceBuildSpec != nil && !systemCLIExecutables.isEmpty
+            requiresCLI: requiresRuntimeCLI && !systemCLIExecutables.isEmpty
         )
     }
 }

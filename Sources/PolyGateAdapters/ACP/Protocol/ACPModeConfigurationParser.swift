@@ -60,7 +60,9 @@ enum ACPModeConfigurationParser {
             return approvalModeVersionError(policy: policy, observedInfo: observedInfo)
         case .mode(let rawModeID):
             let modeID = rawModeID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !modeID.isEmpty, modeID == policy.modeID else { return nil }
+            let policyModeID = policy.modeID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !modeID.isEmpty, let policyModeID, !policyModeID.isEmpty,
+                  modeID == policyModeID else { return nil }
             return approvalModeVersionError(policy: policy, observedInfo: observedInfo)
         case .agentDefault:
             return nil
@@ -77,10 +79,16 @@ enum ACPModeConfigurationParser {
         } else {
             return nil
         }
-        for option in candidates {
+        func normalizedOptionID(_ option: [String: Any]) -> String? {
             let rawProtocolID = (option["id"] as? String) ?? (option["configId"] as? String)
-            let normalizedProtocolID = rawProtocolID?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let optionID = (normalizedProtocolID?.isEmpty == false) ? normalizedProtocolID : nil
+            let trimmed = rawProtocolID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed : nil
+        }
+        // 优先选择 id/configId 精确等于 `model` 的配置项；其余才按包含 `model` 的启发式匹配。
+        let ordered = candidates.filter { normalizedOptionID($0)?.lowercased() == "model" }
+            + candidates.filter { normalizedOptionID($0)?.lowercased() != "model" }
+        for option in ordered {
+            let optionID = normalizedOptionID(option)
             let displayName = (option["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let optionID else { continue }
             let matchKeys = [optionID, displayName].compactMap { $0?.lowercased() }
@@ -109,15 +117,20 @@ enum ACPModeConfigurationParser {
                     contextLimit: contextLimit
                 ))
             }
+            // 显式上报空 options 数组表示“已观测且当前无可用模型”，必须用 `[]` 覆盖旧列表；
+            // 只有缺少 options 字段（或类型不合法）才视为未观测（nil）。
+            let hasObservedOptions = option["options"] is [[String: Any]]
             if let choices = option["options"] as? [[String: Any]] {
                 choices.forEach(appendChoice)
             }
+            let observedModels: [String]? = hasObservedOptions ? modelOptions.map(\.id) : nil
+            let observedModelOptions: [ModelInfo]? = hasObservedOptions ? modelOptions : nil
             return ModelConfigParseResult(
                 configID: optionID,
                 info: AgentObservedInfo(
                     currentModel: current,
-                    models: modelOptions.isEmpty ? nil : modelOptions.map(\.id),
-                    modelOptions: modelOptions.isEmpty ? nil : modelOptions
+                    models: observedModels,
+                    modelOptions: observedModelOptions
                 )
             )
         }
@@ -142,15 +155,17 @@ enum ACPModeConfigurationParser {
             return configID.lowercased() == targetID.lowercased()
         }
         guard let option else { return nil }
-        let configID = (option["id"] as? String) ?? (option["configId"] as? String)
+        let rawConfigID = (option["id"] as? String) ?? (option["configId"] as? String)
+        let configID = rawConfigID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !configID.isEmpty else { return nil }
         var parsedOptions: [ACPModeConfiguration.Option] = []
         var seen = Set<String>()
         func append(_ entry: [String: Any]) {
-            guard let value = entry["value"] as? String, !value.isEmpty else { return }
+            guard let rawValue = entry["value"] as? String else { return }
+            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, seen.insert(value).inserted else { return }
             let trimmedName = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let name = trimmedName.isEmpty ? value : trimmedName
-            if seen.contains(value) { return }
-            seen.insert(value)
             parsedOptions.append(ACPModeConfiguration.Option(id: value, name: name))
         }
         if let rawChoices = option["options"] as? [[String: Any]] {
@@ -162,6 +177,8 @@ enum ACPModeConfigurationParser {
                 }
             }
         }
+        // 没有任何有效选项的模式配置不可用于切换或展示，解析阶段直接拒绝，避免下游出现空模式列表。
+        guard !parsedOptions.isEmpty else { return nil }
         let rawCurrent = (option["currentValue"] as? String) ?? (option["value"] as? String)
         let current = rawCurrent?.trimmingCharacters(in: .whitespacesAndNewlines)
         let currentModeID: String? = (current?.isEmpty == false) ? current : nil
@@ -184,9 +201,15 @@ enum ACPModeConfigurationParser {
 
     /// 解析 legacy `modes` 字典；没有可用模式时返回 `nil`。
     static func parseLegacyModeConfiguration(from modesDict: [String: Any]?) -> ACPModeConfiguration? {
-        let options: [ACPModeConfiguration.Option] = (modesDict?["availableModes"] as? [[String: Any]] ?? []).compactMap { entry in
-            guard let id = entry["id"] as? String, !id.isEmpty else { return nil }
-            return ACPModeConfiguration.Option(id: id, name: entry["name"] as? String)
+        var options: [ACPModeConfiguration.Option] = []
+        var seen = Set<String>()
+        for entry in modesDict?["availableModes"] as? [[String: Any]] ?? [] {
+            guard let rawID = entry["id"] as? String else { continue }
+            let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            let rawName = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (rawName?.isEmpty == false) ? rawName : nil
+            options.append(ACPModeConfiguration.Option(id: id, name: name))
         }
         guard !options.isEmpty else { return nil }
         let rawCurrent = modesDict?["currentModeId"] as? String
@@ -253,8 +276,8 @@ enum ACPModeConfigurationParser {
         if let modes = dict?["modes"] as? [String: Any],
            let rawActual = modes["currentModeId"] as? String {
             let actual = rawActual.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !actual.isEmpty, actual != expectedMode {
-                throw mismatch(actual)
+            guard !actual.isEmpty, actual == expectedMode else {
+                throw mismatch(actual.isEmpty ? nil : actual)
             }
         }
         return nil

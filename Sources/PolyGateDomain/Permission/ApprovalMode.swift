@@ -68,24 +68,34 @@ public enum ApprovalMode: Hashable, Sendable, Codable {
         self = mode
     }
 
-    /// 编码为单字符串原始值。
+    /// 编码为单字符串原始值；`.mode` 先规范化并去除首尾空白，空 id 抛 `EncodingError`，
+    /// 保证编码结果一定能被 `init(from:)` 还原为等价选择（编解码对称）。
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
+        guard let normalized = normalized() else {
+            throw EncodingError.invalidValue(
+                self,
+                EncodingError.Context(codingPath: encoder.codingPath, debugDescription: "审批模式 id 为空，无法编码")
+            )
+        }
+        try container.encode(normalized.rawValue)
     }
 }
 
 /// Agent 上报的可选审批/权限模式选项（含展示名）。
 public struct ApprovalModeOption: Codable, Sendable, Equatable, Hashable, Identifiable {
-    /// 模式 id；切换请求使用该值。
+    /// 模式 id（已去除首尾空白）；切换请求使用该值。
     public var id: String
-    /// 展示名称；Agent 未提供名称时回退为 `id`。
+    /// 展示名称（已去除首尾空白）；Agent 未提供名称时回退为 `id`。
     public var name: String
 
-    /// 创建模式选项；`name` 为空时回退为 `id`。
+    /// 创建模式选项；`id` 与 `name` 均去除首尾空白，`id` 为空白时回退为 `name`（两者都为空时保持空串，
+    /// 调用方应过滤此类无效选项），`name` 为空时回退为解析后的 `id`。
     public init(id: String, name: String? = nil) {
-        self.id = id
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.name = trimmedName.isEmpty ? id : trimmedName
+        let resolvedID = trimmedID.isEmpty ? trimmedName : trimmedID
+        self.id = resolvedID
+        self.name = trimmedName.isEmpty ? resolvedID : trimmedName
     }
 }

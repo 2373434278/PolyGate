@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// 顶栏小窗拓扑图的颜色与透明度映射，集中复用 `PGTheme` 语义色。
@@ -16,9 +17,54 @@ enum TopologyPipPalette {
         PGTheme.dynamic(light: 0x7A8B00, dark: 0xC8D64A),
     ]
 
-    /// 返回调用者调色板颜色；越界时循环。
+    /// 返回调用者调色板颜色；越界（含负数）时循环。
     static func callerColor(_ index: Int) -> Color {
-        callerColors[index % callerColors.count]
+        let count = callerColors.count
+        let normalized = ((index % count) + count) % count
+        return callerColors[normalized]
+    }
+
+    /// Agent 连线调色板，前 10 色与调用者调色板一致，并补充 8 个独立色相。
+    static let agentColors: [Color] = callerColors + [
+        PGTheme.dynamic(light: 0xD946EF, dark: 0xF0ABFC),
+        PGTheme.dynamic(light: 0x0D9488, dark: 0x5EEAD4),
+        PGTheme.dynamic(light: 0xB91C1C, dark: 0xFCA5A5),
+        PGTheme.dynamic(light: 0x4D7C0F, dark: 0xBEF264),
+        PGTheme.dynamic(light: 0x0369A1, dark: 0x7DD3FC),
+        PGTheme.dynamic(light: 0x9333EA, dark: 0xD8B4FE),
+        PGTheme.dynamic(light: 0xDB2777, dark: 0xF9A8D4),
+        PGTheme.dynamic(light: 0x0891B2, dark: 0x67E8F9),
+    ]
+
+    /// 缓存越界生成的颜色，避免 Canvas 每帧重复分配动态 `NSColor`。
+    private static let generatedColorLock = NSLock()
+    /// 由 `generatedColorLock` 保护的越界色缓存。
+    nonisolated(unsafe) private static var generatedAgentColors: [Int: Color] = [:]
+
+    /// 返回 Agent 连线颜色；超出静态色表后按黄金角生成新的色相，并为浅色/深色主题分别校准时明度。
+    static func agentColor(_ index: Int) -> Color {
+        if index >= 0, index < agentColors.count {
+            return agentColors[index]
+        }
+        let normalizedIndex = max(index, 0)
+        generatedColorLock.lock()
+        if let cached = generatedAgentColors[normalizedIndex] {
+            generatedColorLock.unlock()
+            return cached
+        }
+        generatedColorLock.unlock()
+        let hue = CGFloat(
+            (Double(normalizedIndex) * 0.618033988749895)
+                .truncatingRemainder(dividingBy: 1)
+        )
+        let color = PGTheme.dynamic(
+            light: NSColor(hue: hue, saturation: 0.68, brightness: 0.72, alpha: 1),
+            dark: NSColor(hue: hue, saturation: 0.62, brightness: 0.92, alpha: 1)
+        )
+        generatedColorLock.lock()
+        generatedAgentColors[normalizedIndex] = color
+        generatedColorLock.unlock()
+        return color
     }
 
     /// 状态点颜色：进行中为成功绿、等待为橙、失败为红、其余为弱灰。

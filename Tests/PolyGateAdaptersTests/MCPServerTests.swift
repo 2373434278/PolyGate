@@ -131,7 +131,10 @@ final class MCPServerTests: XCTestCase {
 
         let cwdProperty = try XCTUnwrap(properties["cwd"] as? [String: Any])
         XCTAssertEqual(cwdProperty["type"] as? String, "string")
-        XCTAssertEqual(cwdProperty["description"] as? String, "Optional absolute directory; defaults to caller cwd")
+        XCTAssertEqual(
+            cwdProperty["description"] as? String,
+            "Optional absolute directory; defaults to the calling invocation cwd, or the user home directory when the caller has no invocation cwd"
+        )
 
         let modelProperty = try XCTUnwrap(properties["model"] as? [String: Any])
         XCTAssertEqual(modelProperty["type"] as? String, "string")
@@ -535,6 +538,37 @@ final class MCPServerTests: XCTestCase {
         // 上述业务失败都不应启动会话
         let sessionCount = await harness.factory.sessions.count
         XCTAssertEqual(sessionCount, 0)
+
+        await client.disconnect()
+    }
+
+    func testAgentErrorPayloadIsRedactedAndTerminalSafe() async throws {
+        let agent = makeTestAgent(name: "Echo", id: "00000000-0000-4000-8000-00000000003a")
+        let secret = "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        let injected = GatewayError(
+            code: .agentError,
+            message: "provider failed\n\(secret)\u{1B}[31m boom\u{202E}end"
+        )
+        let harness = try await MCPHarness.start(
+            agents: [agent],
+            behaviors: [agent.id: .fail(injected)]
+        )
+        addTeardownBlock { await harness.stop() }
+        let (client, transport) = harness.newClient(token: harness.ingressToken)
+        _ = try await client.connect(transport: transport)
+
+        let result = try await callToolTuple(client, "polygate_call_agent", [
+            "agent": .string(agent.id),
+            "prompt": .string("ping")
+        ])
+        XCTAssertEqual(result.isError, true)
+        let text = textOf(result.content)
+        XCTAssertTrue(text.hasPrefix("AGENT_ERROR: "), text)
+        XCTAssertFalse(text.contains(secret), text)
+        XCTAssertFalse(text.contains("\u{1B}"), text)
+        XCTAssertFalse(text.contains("\n"), text)
+        XCTAssertFalse(text.contains("\u{202E}"), text)
+        XCTAssertTrue(text.contains("[REDACTED:API_KEY:1]"), text)
 
         await client.disconnect()
     }

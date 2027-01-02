@@ -5,6 +5,29 @@ public enum SystemAgentProbe {
     /// 登录 shell 启动失败、超时或未输出 `PATH` 时使用的固定回退搜索路径。
     public static let fallbackLoginPath = LoginShellPath.fallback
 
+    /// 缓存成功解析的登录 PATH，避免每次探测都同步启动登录 shell。
+    private final class LoginPathCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+
+        /// 读取缓存值；无锁访问时返回 nil。
+        func get() -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        /// 写入首次成功解析的结果。
+        func set(_ path: String) {
+            lock.lock()
+            value = path
+            lock.unlock()
+        }
+    }
+
+    /// 进程级登录 PATH 缓存；失败回退结果不缓存，允许后续重试。
+    private static let loginPathCache = LoginPathCache()
+
     // MARK: - 路径
 
     /// 登录 shell 的 PATH；失败或超时回退到 `fallbackLoginPath`。
@@ -20,11 +43,23 @@ public enum SystemAgentProbe {
         return LoginShellPath.resolve(timeout: .milliseconds(Int((clamped * 1000).rounded())))
     }
 
+    /// 优先使用成功解析的登录 PATH 缓存；失败回退结果不缓存，允许后续重试。
+    private static func cachedLoginShellPath() -> String {
+        if let cached = loginPathCache.get() {
+            return cached
+        }
+        let resolved = loginShellPath()
+        if resolved != fallbackLoginPath {
+            loginPathCache.set(resolved)
+        }
+        return resolved
+    }
+
     /// 完整的可执行文件搜索目录（去重并标准化）。
     ///
-    /// `loginPath` 为 `nil` 时实时调用 `loginShellPath()`；先按冒号拆分登录 PATH 并忽略空段，再追加 `~/.local/bin`、`~/.npm-global/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/bin` 及托管 Agents 目录（默认为 `~/.polygate/agents`，可由 `agentsDirectory` 覆盖）。目录会展开 `~` 并标准化，按首次出现去重，保持优先级顺序。
+    /// `loginPath` 为 `nil` 时优先使用进程级缓存的成功登录 PATH；仅首次解析成功且非回退值时缓存，失败回退值不缓存并允许重试。先按冒号拆分登录 PATH 并忽略空段，再追加 `~/.local/bin`、`~/.npm-global/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/bin` 及托管 Agents 目录（默认为 `~/.polygate/agents`，可由 `agentsDirectory` 覆盖）。目录会展开 `~` 并标准化，按首次出现去重，保持优先级顺序。
     public static func searchPaths(loginPath: String? = nil, agentsDirectory: URL? = nil) -> [String] {
-        let resolvedLogin = loginPath ?? loginShellPath()
+        let resolvedLogin = loginPath ?? cachedLoginShellPath()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let managedAgents = (agentsDirectory ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".polygate/agents", isDirectory: true)).path
@@ -127,7 +162,9 @@ public enum SystemAgentProbe {
             await withCheckedContinuation { continuation in
                 guard gate.attach(continuation) else { return }
                 DispatchQueue.global(qos: .userInitiated).async {
+                    guard gate.shouldStartWork() else { return }
                     let paths = searchPaths(agentsDirectory: agentsDirectory)
+                    guard gate.shouldStartWork() else { return }
                     gate.finish(detect(catalog: catalog, searchPaths: paths))
                 }
             }
@@ -143,6 +180,13 @@ private final class SystemDetectionGate: @unchecked Sendable {
     private var continuation: CheckedContinuation<[String: SystemAgentInstallation], Never>?
     private var cancelled = false
     private var finished = false
+
+    /// 是否仍需要执行后台探测（未取消且未完成）。
+    func shouldStartWork() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !cancelled && !finished
+    }
 
     /// 绑定 continuation；若取消先到则立即以空结果唤醒并返回 false（无需再派发探测）。
     func attach(_ continuation: CheckedContinuation<[String: SystemAgentInstallation], Never>) -> Bool {

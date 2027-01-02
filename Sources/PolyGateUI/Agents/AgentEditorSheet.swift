@@ -140,6 +140,7 @@ struct AgentEditorSheet: View {
                     Image(systemName: "xmark")
                 }
                 .buttonStyle(PGIconButtonStyle())
+                .disabled(isSaving || isDeleting)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -360,14 +361,24 @@ struct AgentEditorSheet: View {
             errorMessage = PGI18n.t("approval_mode_id_required")
             return
         }
+        errorMessage = nil
         isSaving = true
         defer { isSaving = false }
         do {
-            if var original = editor.original {
+            if let snapshot = editor.original {
+                // 以最新注册表条目为基准，只覆盖本表单可编辑字段，避免覆盖编辑期间外部写入的 environment 等字段。
+                var original = model.agents.first { $0.id == snapshot.id } ?? snapshot
                 original.name = trimmedName
-                // 总是提交用户输入；若编辑期间出现活动调用，model.updateAgent 会抛 activeInvocation 而不是静默丢弃修改。
-                original.command = trimmedCommand
-                original.arguments = parsedArguments
+                // 活动调用期间命令与参数在表单中锁定；若锁定前用户已修改，明确报错而不是静默丢弃。
+                if active {
+                    if trimmedCommand != snapshot.command || parsedArguments != snapshot.arguments {
+                        errorMessage = SensitiveText.errorDescription(AgentEditError.activeInvocation)
+                        return
+                    }
+                } else {
+                    original.command = trimmedCommand
+                    original.arguments = parsedArguments
+                }
                 original.enabled = enabled
                 original.icon = selectedIcon
                 original.approvalMode = approvalMode
@@ -386,13 +397,14 @@ struct AgentEditorSheet: View {
             }
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = SensitiveText.errorDescription(error)
         }
     }
 
     /// 删除原 Agent；成功后提示并关闭 sheet，失败则在表单内展示错误。
     private func delete(original: AgentConfig) async {
         guard !isSaving, !isDeleting else { return }
+        errorMessage = nil
         isDeleting = true
         defer { isDeleting = false }
         do {
@@ -400,7 +412,7 @@ struct AgentEditorSheet: View {
             model.showToast(PGI18n.t("已删除 Agent：\(original.name)"), kind: .success)
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = SensitiveText.errorDescription(error)
         }
     }
 }

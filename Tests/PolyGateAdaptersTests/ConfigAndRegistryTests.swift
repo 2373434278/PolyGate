@@ -259,6 +259,41 @@ final class ConfigAndRegistryTests: XCTestCase {
         XCTAssertTrue(afterRemoveReload.isEmpty)
     }
 
+    func testAgentRegistrySetEnabledTogglesOnlyEnabledAndPersists() async throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        _ = try store.loadOrCreate()
+        let registry = try JSONAgentRegistry(configStore: store)
+
+        let agent = AgentConfig(
+            id: AgentConfig.newID(),
+            name: "Toggle Me",
+            command: "/bin/true",
+            arguments: ["--flag"],
+            environment: ["KEY": "value"],
+            enabled: true
+        )
+        try await registry.add(agent)
+
+        let disabled = try await registry.setEnabled(id: agent.id, enabled: false)
+        var expected = agent
+        expected.enabled = false
+        XCTAssertEqual(disabled, expected)
+        let loaded = await registry.find(id: agent.id)
+        XCTAssertEqual(loaded, expected)
+
+        let reloadedRegistry = try JSONAgentRegistry(configStore: store)
+        let reloaded = await reloadedRegistry.find(id: agent.id)
+        XCTAssertEqual(reloaded, expected)
+
+        do {
+            _ = try await registry.setEnabled(id: "missing-agent", enabled: true)
+            XCTFail("不存在的 Agent 应抛 notFound")
+        } catch let error as AgentRegistryError {
+            XCTAssertEqual(error, .notFound("missing-agent"))
+        }
+    }
+
     func testAgentRegistryRejectsDuplicatesAndEmptyFields() async throws {
         let root = makeTempDirectory()
         let store = ConfigStore(dataDirectory: root)
@@ -438,6 +473,217 @@ final class ConfigAndRegistryTests: XCTestCase {
         }
         let retained = await registry1.all()
         XCTAssertEqual(Set(retained.map(\.id)), [agentA.id, agentB.id], "重新加载失败时应保留当前 Agent 列表")
+    }
+
+    func testConfigLastGoodIsWrittenAndRefreshedOnValidExternalChange() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        let initial = try XCTUnwrap(try store.loadOrCreateWithRecovery().config)
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), try Data(contentsOf: store.configURL))
+        XCTAssertEqual(try permissions(of: store.configLastGoodURL.path), 0o600)
+
+        let updated = GatewayConfig(port: 18432, ingressToken: "password")
+        try store.save(updated)
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), try Data(contentsOf: store.configURL))
+        XCTAssertEqual(updated.port, 18432)
+        XCTAssertNotEqual(initial.ingressToken, updated.ingressToken)
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let external = GatewayConfig(port: 19432, ingressToken: "external-token-value")
+        let externalData = try encoder.encode(external)
+        try externalData.write(to: store.configURL)
+        XCTAssertEqual(try store.loadExistingConfiguration(), external)
+        store.refreshLastGoodSnapshot()
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), externalData)
+    }
+
+    func testConfigRecoversCorruptFileFromLastGoodWithBackupAndNotice() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        let original = try XCTUnwrap(try store.loadOrCreateWithRecovery().config)
+        let lastGoodData = try Data(contentsOf: store.configLastGoodURL)
+        let corruptContent = Data("{ broken config".utf8)
+        try corruptContent.write(to: store.configURL)
+
+        let recovered = try store.loadOrCreateWithRecovery()
+        XCTAssertEqual(recovered.config, original)
+        XCTAssertEqual(recovered.notice?.file, .config)
+        let backupName = try XCTUnwrap(recovered.notice?.backupFileName)
+        XCTAssertTrue(backupName.hasPrefix("config.json.corrupt-"))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(backupName)), corruptContent)
+        XCTAssertEqual(try Data(contentsOf: store.configURL), lastGoodData)
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), lastGoodData)
+        XCTAssertEqual(try permissions(of: store.configURL.path), 0o600)
+    }
+
+    func testConfigCorruptWithoutValidLastGoodKeepsFileAndRecoveryWritesSnapshot() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        try store.ensureDirectory()
+        let corruptContent = Data("{ broken config".utf8)
+        try corruptContent.write(to: store.configURL)
+
+        XCTAssertThrowsError(try store.loadOrCreateWithRecovery()) { error in
+            guard let storeError = error as? ConfigStoreError else {
+                return XCTFail("应为 ConfigStoreError：\(error)")
+            }
+            XCTAssertTrue(storeError.isCorrupt)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.configURL), corruptContent)
+
+        try Data("{ broken last good".utf8).write(to: store.configLastGoodURL)
+        XCTAssertThrowsError(try store.loadOrCreateWithRecovery()) { error in
+            XCTAssertTrue((error as? ConfigStoreError)?.isCorrupt == true)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.configURL), corruptContent)
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), Data("{ broken last good".utf8))
+
+        let defaults = try store.recoverCorruptConfig()
+        let saved = try JSONDecoder().decode(GatewayConfig.self, from: Data(contentsOf: store.configLastGoodURL))
+        XCTAssertEqual(saved, defaults)
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), try Data(contentsOf: store.configURL))
+    }
+
+    func testConfigIOErrorDoesNotFallBackToLastGood() throws {
+        let referenceRoot = makeTempDirectory()
+        let referenceStore = ConfigStore(dataDirectory: referenceRoot)
+        _ = try referenceStore.loadOrCreateWithRecovery()
+        let validData = try Data(contentsOf: referenceStore.configURL)
+
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        try store.ensureDirectory()
+        try validData.write(to: store.configLastGoodURL)
+        try FileManager.default.createDirectory(at: store.configURL, withIntermediateDirectories: true)
+
+        XCTAssertThrowsError(try store.loadOrCreateWithRecovery()) { error in
+            guard let storeError = error as? ConfigStoreError,
+                  case .io(let file, _) = storeError else {
+                return XCTFail("目录占位应产生 io 错误且不回退：\(error)")
+            }
+            XCTAssertEqual(file, "config.json")
+        }
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), validData)
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: store.configURL.path, isDirectory: &isDirectory)
+                && isDirectory.boolValue,
+            "I/O 错误不得覆盖原路径"
+        )
+    }
+
+    func testAgentLastGoodTracksPersistenceAndRecoveryPolicy() async throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        _ = try store.loadOrCreate()
+        let registry = try JSONAgentRegistry(configStore: store)
+        XCTAssertEqual(try Data(contentsOf: store.agentsLastGoodURL), Data("[]".utf8))
+
+        let agent = AgentConfig(id: AgentConfig.newID(), name: "A", command: "/bin/true")
+        try await registry.add(agent)
+        XCTAssertEqual(try Data(contentsOf: store.agentsLastGoodURL), try Data(contentsOf: store.agentsURL))
+        XCTAssertEqual(try permissions(of: store.agentsLastGoodURL.path), 0o600)
+
+        let agentData = try Data(contentsOf: store.agentsURL)
+        try await registry.remove(id: agent.id)
+        XCTAssertEqual(try Data(contentsOf: store.agentsLastGoodURL), try Data(contentsOf: store.agentsURL))
+        let decodedAfterRemove = try JSONDecoder().decode([AgentConfig].self, from: Data(contentsOf: store.agentsLastGoodURL))
+        XCTAssertTrue(decodedAfterRemove.isEmpty)
+
+        try agentData.write(to: store.agentsURL)
+        let changed = try await registry.reloadFromDisk()
+        XCTAssertTrue(changed)
+        XCTAssertEqual(try Data(contentsOf: store.agentsLastGoodURL), agentData)
+
+        let corrupt = Data("{\"not\": \"an array\"}".utf8)
+        try corrupt.write(to: store.agentsURL)
+        do {
+            _ = try JSONAgentRegistry(configStore: store, recoveryPolicy: .strict)
+            XCTFail("strict 模式应拒绝损坏文件")
+        } catch let error as ConfigStoreError {
+            XCTAssertTrue(error.isCorrupt)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.agentsURL), corrupt)
+
+        let recovered = try JSONAgentRegistry(configStore: store, recoveryPolicy: .recoverLastGood)
+        let notice = await recovered.consumeStartupRecoveryNotice()
+        XCTAssertEqual(notice?.file, .agents)
+        let backupName = try XCTUnwrap(notice?.backupFileName)
+        XCTAssertTrue(backupName.hasPrefix("agents.json.corrupt-"))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(backupName)), corrupt)
+        XCTAssertEqual(try Data(contentsOf: store.agentsURL), agentData)
+        let recoveredAgents = await recovered.all()
+        XCTAssertEqual(recoveredAgents, [agent])
+        let consumedAgain = await recovered.consumeStartupRecoveryNotice()
+        XCTAssertNil(consumedAgain)
+    }
+
+    /// 主文件缺失时优先恢复有效 last-good，不轮换 token 或覆盖快照。
+    func testMissingConfigRestoresValidLastGood() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        let original = try store.loadOrCreateWithRecovery().config
+        let snapshot = try Data(contentsOf: store.configLastGoodURL)
+        try FileManager.default.removeItem(at: store.configURL)
+
+        let recovered = try store.loadOrCreateWithRecovery()
+
+        XCTAssertNil(recovered.notice)
+        XCTAssertEqual(recovered.config, original)
+        XCTAssertEqual(try Data(contentsOf: store.configURL), snapshot)
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), snapshot)
+    }
+
+    /// 主文件缺失且 last-good 损坏时失败关闭，不覆盖或清理原有 last-good。
+    func testMissingConfigWithCorruptLastGoodFailsClosed() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        let broken = Data("{ broken last good".utf8)
+        try store.ensureDirectory()
+        try broken.write(to: store.configLastGoodURL)
+
+        XCTAssertThrowsError(try store.loadOrCreateWithRecovery()) { error in
+            XCTAssertTrue((error as? ConfigStoreError)?.isCorrupt == true)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.configURL.path))
+        XCTAssertEqual(try Data(contentsOf: store.configLastGoodURL), broken)
+    }
+
+    /// `agents.json` 缺失时优先恢复有效 last-good，不丢失 Agent 定义。
+    func testMissingAgentsRestoresValidLastGood() async throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        _ = try store.loadOrCreate()
+        let registry = try JSONAgentRegistry(configStore: store)
+        let agent = AgentConfig(id: AgentConfig.newID(), name: "A", command: "/bin/true")
+        try await registry.add(agent)
+        let snapshot = try Data(contentsOf: store.agentsURL)
+        try FileManager.default.removeItem(at: store.agentsURL)
+
+        let reloaded = try JSONAgentRegistry(configStore: store, recoveryPolicy: .recoverLastGood)
+
+        XCTAssertEqual(try Data(contentsOf: store.agentsURL), snapshot)
+        let restoredAgents = await reloaded.all()
+        XCTAssertEqual(restoredAgents, [agent])
+        let notice = await reloaded.consumeStartupRecoveryNotice()
+        XCTAssertNil(notice)
+    }
+
+    func testCorruptAgentLastGoodDoesNotOverwriteFile() throws {
+        let root = makeTempDirectory()
+        let store = ConfigStore(dataDirectory: root)
+        _ = try store.loadOrCreate()
+        let registry = try JSONAgentRegistry(configStore: store)
+        let corrupt = Data("{ broken agents".utf8)
+        try corrupt.write(to: store.agentsURL)
+        try Data("{ broken snapshot".utf8).write(to: store.agentsLastGoodURL)
+
+        XCTAssertThrowsError(try JSONAgentRegistry(configStore: store, recoveryPolicy: .recoverLastGood)) { error in
+            XCTAssertTrue((error as? ConfigStoreError)?.isCorrupt == true)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.agentsURL), corrupt)
+        _ = registry
     }
 
 }

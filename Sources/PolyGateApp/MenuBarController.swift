@@ -22,6 +22,10 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     private var isPanelHovered = false
     /// 非 key 悬停面板首次点击的本地事件监听，确保点击行时先取得键盘焦点。
     private var localClickMonitor: Any?
+    /// 上次写入状态项按钮的无障碍标签，避免无关模型变化触发重复布局。
+    private var lastAccessibilityLabel: String?
+    /// 是否已排入一次主线程重定位，合并连续刷新请求。
+    private var pendingRelayout = false
 
     /// 绑定应用模型。
     init(model: AppModel) {
@@ -258,12 +262,9 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// 将主窗口置前并激活应用；面板失去焦点后自动收起。
+    /// 将主窗口置前并激活应用；主窗口已关闭时交给 SwiftUI 重新打开。
     private func presentMainWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        let mainWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" })
-            ?? NSApp.windows.first(where: { $0.title == "PolyGate" })
-        mainWindow?.makeKeyAndOrderFront(nil)
+        AppDelegate.presentMainWindow()
     }
 
     /// 用 Observation 追踪模型读取，在路由或调用变化时刷新状态项的无障碍标签。
@@ -280,10 +281,17 @@ final class MenuBarController: NSObject, NSWindowDelegate {
 
     /// 状态项只显示图标；主路由链写入无障碍标签，并同步已打开面板的位置与高度。
     private func refreshStatusItemPresentation() {
-        statusItem?.button?.setAccessibilityLabel(model.menuBarTopologyText ?? "PolyGate")
-        guard let panel, panel.isVisible else { return }
+        let label = model.menuBarTopologyText ?? "PolyGate"
+        if lastAccessibilityLabel != label {
+            lastAccessibilityLabel = label
+            statusItem?.button?.setAccessibilityLabel(label)
+        }
+        guard let panel, panel.isVisible, !pendingRelayout else { return }
+        pendingRelayout = true
         DispatchQueue.main.async { [weak self] in
-            guard let self, let panel = self.panel, panel.isVisible else { return }
+            guard let self else { return }
+            self.pendingRelayout = false
+            guard let panel = self.panel, panel.isVisible else { return }
             panel.contentView?.layoutSubtreeIfNeeded()
             self.position(panel)
         }
@@ -296,6 +304,13 @@ final class MenuBarController: NSObject, NSWindowDelegate {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        MainActor.assumeIsolated {
+            hoverOpenTask?.cancel()
+            hoverCloseTask?.cancel()
+            if let localClickMonitor {
+                NSEvent.removeMonitor(localClickMonitor)
+            }
+        }
     }
 
     /// 面板顶部相对菜单栏下沿的间距。

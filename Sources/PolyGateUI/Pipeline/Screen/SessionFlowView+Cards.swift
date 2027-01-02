@@ -302,8 +302,9 @@ extension SessionFlowView {
         // 避免权限卡在 selected/cancelled 之间闪现错误徽标。
         let effectiveResolution: PermissionResolution? = resolution ?? ((pendingRequest == nil && snapshot.isTerminal) ? .cancelled : nil)
         let selectedOptionName: String? = {
-            guard case .selected(let optionId) = effectiveResolution, let pendingRequest else { return nil }
-            return pendingRequest.options.first(where: { $0.optionId == optionId })?.name
+            guard case .selected(let optionId) = effectiveResolution else { return nil }
+            guard let names = item.permissionID.flatMap({ resolvedPermissionOptionNames[$0] }) else { return nil }
+            return names[optionId]
         }()
         let backgroundFill: Color = effectiveResolution == nil ? PGTheme.waitingSoft : PGTheme.metaBackground
         let borderColor: Color = effectiveResolution == nil ? PGTheme.waiting.opacity(0.4) : PGTheme.border
@@ -326,6 +327,15 @@ extension SessionFlowView {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: 1)
         )
+        .task(id: pendingRequest?.id) {
+            // 待处理请求会随解析事件从 model.pendingPermissions 移除；先缓存选项名称，
+            // 已选徽标才能在请求消失后显示选项名而不是原始 optionId。
+            guard let pendingRequest else { return }
+            resolvedPermissionOptionNames[pendingRequest.id] = Dictionary(
+                pendingRequest.options.map { ($0.optionId, $0.name) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+        }
     }
 
     /// 权限条目标题行，按解析结果展示已选择、已取消或等待选择徽标。
@@ -353,16 +363,30 @@ extension SessionFlowView {
         }
     }
 
-    /// 为待处理权限请求渲染各选项按钮，点击后异步提交解析。
-    @ViewBuilder
+    /// 为待处理权限请求渲染各选项按钮，点击后异步提交解析；提交期间禁用全部选项以防重复提交。
     func permissionOptions(_ request: PermissionRequest) -> some View {
-        HStack(spacing: 6) {
+        let isResolving = permissionTask != nil
+        return HStack(spacing: 6) {
             ForEach(Array(request.options.enumerated()), id: \.element.id) { index, option in
                 Button(option.name) {
-                    Task { await model.resolvePermission(permissionID: request.id, optionId: option.optionId) }
+                    submitPermission(permissionID: request.id, optionId: option.optionId)
                 }
                 .buttonStyle(permissionOptionStyle(option, index: index))
+                .disabled(isResolving)
+                .animation(PGMotion.quick, value: isResolving)
             }
+        }
+    }
+
+    /// 启动一次权限解析任务；已有任务进行中时忽略，避免快速双击重复提交。
+    private func submitPermission(permissionID: String, optionId: String) {
+        guard permissionTask == nil else { return }
+        resolvingPermissionOptionID = optionId
+        permissionTask = Task {
+            await model.resolvePermission(permissionID: permissionID, optionId: optionId)
+            guard !Task.isCancelled else { return }
+            permissionTask = nil
+            resolvingPermissionOptionID = nil
         }
     }
 
@@ -375,7 +399,7 @@ extension SessionFlowView {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(color)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.text)
+                Text(item.text.isEmpty ? PGI18n.t("notice") : item.text)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(PGTheme.ink)
                 if let detail = item.noticeDetail, !detail.isEmpty {

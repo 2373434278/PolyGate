@@ -20,7 +20,8 @@ enum ACPPayloadMapper {
     // MARK: - JSON 压缩与截断
 
     /// 将 `JsonValue` 转为适合展示/作为 raw 保存的紧凑文本。
-    /// 对象按键排序；字符串直接返回内容；结果按字段上限截断并追加既有省略标记。
+    /// 对象按键排序；字符串直接返回内容；非有限浮点数按 JSON 规范输出为 `null`；
+    /// 结果按字段上限截断并追加既有省略标记。编码失败时同样回退为 `null`。
     static func compactJSON(_ value: JsonValue, limit: Int = 128 * 1024) -> String {
         let raw: String
         switch value {
@@ -31,7 +32,9 @@ enum ACPPayloadMapper {
         case .int(let int):
             raw = String(int)
         case .double(let double):
-            if double.isFinite, double == double.rounded(.towardZero), abs(double) < 1e15 {
+            if !double.isFinite {
+                raw = "null"
+            } else if double == double.rounded(.towardZero), abs(double) < 1e15 {
                 raw = String(Int64(double))
             } else {
                 raw = String(double)
@@ -41,14 +44,28 @@ enum ACPPayloadMapper {
         case .array, .object:
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            if let data = try? encoder.encode(value),
+            if let data = try? encoder.encode(Self.jsonSafe(value)),
                let text = String(data: data, encoding: .utf8) {
                 raw = text
             } else {
-                raw = String(describing: value)
+                raw = "null"
             }
         }
         return truncateField(raw, limit: limit)
+    }
+
+    /// 递归把非有限浮点数替换为 JSON `null`，避免非有限值让 `JSONEncoder` 抛错。
+    private static func jsonSafe(_ value: JsonValue) -> JsonValue {
+        switch value {
+        case .double(let double):
+            return double.isFinite ? value : .null
+        case .array(let elements):
+            return .array(elements.map(jsonSafe))
+        case .object(let fields):
+            return .object(fields.mapValues(jsonSafe))
+        case .string, .bool, .int, .null:
+            return value
+        }
     }
 
     /// 可选版本：`nil` 与 JSON `null` 返回 `nil`。
@@ -85,7 +102,7 @@ enum ACPPayloadMapper {
         guard let value = raw.stringValue else {
             throw ACPCodecError("subagent_update 字段非法")
         }
-        return .set(value)
+        return .set(truncateField(value))
     }
 
     private static func stringArrayPatch(
@@ -152,9 +169,11 @@ enum ACPPayloadMapper {
             let stopReason = object["stopReason"]?.stringValue
             var error: SubagentError?
             if let errorObject = object["error"]?.objectValue,
-               let code = errorObject["code"]?.intValue,
-               let message = errorObject["message"]?.stringValue {
-                error = SubagentError(code: code, message: message)
+               let code = errorObject["code"]?.intValue {
+                // 只有 code 而缺少 message 时保留错误并回退为紧凑 JSON 文本，避免丢失失败原因。
+                let message = errorObject["message"]?.stringValue
+                    ?? compactJSON(.object(errorObject))
+                error = SubagentError(code: code, message: truncateField(message))
             }
             return .idle(stopReason: stopReason, error: error)
         default:
@@ -263,7 +282,7 @@ enum ACPPayloadMapper {
               let text = content["text"]?.stringValue else {
             return nil
         }
-        return (update["messageId"]?.stringValue, text)
+        return (update["messageId"]?.stringValue, truncateField(text))
     }
 
     /// 解析工具调用 `content` 数组：拼接 text 块、记录首个 diff，并为 terminal/session 块生成占位文本。
@@ -338,12 +357,15 @@ enum ACPPayloadMapper {
 
     // MARK: - 计划、用量与通知
 
+    /// 单个计划包含的最大条目数；超出部分丢弃，避免恶意大数组放大事件与 UI 列表。
+    private static let maxPlanEntries = 200
+
     static func mapPlanEntries(_ update: [String: JsonValue]) -> [PlanStepInfo] {
         let entries = update["entries"]?.arrayValue ?? []
-        return entries.map { raw in
+        return entries.prefix(Self.maxPlanEntries).map { raw in
             let entry = raw.objectValue
             return PlanStepInfo(
-                content: entry?["content"]?.stringValue ?? "",
+                content: truncateField(entry?["content"]?.stringValue ?? ""),
                 priority: entry?["priority"]?.stringValue,
                 status: entry?["status"]?.stringValue
             )
@@ -381,9 +403,10 @@ enum ACPPayloadMapper {
         _ update: [String: JsonValue]
     ) -> (severity: String, title: String, detail: String?) {
         (
-            update["severity"]?.stringValue ?? "info",
-            update["title"]?.stringValue ?? "通知",
-            update["description"]?.stringValue
+            truncateField(update["severity"]?.stringValue ?? "info"),
+            // 缺省标题留空，由 UI 层按当前语言回退到本地化的默认通知标题；适配层不生成用户可见文案。
+            truncateField(update["title"]?.stringValue ?? ""),
+            update["description"]?.stringValue.map { truncateField($0) }
         )
     }
 }

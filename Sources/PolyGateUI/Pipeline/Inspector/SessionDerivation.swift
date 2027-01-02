@@ -26,26 +26,35 @@ enum SessionDerivation {
                   let arguments = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let prompt = arguments["prompt"] as? String else { continue }
             let agent = arguments["agent"] as? String
-            guard let indices = buckets[prompt],
-                  let index = indices.first(where: { candidateIndex in
-                      !consumed[candidateIndex]
-                          && (agent == nil
-                              || children[candidateIndex].targetAgentID == agent
-                              || childNames[candidateIndex] == agent)
-                  }) else { continue }
+            let matches = (buckets[prompt] ?? []).filter { candidateIndex in
+                !consumed[candidateIndex]
+                    && (agent == nil
+                        || children[candidateIndex].targetAgentID == agent
+                        || childNames[candidateIndex] == agent)
+            }
+            // 仅当候选唯一时才建立链接：同 prompt 多子调用或同名 agent 无法确认归属，宁可不链接也不误配。
+            guard matches.count == 1, let index = matches.first else { continue }
             consumed[index] = true
             map[item.id] = children[index].id
         }
         return map
     }
 
-    /// 计算行级 diff 序列；新旧总行数超过 `maxLines` 时直接返回全删加全增。
+    /// 计算行级 diff 序列；新旧总行数超过 `maxLines` 时返回限长截断摘要（末尾以省略行标识），
+    /// 保证返回行数不超过 `maxLines`，避免对超大文本构造无界结果。
     static func diffLines(old: String, new: String, maxLines: Int = 600) -> [SessionDiffLine] {
         let oldLines = old.isEmpty ? [] : old.components(separatedBy: "\n")
         let newLines = new.isEmpty ? [] : new.components(separatedBy: "\n")
         guard oldLines.count + newLines.count <= maxLines else {
-            return oldLines.map { SessionDiffLine(kind: "-", text: $0) }
-                + newLines.map { SessionDiffLine(kind: "+", text: $0) }
+            guard maxLines > 0 else { return [] }
+            guard maxLines > 1 else { return [SessionDiffLine(kind: " ", text: "…")] }
+            let budget = maxLines - 1
+            let oldCount = min(oldLines.count, budget / 2)
+            let newCount = min(newLines.count, budget - oldCount)
+            var truncated = oldLines.prefix(oldCount).map { SessionDiffLine(kind: "-", text: $0) }
+            truncated += newLines.prefix(newCount).map { SessionDiffLine(kind: "+", text: $0) }
+            truncated.append(SessionDiffLine(kind: " ", text: "…"))
+            return truncated
         }
         let diff = newLines.difference(from: oldLines)
         var removed = Set<Int>()

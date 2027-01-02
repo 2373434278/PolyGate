@@ -132,7 +132,7 @@ final class ACPWireCodecTests: XCTestCase {
     // MARK: - 出站编码
 
     func testInitializeOutboundParamsMatchV1SubagentsContractExactly() throws {
-        let data = ACPWireCodec.encodeRequest(id: .int(7), method: "initialize", params: ACPAgentSession.initializeParams)
+        let data = try ACPWireCodec.encodeRequest(id: .int(7), method: "initialize", params: ACPAgentSession.initializeParams)
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("\n"), "出站帧应为单行 JSON")
         let frame = try JSONDecoder().decode(JsonValue.self, from: data)
         let object = try XCTUnwrap(frame.objectValue)
@@ -152,7 +152,7 @@ final class ACPWireCodecTests: XCTestCase {
     }
 
     func testOutboundNotificationResponseAndErrorEncoding() throws {
-        let notificationData = ACPWireCodec.encodeNotification(
+        let notificationData = try ACPWireCodec.encodeNotification(
             method: "session/cancel",
             params: .object(["sessionId": .string("child-1")])
         )
@@ -163,13 +163,13 @@ final class ACPWireCodecTests: XCTestCase {
         XCTAssertEqual(notification.objectValue?["method"]?.stringValue, "session/cancel")
         XCTAssertEqual(notification.objectValue?["params"]?.objectValue?["sessionId"]?.stringValue, "child-1")
 
-        let responseData = ACPWireCodec.encodeResponse(id: .int(3), result: .object(["stopReason": .string("end_turn")]))
+        let responseData = try ACPWireCodec.encodeResponse(id: .int(3), result: .object(["stopReason": .string("end_turn")]))
         let response = try JSONDecoder().decode(JsonValue.self, from: responseData)
         XCTAssertEqual(response.objectValue?["id"], .int(3))
         XCTAssertEqual(response.objectValue?["result"]?.objectValue?["stopReason"]?.stringValue, "end_turn")
         XCTAssertNil(response.objectValue?["error"])
 
-        let errorData = ACPWireCodec.encodeErrorResponse(
+        let errorData = try ACPWireCodec.encodeErrorResponse(
             id: .string("req-1"),
             code: -32602,
             message: "Invalid params: options",
@@ -182,6 +182,11 @@ final class ACPWireCodecTests: XCTestCase {
         XCTAssertEqual(errorObject["code"]?.intValue, -32602)
         XCTAssertEqual(errorObject["message"]?.stringValue, "Invalid params: options")
         XCTAssertEqual(errorObject["data"]?.objectValue?["field"]?.stringValue, "options")
+
+        let nullIDData = try ACPWireCodec.encodeErrorResponse(id: nil, code: -32700, message: "Parse error")
+        let nullIDFrame = try JSONDecoder().decode(JsonValue.self, from: nullIDData)
+        XCTAssertEqual(nullIDFrame.objectValue?["id"], .null, "错误响应必须显式携带 id: null")
+        XCTAssertNotNil(nullIDFrame.objectValue?.keys.first(where: { $0 == "id" }))
     }
 
     // MARK: - 严格入站校验
@@ -398,6 +403,7 @@ final class ACPWireCodecTests: XCTestCase {
 
     func testSubagentOwnershipValidationAndErrors() {
         var ownership = ACPSubagentOwnership()
+        XCTAssertNil(ownership.owner(forOuterSessionID: "ghost"), "根尚未建立时非空未知 sessionId 应拒绝")
         XCTAssertEqual(ownership.declareSubagent(childID: "child-1", parentOwner: .root), "subagent_update 在 session/new 之前到达")
 
         ownership.setRootSessionID("root")
@@ -450,6 +456,12 @@ final class ACPWireCodecTests: XCTestCase {
             cyclic.declareSubagent(childID: "c1", parentOwner: .child("c2")),
             "subagent_update 不能形成子会话环"
         )
+
+        // 根变化时清空旧根的子会话声明，避免旧子会话继续归属或阻止新根重声明。
+        ownership.setRootSessionID("root-2")
+        XCTAssertNil(ownership.owner(forOuterSessionID: "child-1"))
+        XCTAssertNil(ownership.declareSubagent(childID: "child-1", parentOwner: .root))
+        XCTAssertEqual(ownership.owner(forOuterSessionID: "child-1"), .child("child-1"))
     }
 
     // MARK: - session_message / session_message_chunk 映射

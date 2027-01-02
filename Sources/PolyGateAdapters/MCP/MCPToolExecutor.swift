@@ -5,21 +5,39 @@ import PolyGateDomain
 
 /// 一次性回调把调用 ID 交给取消处理器。
 actor InvocationIDBox {
-    private var id: String?
-    private var cancelPending = false
-
-    /// 注册调用 ID；若取消请求早于注册到达则返回 true，调用方需立即撤销该调用。重复回调不会覆盖已注册 ID。
-    func set(_ id: String) -> Bool {
-        guard self.id == nil else { return cancelPending }
-        self.id = id
-        return cancelPending
+    /// 首次注册结果：是否首次注册，以及取消请求是否早于注册到达。
+    struct Registration: Sendable {
+        let isFirst: Bool
+        let shouldCancel: Bool
     }
 
-    /// 原子处理取消信号：已注册 ID 时返回它（调用方需立即撤销）；尚未注册时设置待撤销标记并返回 nil。
+    private var id: String?
+    private var cancelPending = false
+    private var finished = false
+
+    /// 注册调用 ID；仅首次注册返回 `isFirst`，取消先到时返回 `shouldCancel` 供调用方撤销。重复回调不再发布帧或误撤销。
+    func set(_ id: String) -> Registration {
+        guard self.id == nil, !finished else {
+            return Registration(isFirst: false, shouldCancel: false)
+        }
+        self.id = id
+        let shouldCancel = cancelPending
+        cancelPending = false
+        return Registration(isFirst: true, shouldCancel: shouldCancel)
+    }
+
+    /// 原子处理取消信号：已注册且未结束时返回 ID；尚未注册时设置待撤销标记；调用已结束时返回 nil。
     func registerCancel() -> String? {
+        guard !finished else { return nil }
         if let id { return id }
         cancelPending = true
         return nil
+    }
+
+    /// 标记调用已结束，阻止完成后的迟到取消；保留 ID 供结果帧关联。
+    func invalidate() {
+        finished = true
+        cancelPending = false
     }
 
     /// 返回已注册的调用 ID；尚未注册时返回 nil。
@@ -44,7 +62,7 @@ struct CallArguments {
 
 /// MCP 工具调用执行：参数校验、Agent 列表与调用分发、协议帧上报。
 enum MCPToolExecutor {
-    /// 校验并解析 `polygate_call_agent` 的 arguments：仅允许 agent/prompt/cwd/model，prompt 非空。
+    /// 校验并解析 `polygate_call_agent` 的 arguments：仅允许 agent/prompt/cwd/model/approval_mode，prompt 非空。
     /// - Parameter arguments: MCP 工具调用传入的参数字典。
     /// - Returns: 规范化后的调用参数。
     /// - Throws: 参数缺失、类型错误、包含未知键或 prompt 为空时抛 `MCPError.invalidParams`。
@@ -113,10 +131,23 @@ enum MCPToolExecutor {
                 if lhs.name != rhs.name { return lhs.name < rhs.name }
                 return lhs.id < rhs.id
             }
+        // 并发查询各 Agent 的观测信息，再按原排序组装结果，避免 N 次串行往返。
+        let observedList = await withTaskGroup(of: (Int, AgentObservedInfo?).self) { group in
+            for (index, agent) in filtered.enumerated() {
+                group.addTask {
+                    (index, await coordinator.observedInfo(agentID: agent.id))
+                }
+            }
+            var results = [AgentObservedInfo?](repeating: nil, count: filtered.count)
+            for await (index, observed) in group {
+                results[index] = observed
+            }
+            return results
+        }
         var items: [AgentSummary] = []
         items.reserveCapacity(filtered.count)
-        for agent in filtered {
-            let observed = await coordinator.observedInfo(agentID: agent.id)
+        for (index, agent) in filtered.enumerated() {
+            let observed = observedList[index]
             items.append(AgentSummary(
                 id: agent.id,
                 name: agent.name,
@@ -129,7 +160,15 @@ enum MCPToolExecutor {
             ))
         }
         let encoder = JSONEncoder()
-        let data = (try? encoder.encode(items)) ?? Data("[]".utf8)
+        let data: Data
+        do {
+            data = try encoder.encode(items)
+        } catch {
+            return CallTool.Result(
+                content: [textContent(GatewayErrorCode.agentError.mcpText(message: error.localizedDescription))],
+                isError: true
+            )
+        }
         let text = String(decoding: data, as: UTF8.self)
         return CallTool.Result(content: [textContent(text)], isError: false)
     }
@@ -213,11 +252,11 @@ enum MCPToolExecutor {
             let callTask = Task {
                 try Task.checkCancellation()
                 return try await invokeAgent.call(command) { id in
-                    let alreadyCancelled = await box.set(id)
-                    if alreadyCancelled {
+                    let registration = await box.set(id)
+                    if registration.shouldCancel {
                         await coordinator.cancel(invocationID: id)
                     }
-                    if let events {
+                    if registration.isFirst, let events {
                         await events.publish(.protocolFrame(ProtocolFrame(
                             invocationID: id,
                             channel: .mcp,
@@ -239,6 +278,13 @@ enum MCPToolExecutor {
                     // 尚未注册时 registerCancel 已置待撤销标记，onStarted 中 set 返回 true 后补发撤销。
                 }
             })
+            if Task.isCancelled {
+                // 等待取消真正送达协调器后再返回，避免 onCancel 中未跟踪 Task 尚未执行时调用已返回。
+                if let id = await box.registerCancel() {
+                    await coordinator.cancel(invocationID: id)
+                }
+            }
+            await box.invalidate()
             let response: (text: String, isError: Bool)
             switch outcome {
             case .success(let result):
@@ -255,7 +301,8 @@ enum MCPToolExecutor {
                     response = (GatewayErrorCode.agentError.mcpText(message: error.localizedDescription), true)
                 }
             }
-            if let events, let invocationID = await box.get() {
+            if let events {
+                let invocationID = await box.get()
                 let responsePayload = ProtocolFramePayload.capped(jsonRPCString([
                     "jsonrpc": "2.0",
                     "id": "mcp-call",

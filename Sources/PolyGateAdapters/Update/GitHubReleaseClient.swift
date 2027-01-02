@@ -17,6 +17,8 @@ public struct GitHubReleaseClient: Sendable {
     private static let maxReleaseJSONBytes = 512 * 1024
     /// 检查更新请求超时（秒）。
     private static let checkTimeoutSeconds: TimeInterval = 15
+    /// 更新包下载请求超时（秒）；大文件下载允许更长的空闲/连接等待。
+    private static let assetDownloadTimeoutSeconds: TimeInterval = 600
     /// 校验和文件名。
     private static let checksumAssetName = "SHA256SUMS.txt"
 
@@ -109,7 +111,7 @@ public struct GitHubReleaseClient: Sendable {
     /// - Throws: `AppUpdateError.network`、`.invalidRelease`、`.io`，或任务取消时的 `CancellationError`。
     public func downloadAsset(for release: UpdateRelease, to destination: URL) async throws {
         let fm = FileManager.default
-        let request = makeRequest(url: release.assetURL)
+        let request = makeRequest(url: release.assetURL, timeoutSeconds: Self.assetDownloadTimeoutSeconds)
         let temporaryURL: URL
         let response: URLResponse
         do {
@@ -139,8 +141,14 @@ public struct GitHubReleaseClient: Sendable {
         } catch {
             throw AppUpdateError.io("保存下载包失败: \(error.localizedDescription)")
         }
-        guard let attributes = try? fm.attributesOfItem(atPath: destination.path),
-              let size = attributes[.size] as? NSNumber,
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try fm.attributesOfItem(atPath: destination.path)
+        } catch {
+            try? fm.removeItem(at: destination)
+            throw AppUpdateError.io("读取下载包属性失败: \(error.localizedDescription)")
+        }
+        guard let size = attributes[.size] as? NSNumber,
               size.int64Value == release.assetSize else {
             try? fm.removeItem(at: destination)
             throw AppUpdateError.invalidRelease("下载包字节数与发布元数据不一致")
@@ -198,10 +206,10 @@ public struct GitHubReleaseClient: Sendable {
         return data
     }
 
-    private func makeRequest(url: URL) -> URLRequest {
+    private func makeRequest(url: URL, timeoutSeconds: TimeInterval = GitHubReleaseClient.checkTimeoutSeconds) -> URLRequest {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = Self.checkTimeoutSeconds
+        request.timeoutInterval = timeoutSeconds
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("PolyGate/\(currentVersion?.description ?? "0")", forHTTPHeaderField: "User-Agent")
         return request

@@ -33,33 +33,61 @@ public struct GatewayLimitsDraft: Equatable, Sendable {
 
     /// 解析并校验草稿。
     /// - Returns: 通过范围校验的限额设置。
-    /// - Throws: `GatewayLimitsDraftError.notAnInteger` 或 `GatewayLimitSettingsValidationError`。
+    /// - Throws: `GatewayLimitsDraftError`（携带具体字段与原因）或 `GatewayLimitSettingsValidationError`。
     public func makeSettings() throws -> GatewayLimitSettings {
-        func parse(_ text: String) throws -> Int {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let value = Int(trimmed) else {
-                throw GatewayLimitsDraftError.notAnInteger
-            }
-            return value
-        }
         let settings = GatewayLimitSettings(
-            maxConcurrent: try parse(maxConcurrent),
-            maxDepth: try parse(maxDepth),
-            invocationTimeoutSeconds: try parse(invocationTimeout),
-            permissionTimeoutSeconds: try parse(permissionTimeout),
-            maxPromptBytes: try parse(maxPromptBytes),
-            maxOutputCharacters: try parse(maxOutputCharacters)
+            maxConcurrent: try Self.parse(maxConcurrent, field: .maxConcurrent),
+            maxDepth: try Self.parse(maxDepth, field: .maxDepth),
+            invocationTimeoutSeconds: try Self.parse(invocationTimeout, field: .invocationTimeout),
+            permissionTimeoutSeconds: try Self.parse(permissionTimeout, field: .permissionTimeout),
+            maxPromptBytes: try Self.parse(maxPromptBytes, field: .maxPromptBytes),
+            maxOutputCharacters: try Self.parse(maxOutputCharacters, field: .maxOutputCharacters)
         )
         try settings.validate()
         return settings
     }
+
+    /// 解析单个限额输入；区分「非整数」与「整数越界」，并携带字段标识便于定位输入框。
+    private static func parse(_ text: String, field: GatewayLimitsDraftField) throws -> Int {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = trimmed.hasPrefix("-") ? String(trimmed.dropFirst()) : trimmed
+        guard !body.isEmpty, body.allSatisfy(\.isASCII), body.allSatisfy(\.isNumber) else {
+            throw GatewayLimitsDraftError.notAnInteger(field: field)
+        }
+        guard let value = Int(trimmed) else {
+            throw GatewayLimitsDraftError.integerOverflow(field: field)
+        }
+        return value
+    }
 }
 
-/// 限额草稿输入非整数错误。
+/// 可编辑限额的字段标识（与设置页输入框标签一致）。
+public enum GatewayLimitsDraftField: String, Equatable, Sendable {
+    case maxConcurrent
+    case maxDepth
+    case invocationTimeout
+    case permissionTimeout
+    case maxPromptBytes
+    case maxOutputCharacters
+}
+
+/// 限额草稿输入错误：携带出错字段，区分非整数与整数越界。
 public enum GatewayLimitsDraftError: Error, LocalizedError, Equatable, Sendable {
-    case notAnInteger
+    case notAnInteger(field: GatewayLimitsDraftField)
+    case integerOverflow(field: GatewayLimitsDraftField)
 
     public var errorDescription: String? {
-        PGI18n.t("gateway_limits_must_be_integers")
+        switch self {
+        case .notAnInteger(let field):
+            return String(
+                format: PGI18n.t("gateway_limits_field_must_be_integer"),
+                field.rawValue
+            )
+        case .integerOverflow(let field):
+            return String(
+                format: PGI18n.t("gateway_limits_field_integer_overflow"),
+                field.rawValue
+            )
+        }
     }
 }

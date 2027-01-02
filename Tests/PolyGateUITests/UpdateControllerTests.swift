@@ -12,7 +12,8 @@ final class UpdateControllerTests: XCTestCase {
         recorder: UpdateTestRecorder = UpdateTestRecorder(),
         initialCheckDelay: Duration = .seconds(3600),
         automaticCheckInterval: Duration = .seconds(3600),
-        idlePollInterval: Duration = .milliseconds(10)
+        idlePollInterval: Duration = .milliseconds(10),
+        installWaitTimeout: Duration = .seconds(600)
     ) -> UpdateController {
         UpdateController(
             service: service,
@@ -22,7 +23,8 @@ final class UpdateControllerTests: XCTestCase {
             showToast: { text, kind in recorder.noteToast(text, kind) },
             initialCheckDelay: initialCheckDelay,
             automaticCheckInterval: automaticCheckInterval,
-            idlePollInterval: idlePollInterval
+            idlePollInterval: idlePollInterval,
+            installWaitTimeout: installWaitTimeout
         )
     }
 
@@ -126,6 +128,42 @@ final class UpdateControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testInstallWaitTimeoutAbortsAndDiscardsPreparedUpdate() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        let gate = UpdateTestGate(isOpen: false)
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: gate,
+            recorder: recorder,
+            idlePollInterval: .milliseconds(10),
+            installWaitTimeout: .milliseconds(120)
+        )
+
+        let checkTask = Task { @MainActor in
+            await controller.checkForUpdates()
+        }
+        await waitForUpdateCondition {
+            controller.state == .readyToInstall(latest)
+        }
+        await checkTask.value
+
+        XCTAssertEqual(controller.state, .idle)
+        let stageCount = await service.stageCallCount
+        let installCount = await service.installCallCount
+        let discardCount = await service.discardCallCount
+        XCTAssertEqual(stageCount, 1)
+        XCTAssertEqual(installCount, 0)
+        XCTAssertGreaterThanOrEqual(discardCount, 1)
+        XCTAssertEqual(recorder.relaunchCount, 0)
+    }
+
+    @MainActor
     func testStartupFailureSuppressesAutomaticRetryButManualCheckRetries() async {
         guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
             XCTFail("版本解析失败")
@@ -169,6 +207,156 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertEqual(stagesAfterManualCheck, 1)
         XCTAssertEqual(installsAfterManualCheck, 1)
         XCTAssertEqual(recorder.relaunchCount, 1)
+    }
+
+    @MainActor
+    func testStartupFailedResultSuppressesAutomaticRetryButManualCheckRetries() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        await service.setInstallResult(
+            UpdateInstallResult(version: latest, outcome: .failure(.startupFailed))
+        )
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: true),
+            gate: UpdateTestGate(isOpen: true),
+            recorder: recorder,
+            initialCheckDelay: .milliseconds(10)
+        )
+
+        await controller.start()
+        XCTAssertEqual(controller.state, .failed(.install(.startupFailed, latest)))
+        XCTAssertTrue(controller.statusText.contains(PGI18n.source("update_failure_startup")))
+        await waitForUpdateCondition {
+            let count = await service.latestReleaseCallCount
+            return count >= 1
+        }
+        let stagesAfterAutoCheck = await service.stageCallCount
+        XCTAssertEqual(stagesAfterAutoCheck, 0)
+        XCTAssertEqual(controller.state, .failed(.install(.startupFailed, latest)))
+
+        await controller.checkForUpdates()
+
+        XCTAssertEqual(controller.state, .installing(latest))
+        let stagesAfterManualCheck = await service.stageCallCount
+        let installsAfterManualCheck = await service.installCallCount
+        XCTAssertEqual(stagesAfterManualCheck, 1)
+        XCTAssertEqual(installsAfterManualCheck, 1)
+        XCTAssertEqual(recorder.relaunchCount, 1)
+    }
+
+    @MainActor
+    func testWaitForInstallResultWaitsForDelayedResultThenStartShowsSuccessToast() async {
+        guard let version = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: version, releaseVersion: version)
+        await service.setInstallResult(
+            UpdateInstallResult(version: version, outcome: .success),
+            availableAfterAttempts: 2
+        )
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: UpdateTestGate(isOpen: true),
+            recorder: recorder
+        )
+
+        await controller.waitForInstallResult(of: version, timeout: .seconds(2))
+        let readsBeforeStart = await service.readResultCallCount
+        XCTAssertGreaterThanOrEqual(readsBeforeStart, 3)
+
+        await controller.start()
+
+        XCTAssertEqual(controller.state, .upToDate(version))
+        XCTAssertEqual(recorder.toasts.count, 1)
+        XCTAssertEqual(recorder.toasts.first?.kind, .success)
+        XCTAssertTrue(recorder.toasts.first?.text.contains("0.2.0") ?? false)
+    }
+
+    @MainActor
+    func testWaitForInstallResultTimesOutWithoutResultWithoutError() async {
+        guard let version = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: version, releaseVersion: version)
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: UpdateTestGate(isOpen: true),
+            recorder: recorder
+        )
+
+        await controller.waitForInstallResult(of: version, timeout: .milliseconds(150))
+        let readsAfterWait = await service.readResultCallCount
+        XCTAssertGreaterThanOrEqual(readsAfterWait, 1)
+
+        await controller.start()
+
+        XCTAssertTrue(recorder.toasts.isEmpty)
+        let totalReads = await service.readResultCallCount
+        XCTAssertGreaterThan(totalReads, readsAfterWait)
+    }
+
+    @MainActor
+    func testApplyInstallResultAfterStartShowsDelayedSuccessToast() async {
+        guard let version = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: version, releaseVersion: version)
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: UpdateTestGate(isOpen: true),
+            recorder: recorder
+        )
+
+        await controller.start()
+        XCTAssertTrue(recorder.toasts.isEmpty)
+
+        await service.setInstallResult(UpdateInstallResult(version: version, outcome: .success))
+        await controller.applyInstallResultIfAvailable()
+
+        XCTAssertEqual(controller.state, .upToDate(version))
+        XCTAssertEqual(recorder.toasts.count, 1)
+        XCTAssertEqual(recorder.toasts.first?.kind, .success)
+        XCTAssertTrue(recorder.toasts.first?.text.contains("0.2.0") ?? false)
+    }
+
+    @MainActor
+    func testApplyInstallResultAfterStartDisplaysFailureAndBlocksVersion() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        let recorder = UpdateTestRecorder()
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false),
+            gate: UpdateTestGate(isOpen: true),
+            recorder: recorder
+        )
+
+        await controller.start()
+
+        await service.setInstallResult(
+            UpdateInstallResult(version: latest, outcome: .failure(.startupFailed))
+        )
+        await controller.applyInstallResultIfAvailable()
+
+        XCTAssertEqual(controller.state, .failed(.install(.startupFailed, latest)))
+        XCTAssertTrue(controller.statusText.contains(PGI18n.source("update_failure_startup")))
     }
 
     @MainActor
@@ -430,5 +618,29 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertNotNil(droppedLease)
         droppedLease = nil
         await waitForUpdateCondition { recorder.releaseCount == 2 }
+    }
+
+    @MainActor
+    func testWaitForInstallResultReturnsPromptlyOnCancellation() async {
+        guard let current = AppVersion("0.1.0"), let latest = AppVersion("0.2.0") else {
+            XCTFail("版本解析失败")
+            return
+        }
+        let service = FakeAppUpdateService(currentVersion: current, releaseVersion: latest)
+        await service.setReadResultDelay(.seconds(10))
+        let controller = makeController(
+            service: service,
+            defaults: makeUpdateDefaults(automatic: false)
+        )
+
+        let waitTask = Task { @MainActor in
+            await controller.waitForInstallResult(of: latest, timeout: .seconds(5))
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        waitTask.cancel()
+        let clock = ContinuousClock()
+        let start = clock.now
+        await waitTask.value
+        XCTAssertLessThan(clock.now - start, .milliseconds(500), "取消后不应继续自旋等待")
     }
 }

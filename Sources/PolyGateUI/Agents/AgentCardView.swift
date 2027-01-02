@@ -10,15 +10,16 @@ struct AgentCardView: View {
     let agent: AgentConfig
     /// 卡片图标的主题强调色。
     let accent: Color
+    /// 该 Agent 当前活动调用数量；由父视图按一次快照遍历预先汇总后传入，避免每张卡片各扫一遍。
+    let activeCount: Int
+    /// 启用切换请求进行中，防止重复提交；由父视图持有，避免 `LazyVStack` 回收行后丢失互斥状态。
+    @Binding var toggleBusy: Bool
+    /// 删除请求进行中，防止重复触发并保持删除按钮禁用；由父视图持有。
+    @Binding var deleting: Bool
+    /// 乐观展示的启用状态；请求完成后清除，失败时回退到模型中的真实值；由父视图持有。
+    @Binding var pendingEnabled: Bool?
     /// 点击编辑按钮时的回调，由父视图打开编辑器 sheet。
     let onEdit: () -> Void
-
-    /// 启用切换请求进行中，防止重复提交。
-    @State private var toggleBusy = false
-    /// 删除请求进行中，防止重复触发并保持删除按钮禁用。
-    @State private var deleting = false
-    /// 乐观展示的启用状态；请求完成后清除，失败时回退到模型中的真实值。
-    @State private var pendingEnabled: Bool?
     /// 能力行内运行统计与最近失败文本的最大宽度，避免长文本在流式布局中溢出卡片。
     private static let metaMaxWidth: CGFloat = 360
 
@@ -34,10 +35,6 @@ struct AgentCardView: View {
 
     /// 该 Agent 最近一次探测到的能力信息；尚未观测到时为 `nil`。
     private var observed: AgentObservedInfo? { model.observedInfo(for: agent.id) }
-    /// 当前正在执行且目标为该 Agent 的调用数量，用于禁用删除与提示锁定。
-    private var activeCount: Int {
-        model.snapshots.values.filter { $0.targetAgentID == agent.id && $0.state.isActive }.count
-    }
     /// 该 Agent 的汇总运行统计（调用次数、成功率、平均耗时与最近错误）。
     private var stats: AgentRunStats { model.stats(for: agent.id) }
 
@@ -139,7 +136,7 @@ struct AgentCardView: View {
                         .truncationMode(.tail)
                         .frame(maxWidth: Self.metaMaxWidth, alignment: .leading)
                     if let lastError = stats.lastError {
-                        Text(PGI18n.t("最近失败: \(lastError)"))
+                        Text(PGI18n.t("最近失败: \(SensitiveText.singleLineRedacted(lastError))"))
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(PGTheme.danger)
                             .lineLimit(1)
@@ -182,7 +179,7 @@ struct AgentCardView: View {
                                     let updated = try await model.setAgentEnabled(id: agentID, enabled: newValue)
                                     model.showToast(PGI18n.t("\(updated.name) 已\(newValue ? "启用" : "停用")"), kind: .success)
                                 } catch {
-                                    model.errorBanner = error.localizedDescription
+                                    model.errorBanner = SensitiveText.errorDescription(error)
                                 }
                             }
                         }
@@ -191,6 +188,7 @@ struct AgentCardView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .disabled(toggleBusy || deleting)
+                    .accessibilityLabel(PGI18n.pick("启用 \(agent.name)", "Enable \(agent.name)"))
                     .help(PGI18n.t("this_switch_only_affects_new_calls_and_can_be_changed_anyt"))
                 }
 
@@ -220,7 +218,7 @@ struct AgentCardView: View {
                                 try await model.deleteAgent(id: agentID)
                                 model.showToast(PGI18n.t("已删除 Agent：\(agentName)"), kind: .success)
                             } catch {
-                                model.errorBanner = error.localizedDescription
+                                model.errorBanner = SensitiveText.errorDescription(error)
                             }
                         }
                     } label: {

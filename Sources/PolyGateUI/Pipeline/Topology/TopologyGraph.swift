@@ -187,10 +187,10 @@ struct TopologyGraph: Equatable {
 
         func statusBucket(_ state: InvocationState) -> TopoStatusBucket {
             switch state {
+            case .starting, .initializing, .creatingSession, .prompting: return .running
             case .waitingForPermission: return .waiting
             case .completed: return .completed
             case .failed, .cancelled: return .failed
-            default: return .running
             }
         }
 
@@ -226,7 +226,12 @@ struct TopologyGraph: Equatable {
                 callerIsAgent = false
             }
             let caller = callerAccs[callerID] ?? {
-                let created = TopoCallerAcc(id: callerID, name: model.callerName(for: snapshot), isAgent: callerIsAgent)
+                // 与 callerIsAgent 判据保持一致：仅非空 callerAgentID 视为 Agent 调用方，
+                // 其余统一使用本地化的外部调用方名称，避免空串被当成 Agent id 解析出空名称。
+                let resolvedName: String = callerIsAgent
+                    ? model.agentName(String(callerID.dropFirst("agent:".count)))
+                    : PGI18n.t("your_agent")
+                let created = TopoCallerAcc(id: callerID, name: resolvedName, isAgent: callerIsAgent)
                 callerAccs[callerID] = created
                 return created
             }()

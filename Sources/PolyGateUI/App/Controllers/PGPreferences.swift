@@ -13,15 +13,6 @@ public enum PGAppearance: String, CaseIterable, Identifiable, Sendable {
     /// 以原始值作为稳定标识。
     public var id: String { rawValue }
 
-    /// 中文源文案（经 `PGI18n.t` 翻译）。
-    public var zhLabel: String {
-        switch self {
-        case .auto: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
-        }
-    }
-
     /// 主题菜单展示 label 的文案 key（跟随系统/浅色/深色）。
     public var labelKey: String {
         switch self {
@@ -157,8 +148,8 @@ struct LanguageMenuButton: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(model.language == .zhCN ? PGI18n.t("language_2") : PGI18n.t("language_english"))
+        .help(PGI18n.t(model.language.menuDescriptionKey))
         .accessibilityLabel(PGI18n.t("switch_language"))
-        .accessibilityValue(model.language == .zhCN ? PGI18n.t("language_2") : PGI18n.t("language_english"))
+        .accessibilityValue(PGI18n.t(model.language.menuDescriptionKey))
     }
 }

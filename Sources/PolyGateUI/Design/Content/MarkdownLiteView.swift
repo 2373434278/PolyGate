@@ -61,11 +61,18 @@ struct MarkdownLiteView: View {
         }
     }
 
+    /// 为内容片段生成稳定哈希标识，避免完整块文本进入 `ForEach` 的 id。
+    private static func contentHashKey(_ parts: String...) -> String {
+        var hasher = Hasher()
+        for part in parts { hasher.combine(part) }
+        return String(hasher.finalize())
+    }
+
     private static func identifiedBlocks(_ blocks: [Block]) -> [IdentifiedBlock] {
         let keys: [String] = blocks.map { block in
             switch block.kind {
-            case .text(let text): return "text:\(text)"
-            case .code(let lang, let body): return "code:\(lang):\(body)"
+            case .text(let text): return "text:\(contentHashKey(text))"
+            case .code(let lang, let body): return "code:\(lang):\(contentHashKey(body))"
             }
         }
         return zip(occurrenceIDs(for: keys), blocks).map { IdentifiedBlock(id: $0, block: $1) }
@@ -74,9 +81,9 @@ struct MarkdownLiteView: View {
     private static func identifiedTextBlocks(_ blocks: [MarkdownTextBlock]) -> [IdentifiedTextBlock] {
         let keys: [String] = blocks.map { block in
             switch block {
-            case .heading(let level, let text): return "heading:\(level):\(text)"
-            case .bullet(let text): return "bullet:\(text)"
-            case .line(let text): return "line:\(text)"
+            case .heading(let level, let text): return "heading:\(level):\(contentHashKey(text))"
+            case .bullet(let text): return "bullet:\(contentHashKey(text))"
+            case .line(let text): return "line:\(contentHashKey(text))"
             case .table(let table): return "table:\(table.identityKey)"
             }
         }
@@ -403,11 +410,22 @@ private struct MarkdownTableData {
         self.columnWidths = Self.computeColumnWidths(headers: headers, rows: rows, count: alignments.count)
     }
 
-    /// 内容派生的表格身份，用于稳定 `ForEach` id。
+    /// 内容派生的表格身份，用于稳定 `ForEach` id；显式编码对齐方式，避免依赖枚举反射描述。
     var identityKey: String {
+        let alignmentKey = alignments.map { alignment -> String in
+            switch alignment {
+            case .leading: return "l"
+            case .center: return "c"
+            case .trailing: return "r"
+            }
+        }.joined(separator: ",")
         let headerKey = headers.joined(separator: "\u{1F}")
         let rowKey = rows.map { $0.joined(separator: "\u{1E}") }.joined(separator: "\u{1D}")
-        return "\(headerKey)|\(rowKey)|\(String(describing: alignments))"
+        var hasher = Hasher()
+        hasher.combine(headerKey)
+        hasher.combine(rowKey)
+        hasher.combine(alignmentKey)
+        return String(hasher.finalize())
     }
 
     private static func computeColumnWidths(headers: [String], rows: [[String]], count: Int) -> [CGFloat] {

@@ -19,35 +19,17 @@ extension UpdateController {
         case .checking:
             return PGI18n.t("update_checking")
         case .upToDate(let version):
-            return PGI18n.pick(
-                "已是最新版本（v\(version)）",
-                "Up to date (v\(version))"
-            )
+            return String(format: PGI18n.t("update_status_up_to_date"), "\(version)")
         case .preparing(let version):
-            return PGI18n.pick(
-                "正在下载并校验 v\(version)…",
-                "Downloading and verifying v\(version)…"
-            )
+            return String(format: PGI18n.t("update_status_preparing"), "\(version)")
         case .readyToInstall(let version):
-            return PGI18n.pick(
-                "v\(version) 已准备就绪，将在进行中的调用结束后自动重启",
-                "v\(version) is ready and will restart automatically after active calls finish"
-            )
+            return String(format: PGI18n.t("update_status_ready"), "\(version)")
         case .installing(let version):
-            return PGI18n.pick(
-                "正在安装 v\(version) 并重启…",
-                "Installing v\(version) and restarting…"
-            )
+            return String(format: PGI18n.t("update_status_installing"), "\(version)")
         case .failed(.service(let error)):
-            return PGI18n.pick(
-                "更新失败：\(Self.serviceFailureReason(error))",
-                "Update failed: \(Self.serviceFailureReason(error))"
-            )
+            return String(format: PGI18n.t("update_status_failed_service"), Self.serviceFailureReason(error))
         case .failed(.install(let failure, let version)):
-            return PGI18n.pick(
-                "安装 v\(version) 失败：\(Self.installFailureReason(failure))",
-                "Failed to install v\(version): \(Self.installFailureReason(failure))"
-            )
+            return String(format: PGI18n.t("update_status_failed_install"), "\(version)", Self.installFailureReason(failure))
         case .unsupported(let support):
             return Self.unavailableReason(support)
         }
@@ -102,6 +84,8 @@ extension UpdateController {
             return PGI18n.t("update_failure_replace")
         case .launchFailed:
             return PGI18n.t("update_failure_launch")
+        case .startupFailed:
+            return PGI18n.t("update_failure_startup")
         case .unknown:
             return PGI18n.t("update_failure_unknown")
         }

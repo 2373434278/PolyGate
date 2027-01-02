@@ -1,5 +1,6 @@
 import Foundation
 import os
+import PolyGateDomain
 
 /// 数据目录：默认 `~/.polygate/`，环境变量 `POLYGATE_DATA_DIR` 整体覆盖。
 public enum AppPaths {
@@ -26,13 +27,14 @@ public enum AppPaths {
             return home
         }
         if rawOverride.hasPrefix("~/") {
-            return URL(fileURLWithPath: String(rawOverride.dropFirst(2)), isDirectory: true, relativeTo: home)
+            let subpath = String(rawOverride.dropFirst(2))
+            return subpath.isEmpty ? home : home.appendingPathComponent(subpath, isDirectory: true)
         }
         if rawOverride.hasPrefix("/") {
             return URL(fileURLWithPath: rawOverride, isDirectory: true)
         }
         // 相对路径以家目录为基准，避免 GUI 启动时受进程当前工作目录影响。
-        return URL(fileURLWithPath: rawOverride, isDirectory: true, relativeTo: home)
+        return home.appendingPathComponent(rawOverride, isDirectory: true)
     }
 
     /// 解析并准备数据目录：未设置 `POLYGATE_DATA_DIR` 且新目录 `~/.polygate/` 不存在时，
@@ -58,14 +60,21 @@ public enum AppPaths {
            fileManager.fileExists(atPath: legacy.path) {
             do {
                 try fileManager.moveItem(at: legacy, to: resolved)
-                return resolved
             } catch {
                 Self.logger.error(
-                    "迁移旧数据目录失败（\(legacy.path, privacy: .public) → \(resolved.path, privacy: .public)）：\(error.localizedDescription, privacy: .public)"
+                    "迁移旧数据目录失败（\(legacy.path, privacy: .private) → \(resolved.path, privacy: .private)）：\(SensitiveText.errorDescription(error), privacy: .public)"
                 )
                 return legacy
             }
+            do {
+                try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: resolved.path)
+            } catch {
+                Self.logger.error(
+                    "收紧迁移后数据目录权限失败（\(resolved.path, privacy: .private)）：\(SensitiveText.errorDescription(error), privacy: .public)"
+                )
+            }
+            return resolved
         }
-        return resolved
+        return dataDirectory(environment: environment, home: home)
     }
 }

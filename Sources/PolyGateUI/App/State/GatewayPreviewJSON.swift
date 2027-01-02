@@ -44,6 +44,7 @@ enum GatewayPreviewJSON {
     }
 
     /// 格式化 config.json 预览；`maskingToken` 为真时隐藏 ingressToken。
+    /// 配置缺失或编码失败时返回 `"{}"`，调用方据此展示空配置占位而非真实内容。
     static func configJSON(_ config: GatewayConfig?, maskingToken: Bool) -> String {
         guard var config else { return "{}" }
         if maskingToken { config.ingressToken = "••••••••" }
@@ -59,7 +60,7 @@ enum GatewayPreviewJSON {
         if maskingEnvironment {
             output = agents.map { agent in
                 var masked = agent
-                masked.environment = masked.environment.mapValues { _ in "••••" }
+                masked.environment = masked.environment.mapValues { _ in "<redacted>" }
                 return masked
             }
         } else {

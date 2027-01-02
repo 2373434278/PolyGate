@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import os
 import PolyGateCore
 import PolyGateDomain
 
@@ -7,6 +8,7 @@ import PolyGateDomain
 /// 工具 handler 通过同一个 `InvokeAgent` 驱动调用核心。
 public actor MCPServerHost: MCPHosting {
     private static let maxSessionCount = 128
+    private static let logger = Logger(subsystem: "dev.polygate.app", category: "mcp-server")
 
     private struct Session {
         let server: Server
@@ -31,6 +33,8 @@ public actor MCPServerHost: MCPHosting {
     private var closedGeneration = 0
     private var pendingCreations = 0
     private var pendingCreationWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pendingExpirations = 0
+    private var pendingExpirationWaiters: [CheckedContinuation<Void, Never>] = []
     private var closing = false
     private var sweepTask: Task<Void, Never>?
 
@@ -87,16 +91,20 @@ public actor MCPServerHost: MCPHosting {
                 return .error(statusCode: 404, .invalidRequest("Not Found: session closed concurrently"))
             }
             lastAccess[sessionID] = Date()
-            if request.method.uppercased() == "DELETE" && response.statusCode == 200 {
-                if remaining == 0 {
-                    sessions.removeValue(forKey: sessionID)
-                    lastAccess.removeValue(forKey: sessionID)
-                    terminatingSessions.remove(sessionID)
-                    await session.transport.disconnect()
-                    await session.server.stop()
+            if request.method.uppercased() == "DELETE" {
+                if (200..<300).contains(response.statusCode) {
+                    if remaining == 0 {
+                        sessions.removeValue(forKey: sessionID)
+                        lastAccess.removeValue(forKey: sessionID)
+                        terminatingSessions.remove(sessionID)
+                        await session.transport.disconnect()
+                        await session.server.stop()
+                    } else {
+                        // 其他在途请求仍在使用 transport/server：标记终止、拒绝新请求，由最后一个完成的请求收尾。
+                        terminatingSessions.insert(sessionID)
+                    }
                 } else {
-                    // 其他在途请求仍在使用 transport/server：标记终止、拒绝新请求，由最后一个完成的请求收尾。
-                    terminatingSessions.insert(sessionID)
+                    Self.logger.error("MCP DELETE 未成功，保留会话：status \(response.statusCode, privacy: .public)")
                 }
                 return response
             }
@@ -147,7 +155,20 @@ public actor MCPServerHost: MCPHosting {
         }
         if pendingCreations > 0 {
             await withCheckedContinuation { continuation in
-                pendingCreationWaiters.append(continuation)
+                if pendingCreations == 0 {
+                    continuation.resume()
+                } else {
+                    pendingCreationWaiters.append(continuation)
+                }
+            }
+        }
+        if pendingExpirations > 0 {
+            await withCheckedContinuation { continuation in
+                if pendingExpirations == 0 {
+                    continuation.resume()
+                } else {
+                    pendingExpirationWaiters.append(continuation)
+                }
             }
         }
         closing = false
@@ -214,13 +235,30 @@ public actor MCPServerHost: MCPHosting {
                 return true
             }
             .map(\.key)
-        for id in expired {
-            guard let session = sessions.removeValue(forKey: id) else { continue }
-            lastAccess.removeValue(forKey: id)
-            activeRequests.removeValue(forKey: id)
-            await session.transport.disconnect()
-            await session.server.stop()
+        if !expired.isEmpty {
+            pendingExpirations += 1
+            for id in expired {
+                guard let session = sessions.removeValue(forKey: id) else { continue }
+                lastAccess.removeValue(forKey: id)
+                activeRequests.removeValue(forKey: id)
+                await session.transport.disconnect()
+                await session.server.stop()
+            }
+            finishPendingExpiration()
         }
+        if sessions.isEmpty {
+            sweepTask?.cancel()
+            sweepTask = nil
+        }
+    }
+
+    /// 完成一次空闲会话清理并唤醒等待其收尾的 `closeAllSessions`。
+    private func finishPendingExpiration() {
+        pendingExpirations = max(0, pendingExpirations - 1)
+        guard pendingExpirations == 0 else { return }
+        let waiters = pendingExpirationWaiters
+        pendingExpirationWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 
     private func isInitializeRequest(_ body: Data) -> Bool {
@@ -241,13 +279,6 @@ public actor MCPServerHost: MCPHosting {
         let generation = closedGeneration
         pendingCreations += 1
         defer { finishPendingCreation() }
-
-        guard await makeRoomForNewSession() else {
-            return .error(statusCode: 503, .internalError("Too many active MCP sessions"))
-        }
-        guard generation == closedGeneration, !closing else {
-            return .error(statusCode: 503, .internalError("MCP host is shutting down"))
-        }
 
         let sessionID = UUID().uuidString
         let transport = StatefulHTTPServerTransport(
@@ -283,6 +314,16 @@ public actor MCPServerHost: MCPHosting {
                 await server.stop()
                 return response
             }
+            guard await makeRoomForNewSession() else {
+                await transport.disconnect()
+                await server.stop()
+                return .error(statusCode: 503, .internalError("Too many active MCP sessions"))
+            }
+            guard generation == closedGeneration, !closing else {
+                await transport.disconnect()
+                await server.stop()
+                return .error(statusCode: 503, .internalError("MCP host is shutting down"))
+            }
             sessions[sessionID] = Session(server: server, transport: transport, caller: caller)
             lastAccess[sessionID] = Date()
             startSweepTaskIfNeeded()
@@ -290,7 +331,7 @@ public actor MCPServerHost: MCPHosting {
         } catch {
             await transport.disconnect()
             await server.stop()
-            return .error(statusCode: 500, .internalError("Failed to create MCP session: \(error.localizedDescription)"))
+            return .error(statusCode: 500, .internalError("Failed to create MCP session: \(SensitiveText.errorDescription(error))"))
         }
     }
 

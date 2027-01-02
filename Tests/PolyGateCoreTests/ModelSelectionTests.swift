@@ -439,4 +439,125 @@ final class ModelSelectionTests: XCTestCase {
             XCTFail("探测失败应返回错误")
         }
     }
+
+    func testProbeAgentObservationCancellationForceKillsAndReportsCancelled() async throws {
+        let agent = makeTestAgent(name: "Cancelled Probe")
+        let harness = await CoreHarness(
+            agents: [agent],
+            behaviors: [agent.id: .reply],
+            supportsModelConfig: true
+        )
+        await harness.factory.setProbeHangs(true)
+
+        let probeTask = Task {
+            await harness.coordinator.probeAgentObservation(
+                agentID: agent.id,
+                cwd: "/tmp",
+                timeout: .seconds(60)
+            )
+        }
+        try await harness.waitUntil {
+            let ids = await harness.factory.sessionsByInvocation.keys
+            return ids.contains { $0.hasPrefix("probe-") }
+        }
+        let probeInvocationIDs = await harness.factory.sessionsByInvocation.keys.filter { $0.hasPrefix("probe-") }
+        let probeInvocationID = try XCTUnwrap(probeInvocationIDs.first)
+        probeTask.cancel()
+        let outcome = await probeTask.value
+
+        switch outcome {
+        case .failure(let error):
+            XCTAssertEqual(error.code, .cancelled)
+            XCTAssertEqual(error.message, "探测已取消")
+        case .success:
+            XCTFail("取消的探测不应成功")
+        }
+        let sessionOpt = await harness.factory.session(forInvocation: probeInvocationID)
+        let session = try XCTUnwrap(sessionOpt)
+        let forceKilled = await session.forceKillCalled
+        XCTAssertTrue(forceKilled)
+        let cached = await harness.coordinator.observedInfo(agentID: agent.id)
+        XCTAssertNil(cached)
+    }
+
+    func testSwitchingToSameObservedModelMarksExplicitAndBlocksLaterObservedOverride() async throws {
+        let agent = makeTestAgent(name: "Model Agent")
+        let harness = await CoreHarness(
+            agents: [agent],
+            behaviors: [agent.id: .hang],
+            supportsModelConfig: true
+        )
+        let idBox = ValueBox<String>()
+        let running = Task {
+            try await harness.invokeAgent.call(
+                InvokeAgentCommand(
+                    caller: .external,
+                    targetAgentID: agent.id,
+                    prompt: "hang",
+                    cwd: "/tmp"
+                ),
+                onStarted: { id in idBox.set(id) }
+            )
+        }
+        try await harness.waitUntil { idBox.get() != nil }
+        let invocationID = try XCTUnwrap(idBox.get())
+        try await harness.waitUntil {
+            let events = await harness.events()
+            return events.contains { event in
+                if case .timeline(let entry) = event.payload {
+                    return entry.text.hasPrefix("session/prompt：")
+                }
+                return false
+            }
+        }
+        let sessionOpt = await harness.factory.session(forInvocation: invocationID)
+        let session = try XCTUnwrap(sessionOpt)
+
+        await session.sendUpdate(.observed(AgentObservedInfo(
+            currentModel: "default-a",
+            models: ["default-a", "default-b"]
+        )))
+        try await harness.waitUntil {
+            let events = await harness.events()
+            let hasTimeline = events.contains { event in
+                if case .timeline(let entry) = event.payload {
+                    return entry.text == "session/new：Agent 默认模型 model = default-a"
+                }
+                return false
+            }
+            let snapshot = await harness.coordinator.snapshot(invocationID: invocationID)
+            return hasTimeline && snapshot?.model == "default-a" && snapshot?.modelExplicit == false
+        }
+
+        let switched = try await harness.coordinator.switchModel(invocationID: invocationID, modelID: "default-a")
+        XCTAssertEqual(switched.model, "default-a")
+        XCTAssertTrue(switched.modelExplicit, "显式选择与当前默认模型相同的模型也必须记录为显式决定")
+
+        await session.sendUpdate(.observed(AgentObservedInfo(
+            currentModel: "default-b",
+            models: ["default-a", "default-b"]
+        )))
+        // 后续通知充当顺序屏障：事件按顺序处理，收到该条时间线时前面的 observed 更新已处理完。
+        await session.sendUpdate(.notice(severity: "info", title: "sync", detail: nil))
+        try await harness.waitUntil {
+            let events = await harness.events()
+            return events.contains { event in
+                if case .timeline(let entry) = event.payload {
+                    return entry.text == "notice（info）：sync"
+                }
+                return false
+            }
+        }
+        let afterObserved = await harness.coordinator.snapshot(invocationID: invocationID)
+        XCTAssertEqual(afterObserved?.model, "default-a", "显式选择后，后续观测到的默认模型不得覆盖当前模型")
+        XCTAssertEqual(afterObserved?.modelExplicit, true)
+
+        let wrapperOpt = await harness.factory.configurableSession(forInvocation: invocationID)
+        let wrapper = try XCTUnwrap(wrapperOpt)
+        let setModelCalls = await wrapper.setModelCalls
+        XCTAssertTrue(setModelCalls.isEmpty, "同模型切换不应再次向会话发送 setSessionModel")
+
+        await harness.coordinator.cancel(invocationID: invocationID)
+        _ = await running.result
+    }
 }

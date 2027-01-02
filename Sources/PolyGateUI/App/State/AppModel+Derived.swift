@@ -48,19 +48,19 @@ extension AppModel {
         return snapshots[id]
     }
 
-    /// 返回按当前可见输入缓存的拓扑图；菜单栏面板与完整拓扑画布共享同一缓存实例。
-    func topologyGraph() -> TopologyGraph {
-        topologyGraphCache.graph(rows: rows, model: self)
+    /// 返回按当前可见输入缓存的拓扑图；`activeOnly` 为 `true` 时仅聚合未结束调用。
+    func topologyGraph(activeOnly: Bool = false) -> TopologyGraph {
+        topologyGraphCache.graph(rows: rows, model: self, activeOnly: activeOnly)
     }
 
-    /// 返回按当前可见输入缓存的菜单栏拓扑小窗模型；输入未变化时复用上次聚合结果。
-    func topologyPipModel() -> TopologyPipModel {
-        topologyPipModelCache.model(for: self)
+    /// 返回按当前可见输入缓存的拓扑小窗模型；`activeOnly` 为 `true` 时仅聚合未结束调用。
+    func topologyPipModel(activeOnly: Bool = false) -> TopologyPipModel {
+        topologyPipModelCache.model(for: self, activeOnly: activeOnly)
     }
 
-    /// 菜单栏状态项的无障碍摘要：排序最靠前的主路由链路，多路由时追加剩余数量；无调用时为 nil。
+    /// 菜单栏状态项的无障碍摘要：仅聚合未结束调用，排序最靠前的主路由链路，多路由时追加剩余数量；无活跃调用时为 nil。
     public var menuBarTopologyText: String? {
-        let routes = topologyGraph().routes
+        let routes = topologyGraph(activeOnly: true).routes
         guard let primary = routes.first else { return nil }
         var text = "\(primary.callerName) → PolyGate → \(primary.agentName)"
         if routes.count > 1 {
@@ -86,9 +86,16 @@ extension AppModel {
         isGatewayRunning ? PGI18n.t("stop_gateway") : PGI18n.t("start_gateway")
     }
 
-    /// 按 id 查 Agent 显示名；未登记时回退为 id 本身。
+    /// 按 id 查 Agent 显示名；未登记时回退为 id 本身。名称表按 `agents` 缓存，循环内调用为 O(1)。
+    /// 缓存命中路径同样读取 `agents`，确保 SwiftUI 保持对 Agent 列表的 Observation 依赖。
     public func agentName(_ id: String) -> String {
-        agents.first { $0.id == id }?.name ?? id
+        _ = agents
+        if let cache = agentNameCache {
+            return cache[id] ?? id
+        }
+        let map = Dictionary(agents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        agentNameCache = map
+        return map[id] ?? id
     }
 
     /// 按 id 查 Agent 图标名；未登记或未设置时为 nil。
@@ -156,7 +163,19 @@ extension AppModel {
     public var activeTokenCount: Int { tokenAudits.filter(\.isActive).count }
 
     /// 按搜索词、状态、目标 Agent 筛选后的管道行；命中行的祖先行一并保留。
+    /// 结果按 `rowsRevision` 缓存，筛选输入或 Agent 列表变化时失效。
     public var visibleRows: [PipelineRow] {
+        if let revision = visibleRowsCacheRevision, revision == rowsRevision {
+            return visibleRowsCacheValue
+        }
+        let result = computeVisibleRows()
+        visibleRowsCacheRevision = rowsRevision
+        visibleRowsCacheValue = result
+        return result
+    }
+
+    /// 计算一次筛选结果（不做缓存），由 `visibleRows` 在缓存失效时调用。
+    private func computeVisibleRows() -> [PipelineRow] {
         let query = pipeSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hasFilter = !query.isEmpty || pipeStateFilter != .all || pipeAgentFilter != nil
         guard hasFilter else { return rows }

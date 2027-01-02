@@ -75,6 +75,8 @@ public final class UpdateController {
     @ObservationIgnored private let initialCheckDelay: Duration
     @ObservationIgnored private let automaticCheckInterval: Duration
     @ObservationIgnored private let idlePollInterval: Duration
+    /// 等待安装闸门空闲的最长时间；超时后放弃本轮安装并回到空闲，避免无限轮询。
+    @ObservationIgnored private let installWaitTimeout: Duration
     /// 自动检查调度任务（仅自动开启时存在）。
     @ObservationIgnored private var schedulerTask: Task<Void, Never>?
     /// 手动检查任务；参与 UI 可用性计算，故保留可观察性。
@@ -104,6 +106,7 @@ public final class UpdateController {
     ///   - initialCheckDelay: 启动后首次自动检查延迟，默认 3 秒。
     ///   - automaticCheckInterval: 自动检查间隔，默认 24 小时。
     ///   - idlePollInterval: 等待空闲安装时的轮询间隔，默认 500 毫秒。
+    ///   - installWaitTimeout: 等待安装闸门空闲的总时限，默认 600 秒。
     public init(
         service: any AppUpdateServicing,
         defaults: UserDefaults,
@@ -112,7 +115,8 @@ public final class UpdateController {
         showToast: @escaping @MainActor @Sendable (String, ToastKind) -> Void,
         initialCheckDelay: Duration = .seconds(3),
         automaticCheckInterval: Duration = .seconds(86_400),
-        idlePollInterval: Duration = .milliseconds(500)
+        idlePollInterval: Duration = .milliseconds(500),
+        installWaitTimeout: Duration = .seconds(600)
     ) {
         self.service = service
         self.defaults = defaults
@@ -124,6 +128,7 @@ public final class UpdateController {
         self.initialCheckDelay = initialCheckDelay
         self.automaticCheckInterval = automaticCheckInterval
         self.idlePollInterval = idlePollInterval
+        self.installWaitTimeout = installWaitTimeout
         if defaults.object(forKey: Self.automaticUpdatesKey) == nil {
             self.automaticEnabled = true
         } else {
@@ -193,39 +198,77 @@ public final class UpdateController {
         isStarting = true
         defer { isStarting = false }
         if !isOperationActive, manualWorkTask == nil {
-            if let result = await service.readInstallResult() {
-                switch result.outcome {
-                case .success:
-                    if result.version == current {
-                        await service.clearInstallResult()
-                        state = .upToDate(result.version)
-                        showToast(
-                            PGI18n.pick(
-                                "已更新到 v\(result.version)",
-                                "Updated to v\(result.version)"
-                            ),
-                            .success
-                        )
-                    } else {
-                        await service.clearInstallResult()
-                    }
-                case .failure(let failure):
-                    if result.version > current {
-                        blockedVersion = result.version
-                        blockedFailure = failure
-                        state = .failed(.install(failure, result.version))
-                    } else {
-                        await service.clearInstallResult()
-                    }
-                }
-            }
-
+            await consumeInstallResult(current: current)
             await service.discardPreparedUpdate()
         }
         isStarting = false
 
         if isAutoUpdateEnabled {
             startAutomaticScheduler(initialDelay: initialCheckDelay)
+        }
+    }
+
+    /// 读取并应用安装脚本结果；供 `start()` 已执行过的恢复路径在等待结果后消费。
+    /// 无支持版本、流程进行中或无结果时为空操作；结果处理与 `start()` 一致（成功提示并清除，
+    /// 更高版本失败记录阻断版本并呈示失败）。
+    public func applyInstallResultIfAvailable() async {
+        guard installSupport == .supported, let current = currentVersion else { return }
+        guard !isOperationActive, manualWorkTask == nil, !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+        await consumeInstallResult(current: current)
+    }
+
+    /// 读取并应用一次安装结果：成功版本清除并提示，失败版本在高于当前版本时记录阻断。
+    private func consumeInstallResult(current: AppVersion) async {
+        guard let result = await service.readInstallResult() else { return }
+        switch result.outcome {
+        case .success:
+            if result.version == current {
+                await service.clearInstallResult()
+                state = .upToDate(result.version)
+                showToast(
+                    PGI18n.pick(
+                        "已更新到 v\(result.version)",
+                        "Updated to v\(result.version)"
+                    ),
+                    .success
+                )
+            } else {
+                await service.clearInstallResult()
+            }
+        case .failure(let failure):
+            if result.version > current {
+                blockedVersion = result.version
+                blockedFailure = failure
+                state = .failed(.install(failure, result.version))
+            } else {
+                await service.clearInstallResult()
+            }
+        }
+    }
+
+    /// 等待安装辅助脚本写回目标版本的安装结果；出现有效结果或超时即返回，不清除结果。
+    /// - Parameters:
+    ///   - version: 期望匹配的更新版本。
+    ///   - timeout: 最长等待时间，默认 2 秒。
+    public func waitForInstallResult(of version: AppVersion, timeout: Duration = .seconds(2)) async {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            if Task.isCancelled {
+                return
+            }
+            if let result = await service.readInstallResult(), result.version == version {
+                return
+            }
+            if ContinuousClock.now >= deadline {
+                return
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
         }
     }
 
@@ -236,10 +279,13 @@ public final class UpdateController {
     /// 等待安装闸门期间会挂起，直到空闲、安装失败或被取消。当前不忙且支持更新时才执行。
     public func checkForUpdates() async {
         guard installSupport == .supported, canCheckForUpdates else { return }
+        guard !isOperationActive, manualWorkTask == nil else { return }
         await service.clearInstallResult()
+        // clearInstallResult 挂起期间可能有并发检查进入，必须再次校验防重入。
+        guard installSupport == .supported, canCheckForUpdates else { return }
+        guard !isOperationActive, manualWorkTask == nil else { return }
         blockedVersion = nil
         blockedFailure = nil
-        guard !isOperationActive, manualWorkTask == nil else { return }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performCheck(automatic: false)
@@ -365,7 +411,14 @@ public final class UpdateController {
             // 忙碌时逐步退避（上限 30 秒）避免长期 2 Hz 唤醒；当前启动状态无法安装则立即放弃。
             var pollCount = 0
             var pollDelay = idlePollInterval
+            let waitDeadline = ContinuousClock.now + installWaitTimeout
             installLoop: while true {
+                guard ContinuousClock.now < waitDeadline else {
+                    await releaseInstallGateIfNeeded()
+                    await service.discardPreparedUpdate()
+                    state = .idle
+                    return
+                }
                 let availability = await canInstallNow()
                 if case .available(let lease) = availability {
                     // 闸门返回租约后立即记录所有权；即使任务此时已取消，catch 也能归还准入。
@@ -413,11 +466,15 @@ public final class UpdateController {
         } catch let error as AppUpdateError {
             await releaseInstallGateIfNeeded()
             await service.discardPreparedUpdate()
-            state = .failed(.service(error))
+            state = Task.isCancelled ? .idle : .failed(.service(error))
         } catch {
             await releaseInstallGateIfNeeded()
             await service.discardPreparedUpdate()
-            state = .failed(.service(.io(String(describing: error))))
+            state = Task.isCancelled ? .idle : .failed(.service(.io(String(describing: error))))
         }
+    }
+
+    deinit {
+        schedulerTask?.cancel()
     }
 }

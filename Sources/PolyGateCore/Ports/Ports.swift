@@ -33,6 +33,14 @@ public protocol AgentRegistry: Sendable {
     func add(_ config: AgentConfig) async throws
     /// 更新已存在的 Agent 配置并持久化；配置不存在、校验失败或写入失败时抛出错误。
     func update(_ config: AgentConfig) async throws
+    /// 原子切换指定 Agent 的启用状态并持久化，避免以渲染快照覆盖期间发生的其他字段修改。
+    /// - Parameters:
+    ///   - id: 目标 Agent id。
+    ///   - enabled: 新的启用状态。
+    /// - Returns: 更新后的 Agent 配置。
+    /// - Throws: Agent 不存在、校验失败或写入失败时抛出 `AgentRegistryError`。
+    @discardableResult
+    func setEnabled(id: String, enabled: Bool) async throws -> AgentConfig
     /// 删除指定 id 的 Agent 配置并持久化；配置不存在或写入失败时抛出错误。
     func remove(id: String) async throws
     /// 从磁盘重新读取 Agent 配置；内容与内存配置不同时更新并返回 true，否则返回 false。
@@ -280,14 +288,20 @@ public actor GatewayEndpoint: GatewayEndpointControlling {
         self.path = path.hasPrefix("/") ? path : "/" + path
     }
 
-    /// 按主机、端口与路径拼出 MCP URL；供实例与 UI 展示层复用同一构造规则。
+    /// 按主机、端口与路径拼出 MCP URL；端口非正数或主机为空时返回 `nil`，供实例与 UI 展示层复用同一构造规则。
+    /// 主机含 `:`（IPv6）且未加方括号时自动补齐方括号。
     public nonisolated static func urlString(
         port: Int,
         host: String = GatewayEndpoint.defaultHost,
         path: String = GatewayEndpoint.defaultPath
-    ) -> String {
+    ) -> String? {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard port > 0, !trimmedHost.isEmpty else { return nil }
         let normalizedPath = path.hasPrefix("/") ? path : "/" + path
-        return "http://\(host):\(port)\(normalizedPath)"
+        let normalizedHost = trimmedHost.contains(":") && !trimmedHost.hasPrefix("[")
+            ? "[\(trimmedHost)]"
+            : trimmedHost
+        return "http://\(normalizedHost):\(port)\(normalizedPath)"
     }
 
     /// 记录实际监听端口；非正数等同清除（视为未启动）。

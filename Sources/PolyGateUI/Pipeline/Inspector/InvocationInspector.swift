@@ -169,7 +169,7 @@ struct InvocationInspector: View {
                         .lineLimit(1)
                         .contentTransition(.opacity)
                         .animation(PGMotion.fade, value: snapshot.targetAgentID)
-                    Text("path [\(snapshot.path.map { model.agentName($0) }.joined(separator: " → "))]")
+                    Text(PGI18n.t("path [\(snapshot.path.map { model.agentName($0) }.joined(separator: " → "))]"))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(PGTheme.muted)
                         .lineLimit(2)
@@ -184,7 +184,7 @@ struct InvocationInspector: View {
 
     private func metaBadges(_ snapshot: InvocationSnapshot) -> some View {
         let observed = model.observedInfo(for: snapshot.targetAgentID)
-        return HStack(spacing: 6) {
+        return PGFlowLayout(spacing: 6) {
             StatusBadge(state: snapshot.state)
             PGKeyValuePill(text: PGI18n.t("深度 \(snapshot.path.count)/\(model.limits.maxDepth)"))
             durationBadge(snapshot)
@@ -194,8 +194,8 @@ struct InvocationInspector: View {
             } else if observed != nil {
                 PGBadge(text: PGI18n.t("leaf_agent"), tone: .cyan)
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
     }
@@ -314,7 +314,8 @@ struct InvocationInspector: View {
     // MARK: - Error
 
     private func errorBox(_ error: GatewayError) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let safe = SensitiveText.redacted(error)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
                 Text(error.code.rawValue)
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -328,12 +329,12 @@ struct InvocationInspector: View {
                     .foregroundStyle(PGTheme.danger)
                 Spacer(minLength: 0)
             }
-            Text(PGI18n.t(error.message))
+            Text(PGI18n.t(safe.message))
                 .font(.system(size: 11.5))
                 .foregroundStyle(PGTheme.softCaption)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            if let stderrTail = error.stderrTail, !stderrTail.isEmpty {
+            if let stderrTail = safe.stderrTail, !stderrTail.isEmpty {
                 Text(stderrTail)
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(PGTheme.softCaption)
@@ -357,7 +358,7 @@ struct InvocationInspector: View {
     // MARK: - Actions
 
     private func actionsRow(_ snapshot: InvocationSnapshot) -> some View {
-        HStack(spacing: 6) {
+        PGFlowLayout(spacing: 6) {
             if scope == .inspector {
                 Button {
                     model.openFocus(snapshot.id)
@@ -381,8 +382,8 @@ struct InvocationInspector: View {
                 Label(PGI18n.t("copy_id"), systemImage: "doc.on.doc")
             }
             .buttonStyle(PGSoftButtonStyle(compact: true))
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.bottom, 9)
     }
@@ -401,6 +402,7 @@ struct InvocationInspector: View {
             tabButton(.context, badge: contextPct, binding: tabBinding)
         }
         .padding(3)
+        .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(PGTheme.neutralSoft)
@@ -410,8 +412,10 @@ struct InvocationInspector: View {
     }
 
     private func contextPercentText(_ snapshot: InvocationSnapshot) -> String {
-        guard let usage = model.contextUsage(for: snapshot.id), usage.size > 0 else { return "—" }
-        return "\(Int((usage.fraction * 100).rounded()))%"
+        guard let usage = model.contextUsage(for: snapshot.id), let fraction = usage.fraction else {
+            return "—"
+        }
+        return "\(Int((fraction * 100).rounded()))%"
     }
 
     private func tabButton(_ tab: InspectorTab, badge: String, binding: Binding<InspectorTab>) -> some View {
@@ -424,13 +428,17 @@ struct InvocationInspector: View {
             HStack(spacing: 4) {
                 Text(tab.title)
                     .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Text(badge)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(selected ? PGTheme.accent : PGTheme.faint)
                     .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(selected ? PGTheme.ink : PGTheme.muted)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 6)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
             .background {
@@ -443,6 +451,7 @@ struct InvocationInspector: View {
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
         .animation(PGMotion.quick, value: selected)
     }
 

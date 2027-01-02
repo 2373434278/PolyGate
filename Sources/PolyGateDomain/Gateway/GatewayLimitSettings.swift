@@ -92,6 +92,24 @@ public struct GatewayLimitSettings: Codable, Sendable, Equatable {
             throw validationError
         }
     }
+
+    /// 将全部限额钳制到各自允许范围内；用于绕过持久化校验直接构造运行时限额的入口。
+    /// - Returns: 每个字段都落在对应 `*Range` 内的新限额配置。
+    public func clampedToValidRanges() -> GatewayLimitSettings {
+        GatewayLimitSettings(
+            maxConcurrent: Self.clamp(maxConcurrent, to: Self.maxConcurrentRange),
+            maxDepth: Self.clamp(maxDepth, to: Self.maxDepthRange),
+            invocationTimeoutSeconds: Self.clamp(invocationTimeoutSeconds, to: Self.timeoutSecondsRange),
+            permissionTimeoutSeconds: Self.clamp(permissionTimeoutSeconds, to: Self.timeoutSecondsRange),
+            maxPromptBytes: Self.clamp(maxPromptBytes, to: Self.maxPromptBytesRange),
+            maxOutputCharacters: Self.clamp(maxOutputCharacters, to: Self.maxOutputCharactersRange)
+        )
+    }
+
+    /// 将数值钳制到闭区间范围。
+    private static func clamp(_ value: Int, to range: ClosedRange<Int>) -> Int {
+        min(max(value, range.lowerBound), range.upperBound)
+    }
 }
 
 /// 可调网关限额校验失败原因。
@@ -103,20 +121,26 @@ public enum GatewayLimitSettingsValidationError: Error, LocalizedError, Equatabl
     case maxPromptBytesOutOfRange(Int)
     case maxOutputCharactersOutOfRange(Int)
 
+    /// 本地化错误描述；范围取自对应 `*Range` 常量，字段名使用 `config.json` 中的实际键名。
     public var errorDescription: String? {
         switch self {
         case .maxConcurrentOutOfRange(let value):
-            return "maxConcurrent 必须在 1–256 之间（当前 \(value)）"
+            return "maxConcurrent 必须在 \(Self.rangeText(GatewayLimitSettings.maxConcurrentRange)) 之间（当前 \(value)）"
         case .maxDepthOutOfRange(let value):
-            return "maxDepth 必须在 1–32 之间（当前 \(value)）"
+            return "maxDepth 必须在 \(Self.rangeText(GatewayLimitSettings.maxDepthRange)) 之间（当前 \(value)）"
         case .invocationTimeoutOutOfRange(let value):
-            return "invocationTimeout 必须在 1–86400 秒之间（当前 \(value)）"
+            return "invocationTimeoutSeconds 必须在 \(Self.rangeText(GatewayLimitSettings.timeoutSecondsRange)) 秒之间（当前 \(value)）"
         case .permissionTimeoutOutOfRange(let value):
-            return "permissionTimeout 必须在 1–86400 秒之间（当前 \(value)）"
+            return "permissionTimeoutSeconds 必须在 \(Self.rangeText(GatewayLimitSettings.timeoutSecondsRange)) 秒之间（当前 \(value)）"
         case .maxPromptBytesOutOfRange(let value):
-            return "maxPromptBytes 必须在 1024–16777216 字节之间（当前 \(value)）"
+            return "maxPromptBytes 必须在 \(Self.rangeText(GatewayLimitSettings.maxPromptBytesRange)) 字节之间（当前 \(value)）"
         case .maxOutputCharactersOutOfRange(let value):
-            return "maxOutputCharacters 必须在 1000–10000000 字符之间（当前 \(value)）"
+            return "maxOutputCharacters 必须在 \(Self.rangeText(GatewayLimitSettings.maxOutputCharactersRange)) 字符之间（当前 \(value)）"
         }
+    }
+
+    /// 将范围渲染为 `下界–上界` 文本。
+    private static func rangeText(_ range: ClosedRange<Int>) -> String {
+        "\(range.lowerBound)–\(range.upperBound)"
     }
 }

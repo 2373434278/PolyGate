@@ -158,96 +158,29 @@ extension InvocationCoordinator {
         case .agentDefault:
             await publishTimeline(id, kind: .lifecycle, text: "权限模式：沿用 Agent 默认（未切换）", isLocalizable: true)
         case .manual where InvocationFormatting.requiresManualPermissionApproval(for: withSession.target):
-            guard let approvalConfigurable = session as? any ApprovalModeConfigurable else {
-                await failInvocation(
-                    invocationID: id,
-                    error: GatewayError(code: .permissionModeUnavailable, message: "目标 Agent 不支持手动权限审批模式")
-                )
-                return
-            }
-            let modeID: String
-            do {
-                guard let appliedModeID = try await approvalConfigurable.applyApprovalMode(sessionID: sessionID, selection: .manual),
-                      !appliedModeID.isEmpty else {
-                    throw GatewayError(
-                        code: .permissionModeUnavailable,
-                        message: "目标 Agent 未返回手动权限审批模式"
-                    )
-                }
-                modeID = appliedModeID
-            } catch let error as GatewayError {
-                let modeError: GatewayError
-                if error.code == .permissionModeUnavailable {
-                    modeError = error
-                } else {
-                    modeError = GatewayError(
-                        code: .permissionModeUnavailable,
-                        message: "切换手动权限审批模式失败：\(error.message)",
-                        stderrTail: error.stderrTail
-                    )
-                }
-                await failInvocation(invocationID: id, error: modeError)
-                return
-            } catch {
-                await failInvocation(
-                    invocationID: id,
-                    error: GatewayError(
-                        code: .permissionModeUnavailable,
-                        message: "切换手动权限审批模式失败：\(error.localizedDescription)"
-                    )
-                )
-                return
-            }
+            guard let modeID = await applyApprovalMode(
+                session: session,
+                sessionID: sessionID,
+                selection: .manual,
+                unsupportedMessage: "目标 Agent 不支持手动权限审批模式",
+                missingMessage: "目标 Agent 未返回手动权限审批模式",
+                failurePrefix: "切换手动权限审批模式失败：",
+                invocationID: id
+            ) else { return }
             guard isActiveInvocation(id) else { return }
             markInvocationActivity(id)
             await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（手动审批）", isLocalizable: true)
             guard isActiveInvocation(id) else { return }
         case .mode(let requestedModeID):
-            guard let approvalConfigurable = session as? any ApprovalModeConfigurable else {
-                await failInvocation(
-                    invocationID: id,
-                    error: GatewayError(
-                        code: .permissionModeUnavailable,
-                        message: "目标 Agent 不支持切换审批模式：\(requestedModeID)"
-                    )
-                )
-                return
-            }
-            let modeID: String
-            do {
-                guard let appliedModeID = try await approvalConfigurable.applyApprovalMode(
-                    sessionID: sessionID,
-                    selection: .mode(requestedModeID)
-                ), !appliedModeID.isEmpty else {
-                    throw GatewayError(
-                        code: .permissionModeUnavailable,
-                        message: "切换审批模式失败：目标 Agent 未返回生效的模式"
-                    )
-                }
-                modeID = appliedModeID
-            } catch let error as GatewayError {
-                let modeError: GatewayError
-                if error.code == .permissionModeUnavailable {
-                    modeError = error
-                } else {
-                    modeError = GatewayError(
-                        code: .permissionModeUnavailable,
-                        message: "切换审批模式失败：\(error.message)",
-                        stderrTail: error.stderrTail
-                    )
-                }
-                await failInvocation(invocationID: id, error: modeError)
-                return
-            } catch {
-                await failInvocation(
-                    invocationID: id,
-                    error: GatewayError(
-                        code: .permissionModeUnavailable,
-                        message: "切换审批模式失败：\(error.localizedDescription)"
-                    )
-                )
-                return
-            }
+            guard let modeID = await applyApprovalMode(
+                session: session,
+                sessionID: sessionID,
+                selection: .mode(requestedModeID),
+                unsupportedMessage: "目标 Agent 不支持切换审批模式：\(requestedModeID)",
+                missingMessage: "切换审批模式失败：目标 Agent 未返回生效的模式",
+                failurePrefix: "切换审批模式失败：",
+                invocationID: id
+            ) else { return }
             guard isActiveInvocation(id) else { return }
             markInvocationActivity(id)
             await publishTimeline(id, kind: .lifecycle, text: "权限模式：mode = \(modeID)（自定义）", isLocalizable: true)
@@ -560,6 +493,13 @@ extension InvocationCoordinator {
                 diffNew: payload.diffNew,
                 locations: payload.locations
             )
+            if existing == nil {
+                state.toolItemOrder.append(toolID)
+                if state.toolItemOrder.count > InvocationStreamRetention.maxToolItems {
+                    let evicted = state.toolItemOrder.removeFirst()
+                    state.toolItems.removeValue(forKey: evicted)
+                }
+            }
             state.toolItems[toolID] = detail
             state.currentMessageItemID = nil
             state.currentMessageThread = nil
@@ -600,29 +540,47 @@ extension InvocationCoordinator {
             )
         case .contextUsage(let used, let size, let model, let costAmount, let currency):
             guard case .root = owner else { return }
+            let usage = ContextUsageSnapshot(
+                used: used,
+                size: size,
+                model: model,
+                costAmount: costAmount,
+                currency: currency
+            )
+            if var inv = active[id] {
+                inv.contextUsage = usage
+                active[id] = inv
+            }
             await events.publish(.contextUsage(
                 invocationID: id,
-                usage: ContextUsageSnapshot(
-                    used: used,
-                    size: size,
-                    model: model,
-                    costAmount: costAmount,
-                    currency: currency
-                )
+                usage: usage
             ))
             if let model, !model.isEmpty, let agentID = active[id]?.target.id {
-                let info = AgentObservedInfo(currentModel: model)
-                observedByAgent[agentID] = (observedByAgent[agentID] ?? AgentObservedInfo()).merging(info)
-                await events.publish(.agentObserved(agentID: agentID, info: info))
+                // contextUsage 的模型只是随用量的附带上报，不携带真实观测时间：
+                // 沿用已有观测时间（或最旧时间），避免其处理时间晚于随后到达的 `.observed` 而误判后者陈旧。
+                let info = AgentObservedInfo(
+                    currentModel: model,
+                    updatedAt: observedByAgent[agentID]?.updatedAt ?? .distantPast
+                )
+                let merged = (observedByAgent[agentID] ?? AgentObservedInfo()).merging(info)
+                observedByAgent[agentID] = merged
+                if var inv = active[id] {
+                    inv.observedInfo = (inv.observedInfo ?? AgentObservedInfo()).merging(info)
+                    active[id] = inv
+                }
+                await events.publish(.agentObserved(agentID: agentID, info: merged))
                 await applyDefaultObservedModel(model, invocationID: id)
             }
         case .observed(let info):
             guard case .root = owner else { return }
             guard let agentID = active[id]?.target.id else { return }
-            let merged = (active[id]?.observedInfo ?? AgentObservedInfo()).merging(info)
-            active[id]?.observedInfo = merged
-            observedByAgent[agentID] = (observedByAgent[agentID] ?? AgentObservedInfo()).merging(info)
-            await events.publish(.agentObserved(agentID: agentID, info: info))
+            let merged = (observedByAgent[agentID] ?? AgentObservedInfo()).merging(info)
+            observedByAgent[agentID] = merged
+            if var inv = active[id] {
+                inv.observedInfo = (inv.observedInfo ?? AgentObservedInfo()).merging(info)
+                active[id] = inv
+            }
+            await events.publish(.agentObserved(agentID: agentID, info: merged))
             if let model = merged.currentModel, !model.isEmpty {
                 await applyDefaultObservedModel(model, invocationID: id)
             }
@@ -774,23 +732,80 @@ extension InvocationCoordinator {
             isLocalizable: isLocalizable
         )))
     }
+
+    /// 切换审批模式并归一化错误：不支持、未返回或切换失败统一为 `.permissionModeUnavailable` 并结束调用。
+    /// - Returns: 生效的模式 id；失败时返回 `nil`（调用已进入失败收尾）。
+    private func applyApprovalMode(
+        session: any AgentSession,
+        sessionID: String,
+        selection: ApprovalMode,
+        unsupportedMessage: String,
+        missingMessage: String,
+        failurePrefix: String,
+        invocationID id: String
+    ) async -> String? {
+        guard let approvalConfigurable = session as? any ApprovalModeConfigurable else {
+            await failInvocation(
+                invocationID: id,
+                error: GatewayError(code: .permissionModeUnavailable, message: unsupportedMessage)
+            )
+            return nil
+        }
+        do {
+            guard let appliedModeID = try await approvalConfigurable.applyApprovalMode(
+                sessionID: sessionID,
+                selection: selection
+            ), !appliedModeID.isEmpty else {
+                throw GatewayError(code: .permissionModeUnavailable, message: missingMessage)
+            }
+            return appliedModeID
+        } catch let error as GatewayError {
+            if error.code == .permissionModeUnavailable {
+                await failInvocation(invocationID: id, error: error)
+            } else {
+                await failInvocation(
+                    invocationID: id,
+                    error: GatewayError(
+                        code: .permissionModeUnavailable,
+                        message: "\(failurePrefix)\(error.message)",
+                        stderrTail: error.stderrTail
+                    )
+                )
+            }
+            return nil
+        } catch {
+            await failInvocation(
+                invocationID: id,
+                error: GatewayError(
+                    code: .permissionModeUnavailable,
+                    message: "\(failurePrefix)\(error.localizedDescription)"
+                )
+            )
+            return nil
+        }
+    }
 }
 
 /// 有界等待：事件消费任务或超时先到者唤醒调用方；用于避免 prompt 返回后事件流不终止导致调用永久挂起。
 private actor DrainWaiter {
     private var continuation: CheckedContinuation<Bool, Never>?
     private var finished = false
+    /// 等待事件消费任务结束的排空任务；超时或提前结束时取消。
+    private var drainTask: Task<Void, Never>?
+    /// 超时睡眠任务；排空完成后取消。
+    private var timeoutTask: Task<Void, Never>?
 
     func wait(for task: Task<Void, Never>, timeout: Duration) async -> Bool {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
-            Task {
+            self.drainTask = Task {
                 await task.value
                 self.finish(true)
             }
-            Task {
+            self.timeoutTask = Task {
                 do {
                     try await Task.sleep(for: timeout)
+                    task.cancel()
                     self.finish(false)
                 } catch {
                     // 等待被取消时视为未排空，由调用方取消事件消费任务。
@@ -803,6 +818,15 @@ private actor DrainWaiter {
     private func finish(_ drained: Bool) {
         guard !finished else { return }
         finished = true
+        let drain = drainTask
+        let timeout = timeoutTask
+        drainTask = nil
+        timeoutTask = nil
+        if drained {
+            timeout?.cancel()
+        } else {
+            drain?.cancel()
+        }
         continuation?.resume(returning: drained)
         continuation = nil
     }

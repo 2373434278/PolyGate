@@ -57,8 +57,10 @@ public enum UpdateInstallFailure: String, Sendable, Equatable {
     case backupFailed = "backup-failed"
     /// 无法把新应用替换到目标位置。
     case replaceFailed = "replace-failed"
-    /// 无法自动启动更新后的应用。
+    /// 无法自动启动更新后的应用（`open` 失败或 30 秒内未观察到新进程）。
     case launchFailed = "launch-failed"
+    /// 新应用已启动但未在超时内确认启动成功，或启动后异常退出。
+    case startupFailed = "startup-failed"
     /// 结果文件中的未知失败代码。
     case unknown
 }
@@ -127,4 +129,10 @@ public protocol AppUpdateServicing: Sendable {
     func clearInstallResult() async
     /// 丢弃任何尚未完成的暂存下载/解压内容。
     func discardPreparedUpdate() async
+}
+
+/// 更新后启动确认端口：仅当进程由更新安装脚本启动且版本匹配时写入确认标记。
+public protocol UpdateStartupConfirmationWriting: Sendable {
+    /// 写入确认标记并返回被确认的版本；非更新启动返回 nil；路径非法或版本不匹配抛出错误。
+    func confirmIfRequested() throws -> AppVersion?
 }

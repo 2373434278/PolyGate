@@ -5,24 +5,27 @@ import PolyGateDomain
 enum InvocationFormatting {
     /// 将探测阶段错误规范化为 `GatewayError`：保留已有网关错误，取消转为 `cancelled`，其余转为 `agentError`。
     static func probeError(_ error: Error) -> GatewayError {
-        if let gateway = error as? GatewayError {
-            return gateway
-        }
-        if error is CancellationError {
-            return GatewayError(code: .cancelled, message: "调用已取消")
-        }
-        return GatewayError(code: .agentError, message: "探测模型失败：\(error.localizedDescription)")
+        normalize(error, defaultCode: .agentError, messagePrefix: "探测模型失败：")
     }
 
     /// 将调用阶段错误规范化为 `GatewayError`：保留已有网关错误，取消转为 `cancelled`，其余转为 `targetExited`。
     static func mapError(_ error: Error) -> GatewayError {
+        normalize(error, defaultCode: .targetExited, messagePrefix: "目标 Agent 异常结束：")
+    }
+
+    /// 统一的错误规范化：保留已有网关错误，取消转为 `cancelled`，其余使用给定错误码与消息前缀包装。
+    private static func normalize(
+        _ error: Error,
+        defaultCode: GatewayErrorCode,
+        messagePrefix: String
+    ) -> GatewayError {
         if let gateway = error as? GatewayError {
             return gateway
         }
         if error is CancellationError {
             return GatewayError(code: .cancelled, message: "调用已取消")
         }
-        return GatewayError(code: .targetExited, message: "目标 Agent 异常结束：\(error.localizedDescription)")
+        return GatewayError(code: defaultCode, message: "\(messagePrefix)\(error.localizedDescription)")
     }
 
     /// 判断 Agent 是否在策略表中声明支持强制切换手动权限审批模式。

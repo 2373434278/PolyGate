@@ -6,8 +6,8 @@ import Observation
 @MainActor
 @Observable
 final class LibraryOnlineSyncController {
-    /// 同步索引中（同步按钮置灰并显示进度）。
-    var syncing = false
+    /// 同步索引中（同步按钮置灰并显示进度）；仅由 `sync(...)` 自身维护。
+    private(set) var syncing = false
     /// 上次成功联网同步的时间；nil 表示本次启动后尚未同步。
     private(set) var lastSyncAt: Date?
 
@@ -33,8 +33,9 @@ final class LibraryOnlineSyncController {
         let result = await fetcher.fetchLatestReleases(for: snapshot.map(\.libraryOnlineItem))
         if Task.isCancelled { return nil }
         let knownIDs = Set(snapshot.map(\.id))
-        let failedIDs = snapshot.map(\.id).filter { result.failedIDs.contains($0) }
-        let releases = result.releases.filter { knownIDs.contains($0.key) && !failedIDs.contains($0.key) }
+        let failedIDSet = Set(result.failedIDs)
+        let failedIDs = snapshot.map(\.id).filter { failedIDSet.contains($0) }
+        let releases = result.releases.filter { knownIDs.contains($0.key) && !failedIDSet.contains($0.key) }
         let updatedIDs = applyReleases(releases)
         let succeededCount = releases.count
 

@@ -30,6 +30,8 @@ extension AppModel {
     /// 清除管道中所有已结束的调用。
     public func clearFinished() async {
         guard let runtime else { return }
-        _ = await runtime.coordinator.clearFinished()
+        let removed = await runtime.coordinator.clearFinished()
+        guard !removed.isEmpty else { return }
+        countedTerminalIDs.subtract(removed)
     }
 }

@@ -12,7 +12,8 @@ public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigu
     static let eventBufferLimit = 1024
     /// 会话向外发布的事件流，包含更新、权限请求与（未注册处理器时的）协议帧。
     public nonisolated let events: AsyncStream<AgentSessionEvent>
-    /// `events` 的底层 continuation；由 actor 隔离串行调用，`finish()` 最多执行一次。
+    /// `events` 的底层 continuation；`AsyncStream.Continuation` 本身线程安全，`yield` 可在任意上下文调用；
+    /// `finish()` 仅通过 actor 隔离的 `finishEventsIfNeeded()` 调用，保证最多执行一次。
     nonisolated let continuation: AsyncStream<AgentSessionEvent>.Continuation
     /// 已注册的协议帧处理器；设置后协议帧不再进入 `events` 流，而是按产生顺序串行回调。
     var protocolFrameHandler: (@Sendable (ProtocolFrame) async -> Void)?
@@ -30,6 +31,8 @@ public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigu
     let invocationID: String
     let limits: GatewayLimits
     let loginPath: String
+    /// 托管插件解析出的启动计划；nil 表示直接使用 `config.command`/`arguments`。
+    let launchPlan: AgentLaunchPlan?
     let logger: Logger
 
     /// 当前 ACP 子进程；启动失败或尚未启动时为 `nil`。
@@ -64,8 +67,6 @@ public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigu
     var stdoutFramer: ACPFramingBuffer
     /// 仅保留最近 `limits.stderrRingBytes` 字节的 stderr 环形缓冲，用于错误附带的尾部诊断。
     var stderrRing: ACPStderrTailBuffer
-    /// ACP `session/new` 成功后返回并保存的会话 id。
-    var currentSessionID: String?
     /// 已从 initialize/session/new/配置更新中解析出的 Agent 能力与模型快照。
     var observedInfo: AgentObservedInfo?
     /// 下一个 JSON-RPC 请求 id；从 1 开始单调递增。
@@ -78,10 +79,16 @@ public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigu
     var subagentOwnership = ACPSubagentOwnership()
     /// stdout/stderr 后台读取任务；保留引用以避免被提前释放，并便于生命周期管理。
     var readerTasks: [Task<Void, Never>] = []
+    /// stdout 读端句柄；保留至会话终态，避免 detached 读取任务仍在阻塞时描述符被提前关闭或复用。
+    var stdoutReaderHandle: FileHandle?
+    /// stderr 读端句柄；保留至会话终态，避免 detached 读取任务仍在阻塞时描述符被提前关闭或复用。
+    var stderrReaderHandle: FileHandle?
     /// `events` 流是否已 `finish()`；保证事件流只结束一次。
     var eventsFinished = false
     /// 进程已退出但 stdout 尚未 EOF 时的兜底收尾任务（800ms）。
     var exitFallbackTask: Task<Void, Never>?
+    /// 可靠事件重试任务：事件流缓冲已满时重试投递；会话收尾时统一取消。
+    var droppedEventRetryTasks: [UUID: Task<Void, Never>] = [:]
 
     /// 创建会话对象（仅供 `ACPAgentSessionFactory` 使用）；此时不启动子进程，需随后调用 `start()`。
     /// - Parameters:
@@ -95,7 +102,8 @@ public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigu
         cwd: String,
         invocationID: String,
         limits: GatewayLimits,
-        loginPath: String
+        loginPath: String,
+        launchPlan: AgentLaunchPlan? = nil
     ) {
         self.config = config
         self.permissionModePolicy = PermissionModePolicy.policy(for: config)
@@ -103,6 +111,7 @@ public actor ACPAgentSession: AgentSession, ProtocolFrameReporting, ModelConfigu
         self.invocationID = invocationID
         self.limits = limits
         self.loginPath = loginPath
+        self.launchPlan = launchPlan
         self.logger = Logger(subsystem: "dev.polygate.app", category: "acp")
         self.stdoutFramer = ACPFramingBuffer(maxLineBytes: limits.maxLineBytes)
         self.stderrRing = ACPStderrTailBuffer(maxBytes: limits.stderrRingBytes)

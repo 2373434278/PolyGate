@@ -13,15 +13,22 @@ struct ToolCallCard: View {
     let linkedChildID: String?
     /// 卡片展开状态绑定，父视图持久化用户覆盖值。
     @Binding var expanded: Bool
-    /// 解析后的 shell 命令文本；初始化时计算一次，避免每次渲染重复解析 JSON 与小写化工具名。
-    private let bashCommand: String?
+    /// 解析后的 shell 命令：`raw` 为真实命令（复制到剪贴板），`display` 可附带 description 注释仅用于展示。
+    private struct BashCommand: Equatable {
+        let raw: String
+        let display: String
+    }
 
     init(model: AppModel, tool: ToolCallDetail, linkedChildID: String?, expanded: Binding<Bool>) {
         self.model = model
         self.tool = tool
         self.linkedChildID = linkedChildID
         self._expanded = expanded
-        self.bashCommand = Self.parseBashCommand(tool)
+    }
+
+    /// 当前可用的解析结果：直接按当前 `tool` 解析一次，避免流式更新时重复解析与额外状态失效。
+    private var bashCommand: BashCommand? {
+        Self.parseBashCommand(tool)
     }
 
     /// 归一化后的工具状态，缺省为 "pending"。
@@ -185,8 +192,9 @@ struct ToolCallCard: View {
         )
     }
 
-    /// 解析 shell 命令：仅 execute/bash/shell 类工具返回，优先提取 JSON 的 command 并附带 description 注释行。
-    private static func parseBashCommand(_ tool: ToolCallDetail) -> String? {
+    /// 解析 shell 命令：仅 execute/bash/shell 类工具返回，优先提取 JSON 的 command；
+    /// `raw` 保持真实命令用于复制，`display` 在 description 非空时前置注释行仅用于展示。
+    private static func parseBashCommand(_ tool: ToolCallDetail) -> BashCommand? {
         guard let raw = tool.rawInput else { return nil }
         let name = tool.name?.lowercased()
         let isShell = tool.kind == "execute" || (name?.contains("bash") == true) || (name?.contains("shell") == true)
@@ -194,17 +202,17 @@ struct ToolCallCard: View {
         if let data = raw.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let command = obj["command"] as? String {
-            var text = command
+            var display = command
             if let desc = obj["description"] as? String, !desc.isEmpty {
-                text = "# \(desc)\n" + command
+                display = "# \(desc)\n" + command
             }
-            return text
+            return BashCommand(raw: command, display: display)
         }
-        return raw
+        return BashCommand(raw: raw, display: raw)
     }
 
-    /// 终端风格命令块，带复制按钮与 shell 语法高亮。
-    private func terminalBlock(_ command: String) -> some View {
+    /// 终端风格命令块，带复制按钮与 shell 语法高亮；展示文本有高度上限，超出时切换为纵向滚动。
+    private func terminalBlock(_ command: BashCommand) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
                 Text(PGI18n.t("terminal"))
@@ -212,7 +220,7 @@ struct ToolCallCard: View {
                     .foregroundStyle(PGTheme.muted)
                 Spacer()
                 Button(PGI18n.t("copy")) {
-                    copyToPasteboard(command)
+                    copyToPasteboard(command.raw)
                     model.showToast(PGI18n.t("command_copied"), kind: .success)
                 }
                 .buttonStyle(.plain)
@@ -222,19 +230,31 @@ struct ToolCallCard: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(PGTheme.codeBackground.opacity(0.92))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HighlightedCodeText(
-                    text: "$ " + command,
-                    language: "shell",
-                    darkSurface: true,
-                    baseColor: PGTheme.codeText
-                )
-                .padding(9)
+            ViewThatFits(in: .vertical) {
+                horizontalCommandScroll(command.display)
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical, showsIndicators: true) {
+                    horizontalCommandScroll(command.display)
+                }
             }
+            .frame(maxHeight: 190)
             .background(PGTheme.codeBackground)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+    }
+
+    /// 横向滚动的 shell 高亮命令文本；在 `ViewThatFits` 未溢出时按内容完整展示。
+    private func horizontalCommandScroll(_ command: String) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HighlightedCodeText(
+                text: "$ " + command,
+                language: "shell",
+                darkSurface: true,
+                baseColor: PGTheme.codeText
+            )
+            .padding(9)
+        }
     }
 
     /// 带小标题的只读代码块（输入/输出）。

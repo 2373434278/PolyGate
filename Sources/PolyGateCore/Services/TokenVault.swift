@@ -11,7 +11,8 @@ public actor TokenVault: TokenVaulting {
 
     private struct ShortLivedEntry: Sendable {
         let context: CallerContext
-        let expiresAt: Date
+        let invocationID: String
+        let expiresAt: ContinuousClock.Instant
     }
 
     private var ingressTokens: Set<String> = []
@@ -30,13 +31,13 @@ public actor TokenVault: TokenVaulting {
 
     // MARK: - 随机 token
 
-    /// 32 随机字节，base64url 无填充。
+    /// 生成随机 token（默认 32 字节，base64url 无填充）；`byteCount` 小于 1 时按 1 字节生成，避免空 token。
     public static func generateToken(byteCount: Int = 32) -> String {
-        precondition(byteCount > 0, "byteCount must be positive")
+        let count = max(1, byteCount)
         var generator = SystemRandomNumberGenerator()
         var bytes = [UInt8]()
-        bytes.reserveCapacity(byteCount)
-        for _ in 0..<byteCount {
+        bytes.reserveCapacity(count)
+        for _ in 0..<count {
             bytes.append(UInt8.random(in: 0...255, using: &generator))
         }
         return base64URL(bytes)
@@ -79,7 +80,8 @@ public actor TokenVault: TokenVaulting {
         )
         shortLived[token] = ShortLivedEntry(
             context: context,
-            expiresAt: Date().addingTimeInterval(shortLivedTTL)
+            invocationID: invocationID,
+            expiresAt: ContinuousClock.now.advanced(by: .seconds(shortLivedTTL))
         )
         tokenByInvocation[invocationID] = token
         // 使用稳定的 invocationID 作为审计记录 id：同一调用重铸时覆盖旧记录，而不是留下幽灵 active 行。
@@ -118,9 +120,11 @@ public actor TokenVault: TokenVaulting {
 
     /// 移除已过期短期 token 并标记对应审计记录撤销。
     private func expire(shortLivedToken token: String) {
-        shortLived.removeValue(forKey: token)
-        guard let invocationID = tokenByInvocation.first(where: { $0.value == token })?.key else { return }
-        tokenByInvocation.removeValue(forKey: invocationID)
+        guard let entry = shortLived.removeValue(forKey: token) else { return }
+        let invocationID = entry.invocationID
+        if tokenByInvocation[invocationID] == token {
+            tokenByInvocation.removeValue(forKey: invocationID)
+        }
         if var record = auditRecords[invocationID], record.revokedAt == nil {
             record.revokedAt = Date()
             auditRecords[invocationID] = record
@@ -129,7 +133,7 @@ public actor TokenVault: TokenVaulting {
 
     /// 惰性清理全部已过期短期 token。
     private func pruneExpiredShortLived() {
-        let now = Date()
+        let now = ContinuousClock.now
         let expired = shortLived.filter { now >= $0.value.expiresAt }.map(\.key)
         for token in expired {
             expire(shortLivedToken: token)
@@ -185,7 +189,7 @@ public actor TokenVault: TokenVaulting {
             return .external
         }
         guard let entry = shortLived[trimmed] else { return nil }
-        guard Date() < entry.expiresAt else {
+        guard ContinuousClock.now < entry.expiresAt else {
             expire(shortLivedToken: trimmed)
             return nil
         }

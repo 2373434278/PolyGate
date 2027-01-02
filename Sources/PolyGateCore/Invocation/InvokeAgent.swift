@@ -260,6 +260,9 @@ struct ExecuteInvocationHandler: InvocationChainHandler {
             approvalMode: context.command.approvalMode,
             ticket: context.ticket
         )
+        if Task.isCancelled {
+            throw GatewayError(code: .cancelled, message: "调用已被取消")
+        }
         let invocationID = try await coordinator.start(request)
         await context.onStarted(invocationID)
         return try await withTaskCancellationHandler {
@@ -489,9 +492,12 @@ public struct InvokeAgent: Sendable {
             return failure(step: 1, code: .recursionRejected, message: error.localizedDescription)
         }
 
-        // 3. ConcurrencyGate（单次原子读取 active + reserved）
+        // 3. ConcurrencyGate（单次原子读取 active + reserved + 准入闸门状态）
         let usage = await coordinator.concurrencyUsage()
         do {
+            if usage.admissionBlocked {
+                throw GatewayError(code: .busy, message: "运行时正在切换，请稍后重试")
+            }
             try ConcurrencyPolicy.validate(
                 active: usage.active,
                 reserved: usage.reserved,

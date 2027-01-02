@@ -27,7 +27,11 @@ final class PrototypeFeatureModelTests: XCTestCase {
         XCTAssertEqual(model.sessionItems(for: id).count, 1, "同 id 的 sessionItem 应 upsert 而不新增")
         XCTAssertEqual(model.sessionItems(for: id).first?.text, "hello world")
         XCTAssertEqual(model.contextUsage(for: id)?.used, 500)
-        XCTAssertEqual(model.contextUsage(for: id)?.fraction ?? 0, 0.5, accuracy: 0.0001)
+        if let fraction = model.contextUsage(for: id)?.fraction {
+            XCTAssertEqual(fraction, 0.5, accuracy: 0.0001)
+        } else {
+            XCTFail("上下文占用比例缺失")
+        }
         XCTAssertEqual(model.protocolFrames(for: id).count, 1)
         XCTAssertEqual(model.protocolFrames(for: id).first?.channel, .mcp)
         XCTAssertEqual(model.observedInfo(for: "agent-a")?.supportsHTTPMCP, true)

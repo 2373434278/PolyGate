@@ -51,6 +51,8 @@ public struct LibraryScreen: View {
     let agents: [AgentConfig]
     /// 由父层注入的动作回调。
     let actions: LibraryActions
+    /// 托管运行时与插件市场控制器；未注入时插件市场显示不可用提示。
+    let runtimeController: PluginRuntimeController?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -59,20 +61,29 @@ public struct LibraryScreen: View {
     ///   - store: 资源库状态容器。
     ///   - agents: 当前 Agents 登记列表。
     ///   - actions: 安装 / 同步 / 复制等动作回调。
-    public init(store: LibraryStore, agents: [AgentConfig], actions: LibraryActions) {
+    ///   - runtimeController: 托管运行时与插件市场控制器。
+    public init(
+        store: LibraryStore,
+        agents: [AgentConfig],
+        actions: LibraryActions,
+        runtimeController: PluginRuntimeController? = nil
+    ) {
         self.store = store
         self.agents = agents
         self.actions = actions
+        self.runtimeController = runtimeController
     }
 
     public var body: some View {
-        ZStack(alignment: .trailing) {
-            page
-                .allowsHitTesting(store.sheetItem == nil)
-                .disabled(store.sheetItem != nil)
-                .accessibilityHidden(store.sheetItem != nil)
+        let managedIDs = coveredLibraryItemIDs
+        let sheetItem = store.sheetItem.flatMap { managedIDs.contains($0.id) ? nil : $0 }
+        return ZStack(alignment: .trailing) {
+            page(managedIDs: managedIDs)
+                .allowsHitTesting(sheetItem == nil)
+                .disabled(sheetItem != nil)
+                .accessibilityHidden(sheetItem != nil)
 
-            if let item = store.sheetItem {
+            if let item = sheetItem {
                 LibrarySheetView(
                     item: item,
                     store: store,
@@ -89,18 +100,25 @@ public struct LibraryScreen: View {
         .task {
             await store.detectSystemAgents(force: false)
         }
+        .onChange(of: managedIDs) { _, covered in
+            if let selectedID = store.sheetItemID, covered.contains(selectedID) {
+                actions.closeSheet()
+            }
+        }
     }
 
     // MARK: 页面骨架
 
-    private var page: some View {
-        let counts = store.counts(agents: agents)
-        let items = store.filteredItems(agents: agents)
+    private func page(managedIDs: Set<String>) -> some View {
+        let counts = adjustedCounts(managedIDs: managedIDs)
+        let items = store.category == .plugins
+            ? []
+            : store.filteredItems(agents: agents, excluding: managedIDs)
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
-                hero
-                toolbar(counts: counts)
+                hero(managedIDs: managedIDs)
+                toolbar(counts: counts, managedIDs: managedIDs)
                 results(items: items, counts: counts)
             }
             .padding(.horizontal, 24)
@@ -160,7 +178,7 @@ public struct LibraryScreen: View {
 
     // MARK: 推荐位
 
-    private var hero: some View {
+    private func hero(managedIDs: Set<String>) -> some View {
         HStack(alignment: .center, spacing: 24) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
@@ -192,7 +210,7 @@ public struct LibraryScreen: View {
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.48))
                     .padding(.leading, 2)
-                ForEach(store.heroPicks) { item in
+                ForEach(store.heroPicks.filter { !managedIDs.contains($0.id) }) { item in
                     HeroPickButton(
                         item: item,
                         installed: store.isInstalled(item, agents: agents)
@@ -273,7 +291,7 @@ public struct LibraryScreen: View {
 
     // MARK: 工具栏
 
-    private func toolbar(counts: LibraryCounts) -> some View {
+    private func toolbar(counts: LibraryCounts, managedIDs: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 PGSearchField(placeholder: PGI18n.t("search_agents_mcp_services_capabilities_or_maintainers"), text: $store.query)
@@ -287,14 +305,15 @@ public struct LibraryScreen: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            systemDetectionSummary
+            systemDetectionSummary(managedIDs: managedIDs)
         }
     }
 
     /// 本机 ACP Agent 安装探测结果摘要；探测完成后淡入显示。
     @ViewBuilder
-    private var systemDetectionSummary: some View {
-        let acpTotal = store.catalog.filter { $0.kind == .acp }.count
+    private func systemDetectionSummary(managedIDs: Set<String>) -> some View {
+        let visibleCatalog = store.catalog.filter { !managedIDs.contains($0.id) }
+        let acpTotal = visibleCatalog.filter { $0.kind == .acp }.count
         HStack(spacing: 5) {
             Image(systemName: "desktopcomputer")
                 .font(.system(size: 10.5, weight: .semibold))
@@ -302,8 +321,8 @@ public struct LibraryScreen: View {
                 Text(PGI18n.t("checking_system_agents"))
             } else if let detectedAt = store.lastSystemDetection {
                 Text(PGI18n.pick(
-                    "本机检测：已安装 \(store.installedSystemAgentCount)/\(acpTotal) 个 ACP Agent",
-                    "System check: \(store.installedSystemAgentCount)/\(acpTotal) ACP agents installed"
+                    "本机检测：已安装 \(visibleCatalog.filter { store.systemInstallation(for: $0)?.isSystemInstalled == true }.count)/\(acpTotal) 个 ACP Agent",
+                    "System check: \(visibleCatalog.filter { store.systemInstallation(for: $0)?.isSystemInstalled == true }.count)/\(acpTotal) ACP agents installed"
                 ))
                 Text("·")
                     .foregroundStyle(PGTheme.faint)
@@ -317,50 +336,114 @@ public struct LibraryScreen: View {
         .foregroundStyle(PGTheme.muted)
         .padding(.horizontal, 2)
         .padding(.top, 1)
-        .transition(.opacity)
         .animation(reduceMotion ? nil : PGMotion.quick, value: store.isDetectingSystemAgents)
         .animation(reduceMotion ? nil : PGMotion.quick, value: store.lastSystemDetection)
     }
 
     // MARK: 结果
 
+    /// 由市场插件覆盖的旧 ACP 目录条目：插件 id 与条目 id 相同，或其 npm 分发包出现在安装命令中。
+    private var coveredLibraryItemIDs: Set<String> {
+        guard let runtimeController else { return [] }
+        let plugins = runtimeController.marketplacePlugins
+        guard !plugins.isEmpty else { return [] }
+        var ids = Set(plugins.map(\.id))
+        let packageSet = Set(plugins.map(\.distribution.package).filter { !$0.isEmpty })
+        for item in store.catalog where item.kind == .acp {
+            guard let command = item.installCommand, !command.isEmpty else { continue }
+            let tokens = command.split(whereSeparator: { $0.isWhitespace }).map(Self.packageToken)
+            if !packageSet.isDisjoint(with: tokens) {
+                ids.insert(item.id)
+            }
+        }
+        return ids
+    }
+
+    /// 从安装命令 token 中剥离 `@version` 后缀，得到完整 npm 包名（含 scoped 前缀 `@`）。
+    private static func packageToken(_ token: Substring) -> String {
+        let text = String(token)
+        if text.hasPrefix("@") {
+            let rest = text.dropFirst()
+            if let at = rest.firstIndex(of: "@") {
+                return String(text[..<at])
+            }
+            return text
+        }
+        if let at = text.firstIndex(of: "@") {
+            return String(text[..<at])
+        }
+        return text
+    }
+
+    /// 按被插件覆盖的条目重算 ACP/总数/已接入计数，并合并市场插件数量。
+    private func adjustedCounts(managedIDs: Set<String>) -> LibraryCounts {
+        var counts = store.counts(agents: agents, excluding: managedIDs)
+        counts.plugins = runtimeController?.marketplacePlugins.count ?? 0
+        return counts
+    }
+
     @ViewBuilder
     private func results(items: [LibraryItem], counts: LibraryCounts) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            resultSummary(items: items, counts: counts)
-                .font(.system(size: 11.5))
-                .foregroundStyle(PGTheme.muted)
-                .padding(.horizontal, 2)
-                .padding(.bottom, 0.5)
-
-            if items.isEmpty {
-                emptyState
-                    .transition(.opacity)
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
-                    ForEach(items) { item in
-                        LibraryCardView(
-                            item: item,
-                            installed: store.isInstalled(item, agents: agents),
-                            systemInstallation: store.systemInstallation(for: item),
-                            sourceBuildPhase: store.sourceBuildPhase(for: item),
-                            isDetecting: store.isDetectingSystemAgents,
-                            onOpen: {
-                                store.selectSheet(item.id)
-                            },
-                            onInstall: {
-                                actions.install(item)
-                            },
-                            onCopy: {
-                                actions.copy(item)
-                            }
-                        )
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
-                    }
+            if store.category == .plugins {
+                if let runtimeController {
+                    PluginMarketView(controller: runtimeController, query: store.query)
+                } else {
+                    pluginMarketUnavailable
                 }
-                .animation(reduceMotion ? nil : PGMotion.standard, value: items.map(\.id))
+            } else {
+                resultSummary(items: items, counts: counts)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PGTheme.muted)
+                    .padding(.horizontal, 2)
+                    .padding(.bottom, 0.5)
+
+                if items.isEmpty {
+                    emptyState
+                        .transition(.opacity)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
+                        ForEach(items) { item in
+                            LibraryCardView(
+                                item: item,
+                                installed: store.isInstalled(item, agents: agents),
+                                systemInstallation: store.systemInstallation(for: item),
+                                sourceBuildPhase: store.sourceBuildPhase(for: item),
+                                isDetecting: store.isDetectingSystemAgents,
+                                onOpen: {
+                                    store.selectSheet(item.id)
+                                },
+                                onInstall: {
+                                    actions.install(item)
+                                },
+                                onCopy: {
+                                    actions.copy(item)
+                                }
+                            )
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+                        }
+                    }
+                    .animation(reduceMotion ? nil : PGMotion.standard, value: items.map(\.id))
+                }
             }
         }
+    }
+
+    private var pluginMarketUnavailable: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(PGI18n.source("plugin_market_empty_title"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PGTheme.ink)
+            Text(PGI18n.source("plugin_market_unavailable_desc"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(PGTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(PGTheme.neutralSoft)
+        )
     }
 
     /// 结果计数摘要：无筛选时展示总数与已接入数，有筛选时展示命中数及当前关键词 / 分类。

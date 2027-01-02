@@ -35,6 +35,11 @@ Outputs:
   <output>/PolyGate-<version>-macos-universal.zip
   <output>/PolyGate-<version>-macos-universal.pkg
   <output>/SHA256SUMS.txt
+
+Environment:
+  POLYGATE_CODESIGN_IDENTITY  Code signing identity for the app (default: "-", ad-hoc)
+  POLYGATE_PKG_SIGN_IDENTITY  Installer signing identity passed to productbuild (default: unsigned)
+  POLYGATE_NOTARY_PROFILE     notarytool keychain profile; when set, notarize and staple the app
 EOF
 }
 
@@ -76,9 +81,19 @@ done
 
 [[ "$(uname -s)" == "Darwin" ]] || die "packaging requires macOS (needs lipo, ditto and codesign)"
 
-for tool in swift lipo ditto codesign pkgbuild productbuild pkgutil shasum plutil; do
+for tool in swift lipo ditto codesign pkgbuild productbuild shasum plutil; do
   command -v "$tool" >/dev/null 2>&1 || die "missing required command: $tool"
 done
+
+CODESIGN_IDENTITY="${POLYGATE_CODESIGN_IDENTITY:--}"
+PKG_SIGN_IDENTITY="${POLYGATE_PKG_SIGN_IDENTITY:-}"
+NOTARY_PROFILE="${POLYGATE_NOTARY_PROFILE:-}"
+if [[ -n "$NOTARY_PROFILE" && "$CODESIGN_IDENTITY" == "-" ]]; then
+  die "POLYGATE_NOTARY_PROFILE requires a non-ad-hoc POLYGATE_CODESIGN_IDENTITY."
+fi
+if [[ -n "$NOTARY_PROFILE" && -z "$PKG_SIGN_IDENTITY" ]]; then
+  printf 'Warning: POLYGATE_NOTARY_PROFILE is set but POLYGATE_PKG_SIGN_IDENTITY is empty; the installer package will not be notarized.\n' >&2
+fi
 
 PLIST="$ROOT/Support/Info.plist"
 [[ -f "$PLIST" ]] || die "missing Info.plist: $PLIST"
@@ -89,6 +104,8 @@ DEFAULT_VERSION="$(plutil -extract CFBundleShortVersionString raw "$PLIST")"
 DEFAULT_BUILD="$(plutil -extract CFBundleVersion raw "$PLIST")"
 BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "$PLIST")"
 [[ -n "$BUNDLE_ID" ]] || die "missing CFBundleIdentifier in $PLIST"
+printf '%s' "$BUNDLE_ID" | grep -Eq '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' \
+  || die "invalid CFBundleIdentifier: $BUNDLE_ID (expected a reverse-DNS identifier)"
 VERSION="${VERSION:-$DEFAULT_VERSION}"
 BUILD_NUMBER="${BUILD_NUMBER:-$DEFAULT_BUILD}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist}"
@@ -102,6 +119,10 @@ mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
 cd "$ROOT"
+
+if [[ "$SKIP_BUILD" == true ]]; then
+  printf 'Warning: --skip-build reuses existing release binaries without verifying they match the current source revision.\n' >&2
+fi
 
 if [[ "$SKIP_BUILD" == false ]]; then
   info "Building release binary for arm64 ($ARM_TRIPLE)"
@@ -120,8 +141,19 @@ X86_BINARY="$X86_BIN_DIR/$APP_NAME"
 [[ -x "$X86_BINARY" ]] || die "missing x86_64 release binary: $X86_BINARY"
 
 STAGE="$(mktemp -d "${OUTPUT_DIR}/.package-stage.XXXXXX")"
+OUTPUT_APP="$OUTPUT_DIR/${APP_NAME}.app"
+OLD_APP=""
 cleanup() {
-  rm -rf "$STAGE"
+  local keep_stage=false
+  if [[ -n "$OLD_APP" && ( -e "$OLD_APP" || -L "$OLD_APP" ) && ! -e "$OUTPUT_APP" && ! -L "$OUTPUT_APP" ]]; then
+    if ! mv "$OLD_APP" "$OUTPUT_APP" 2>/dev/null; then
+      printf 'error: could not restore the previous app; it remains at %s\n' "$OLD_APP" >&2
+      keep_stage=true
+    fi
+  fi
+  if [[ "$keep_stage" == false ]]; then
+    rm -rf "$STAGE"
+  fi
 }
 trap cleanup EXIT
 
@@ -143,6 +175,19 @@ case "$ARCHS" in
 esac
 
 info "Copying SwiftPM resource bundles"
+list_resource_bundles() {
+  local dir="$1"
+  local bundle
+  for bundle in "$dir"/*.bundle; do
+    [[ -d "$bundle" ]] || continue
+    basename "$bundle"
+  done | sort
+}
+ARM_BUNDLES="$(list_resource_bundles "$ARM_BIN_DIR")"
+X86_BUNDLES="$(list_resource_bundles "$X86_BIN_DIR")"
+if [[ "$ARM_BUNDLES" != "$X86_BUNDLES" ]]; then
+  die "resource bundles differ between arm64 and x86_64 builds (arm64: [${ARM_BUNDLES//$'\n'/, }]; x86_64: [${X86_BUNDLES//$'\n'/, }])"
+fi
 BUNDLE_COUNT=0
 for bundle in "$ARM_BIN_DIR"/*.bundle; do
   [[ -d "$bundle" ]] || continue
@@ -155,9 +200,38 @@ cp "$PLIST" "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Contents/Info.plist"
 
-info "Ad-hoc signing app bundle"
-codesign --force --deep --sign - "$APP" >/dev/null
+info "Signing app bundle (identity: ${CODESIGN_IDENTITY})"
+if [[ "$CODESIGN_IDENTITY" != "-" && -z "$NOTARY_PROFILE" ]]; then
+  printf 'Warning: the app is signed with a non-ad-hoc identity; notarization requires POLYGATE_NOTARY_PROFILE.\n' >&2
+fi
+for nested in "$APP/Contents/Resources"/*.bundle; do
+  [[ -e "$nested" ]] || continue
+  if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$nested" >/dev/null
+  else
+    codesign --force --sign "$CODESIGN_IDENTITY" "$nested" >/dev/null
+  fi
+done
+if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP" >/dev/null
+else
+  codesign --force --sign "$CODESIGN_IDENTITY" "$APP" >/dev/null
+fi
 codesign --verify --deep --strict "$APP"
+
+if [[ -n "$NOTARY_PROFILE" ]]; then
+  info "Submitting app bundle for notarization"
+  command -v xcrun >/dev/null 2>&1 || die "missing required command: xcrun (required for notarization)"
+  NOTARY_ZIP="$STAGE/${APP_NAME}-notarize.zip"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$NOTARY_ZIP"
+  NOTARY_LOG="$STAGE/notarytool.log"
+  if ! xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait | tee "$NOTARY_LOG"; then
+    die "notarization submission failed."
+  fi
+  grep -q 'status: Accepted' "$NOTARY_LOG" || die "notarization was not accepted."
+  xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+fi
 
 ZIP_NAME="${APP_NAME}-${VERSION}-macos-universal.zip"
 ZIP_PATH="$STAGE/$ZIP_NAME"
@@ -252,25 +326,62 @@ cat > "$DIST_XML" <<EOF
 </installer-gui-script>
 EOF
 
-productbuild \
-  --distribution "$DIST_XML" \
-  --resources "$PKG_RESOURCES" \
-  --package-path "$STAGE" \
-  "$PKG_PATH"
+if [[ "$CODESIGN_IDENTITY" != "-" && -z "$PKG_SIGN_IDENTITY" ]]; then
+  printf 'Warning: POLYGATE_PKG_SIGN_IDENTITY is not set; the installer package will be unsigned.\n' >&2
+fi
+PRODUCTBUILD_ARGS=(
+  --distribution "$DIST_XML"
+  --resources "$PKG_RESOURCES"
+  --package-path "$STAGE"
+)
+if [[ -n "$PKG_SIGN_IDENTITY" ]]; then
+  PRODUCTBUILD_ARGS+=(--sign "$PKG_SIGN_IDENTITY")
+fi
+productbuild "${PRODUCTBUILD_ARGS[@]}" "$PKG_PATH"
 
-rm -rf "$OUTPUT_DIR/$APP_NAME.app" "$OUTPUT_DIR/$ZIP_NAME" "$OUTPUT_DIR/$PKG_NAME" "$OUTPUT_DIR/SHA256SUMS.txt"
-ditto "$APP" "$OUTPUT_DIR/$APP_NAME.app"
-mv "$ZIP_PATH" "$OUTPUT_DIR/$ZIP_NAME"
-mv "$PKG_PATH" "$OUTPUT_DIR/$PKG_NAME"
+if [[ -n "$PKG_SIGN_IDENTITY" && -n "$NOTARY_PROFILE" ]]; then
+  info "Submitting installer package for notarization"
+  command -v xcrun >/dev/null 2>&1 || die "missing required command: xcrun (required for notarization)"
+  NOTARY_PKG_LOG="$STAGE/notarytool-pkg.log"
+  if ! xcrun notarytool submit "$PKG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait | tee "$NOTARY_PKG_LOG"; then
+    die "installer package notarization submission failed."
+  fi
+  grep -q 'status: Accepted' "$NOTARY_PKG_LOG" || die "installer package notarization was not accepted."
+  xcrun stapler staple "$PKG_PATH"
+  xcrun stapler validate "$PKG_PATH"
+fi
+
+info "Publishing artifacts to $OUTPUT_DIR"
+NEW_OUTPUT_APP="$STAGE/install/${APP_NAME}.app"
+mkdir -p "$STAGE/install" "$STAGE/previous"
+ditto "$APP" "$NEW_OUTPUT_APP"
+OLD_APP="$STAGE/previous/${APP_NAME}.app"
+if [[ -e "$OUTPUT_APP" || -L "$OUTPUT_APP" ]]; then
+  mv "$OUTPUT_APP" "$OLD_APP"
+fi
+if ! mv "$NEW_OUTPUT_APP" "$OUTPUT_APP"; then
+  if [[ -e "$OLD_APP" || -L "$OLD_APP" ]]; then
+    if ! mv "$OLD_APP" "$OUTPUT_APP"; then
+      printf 'error: could not restore the previous app; it remains at %s\n' "$OLD_APP" >&2
+    fi
+    die "could not install ${OUTPUT_APP}."
+  fi
+  die "could not install ${OUTPUT_APP}."
+fi
+rm -rf "$OLD_APP"
+OLD_APP=""
+mv -f "$ZIP_PATH" "$OUTPUT_DIR/$ZIP_NAME"
+mv -f "$PKG_PATH" "$OUTPUT_DIR/$PKG_NAME"
 (
   cd "$OUTPUT_DIR"
-  shasum -a 256 "$ZIP_NAME" "$PKG_NAME" > SHA256SUMS.txt
+  shasum -a 256 "$ZIP_NAME" "$PKG_NAME" > SHA256SUMS.txt.tmp
+  mv -f SHA256SUMS.txt.tmp SHA256SUMS.txt
 )
 
 ZIP_DIGEST="$(shasum -a 256 "$OUTPUT_DIR/$ZIP_NAME" | awk '{print $1}')"
 PKG_DIGEST="$(shasum -a 256 "$OUTPUT_DIR/$PKG_NAME" | awk '{print $1}')"
 printf '\n'
-printf 'PolyGate %s (build %s) packaged successfully\n' "$VERSION" "$BUILD_NUMBER"
+printf '%s %s (build %s) packaged successfully\n' "$APP_NAME" "$VERSION" "$BUILD_NUMBER"
 printf '  App:    %s/%s.app\n' "$OUTPUT_DIR" "$APP_NAME"
 printf '  Zip:    %s/%s\n' "$OUTPUT_DIR" "$ZIP_NAME"
 printf '  Pkg:    %s/%s\n' "$OUTPUT_DIR" "$PKG_NAME"

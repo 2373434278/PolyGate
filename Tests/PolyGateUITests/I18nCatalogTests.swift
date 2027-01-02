@@ -12,6 +12,17 @@ final class I18nCatalogTests: XCTestCase {
             .appendingPathComponent("Sources/PolyGateUI/Resources/i18n/\(name).json")
     }
 
+    /// 按文件出现顺序提取扁平 JSON 目录的顶层键，用于检测重复键与两份目录的顺序漂移。
+    private func catalogKeysInFileOrder(_ name: String) throws -> [String] {
+        let text = try String(contentsOf: catalogURL(name), encoding: .utf8)
+        let regex = try NSRegularExpression(pattern: #"(?m)^  "([^"]+)":"#)
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            guard let keyRange = Range(match.range(at: 1), in: text) else { return nil }
+            return String(text[keyRange])
+        }
+    }
+
     func testEnglishAndChineseCatalogsHaveIdenticalMessageKeys() throws {
         let en = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: catalogURL("en")))
         let zh = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: catalogURL("zh-CN")))
@@ -24,6 +35,28 @@ final class I18nCatalogTests: XCTestCase {
         // Both files must be real locale values, not key echoes.
         XCTAssertEqual(en["settings"], "Settings")
         XCTAssertEqual(zh["settings"], "设置")
+    }
+
+    func testEnglishAndChineseCatalogsKeepIdenticalKeyOrderWithoutDuplicates() throws {
+        let enKeys = try catalogKeysInFileOrder("en")
+        let zhKeys = try catalogKeysInFileOrder("zh-CN")
+        XCTAssertGreaterThan(enKeys.count, 900, "应按行解析到全部顶层键")
+        XCTAssertEqual(enKeys.count, Set(enKeys).count, "en.json 存在重复键")
+        XCTAssertEqual(zhKeys.count, Set(zhKeys).count, "zh-CN.json 存在重复键")
+        XCTAssertEqual(enKeys, zhKeys, "en.json 与 zh-CN.json 的键顺序应完全一致")
+    }
+
+    @MainActor
+    func testDynamicRulesPreferSpecificModelAndTokenSuffixPatterns() {
+        let previous = PGI18n.language
+        defer { PGI18n.language = previous }
+        PGI18n.language = .en
+
+        XCTAssertEqual(PGI18n.t("模型 未上报"), "Model not reported")
+        XCTAssertEqual(
+            PGI18n.t("短期 token abc123：无效或已撤销，返回 401（无 WWW-Authenticate）"),
+            "Short-lived token abc123: invalid or revoked, 401 returned (no WWW-Authenticate)"
+        )
     }
 
     func testSubagentAndSessionMessageKeysExistInBothCatalogs() throws {
@@ -275,5 +308,27 @@ final class I18nCatalogTests: XCTestCase {
             isLocalizable: false
         )
         XCTAssertEqual(PGI18n.timelineText(notice), "notice（warning）：第三方通知（默认）")
+    }
+
+    @MainActor
+    func testRecoveryBannerTranslatesMultilineAndKeepsZhSource() {
+        let previous = PGI18n.language
+        defer { PGI18n.language = previous }
+
+        let configNotice = PGI18n.source("config_recovered_last_good") + "config.json.corrupt-20260102-010101"
+        let agentsNotice = PGI18n.source("agents_recovered_last_good") + "agents.json.corrupt-20260102-010102"
+        let banner = configNotice + "\n" + agentsNotice
+
+        PGI18n.language = .zhCN
+        XCTAssertEqual(PGI18n.t(banner), banner)
+
+        PGI18n.language = .en
+        XCTAssertEqual(
+            PGI18n.t(banner),
+            """
+            config.json was corrupt; restored the last valid configuration; original backed up as: config.json.corrupt-20260102-010101
+            agents.json was corrupt; restored the last valid configuration; original backed up as: agents.json.corrupt-20260102-010102
+            """
+        )
     }
 }

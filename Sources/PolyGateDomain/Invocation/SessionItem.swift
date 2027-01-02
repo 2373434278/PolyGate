@@ -39,7 +39,7 @@ public struct ToolCallDetail: Codable, Sendable, Equatable {
     public var id: String
     /// 工具名称；未上报时为 nil。
     public var name: String?
-    /// 展示标题；合并时非空才覆盖。
+    /// 展示标题；合并时 nil 保留旧值，非 nil（含空串）覆盖。
     public var title: String
     /// 工具类型（如 read/edit/execute）。
     public var kind: String?
@@ -57,7 +57,7 @@ public struct ToolCallDetail: Codable, Sendable, Equatable {
     public var diffOld: String?
     /// 文件差异的新内容。
     public var diffNew: String?
-    /// 工具涉及的文件位置列表；无位置时为空数组。
+    /// 工具涉及的文件位置列表；无位置时为空数组。合并时 nil 保留旧值，`[]` 表示清空。
     public var locations: [ToolLocation]
 
     /// 创建工具调用详情；`locations` 默认为空数组。
@@ -89,7 +89,8 @@ public struct ToolCallDetail: Codable, Sendable, Equatable {
         self.locations = locations
     }
 
-    /// 局部更新：nil 或空字符串的文本/路径字段保留旧值；`diffOld`/`diffNew` 允许为空串（空文件内容有意义）。
+    /// 局部更新：nil 表示本次更新未提供该字段并保留旧值；非 nil 值（包括空字符串与空数组）覆盖旧值，
+    /// 因此外部 Agent 显式上报空串清空文本或 `[]` 清空位置时能够生效，需要保留旧值的省略字段须传 nil。
     public func merging(
         name: String?,
         title: String?,
@@ -104,14 +105,14 @@ public struct ToolCallDetail: Codable, Sendable, Equatable {
         locations: [ToolLocation]?
     ) -> ToolCallDetail {
         var copy = self
-        if let name, !name.isEmpty { copy.name = name }
-        if let title, !title.isEmpty { copy.title = title }
-        if let kind, !kind.isEmpty { copy.kind = kind }
-        if let status, !status.isEmpty { copy.status = status }
-        if let rawInput, !rawInput.isEmpty { copy.rawInput = rawInput }
-        if let rawOutput, !rawOutput.isEmpty { copy.rawOutput = rawOutput }
-        if let contentText, !contentText.isEmpty { copy.contentText = contentText }
-        if let diffPath, !diffPath.isEmpty { copy.diffPath = diffPath }
+        if let name { copy.name = name }
+        if let title { copy.title = title }
+        if let kind { copy.kind = kind }
+        if let status { copy.status = status }
+        if let rawInput { copy.rawInput = rawInput }
+        if let rawOutput { copy.rawOutput = rawOutput }
+        if let contentText { copy.contentText = contentText }
+        if let diffPath { copy.diffPath = diffPath }
         if let diffOld { copy.diffOld = diffOld }
         if let diffNew { copy.diffNew = diffNew }
         if let locations { copy.locations = locations }

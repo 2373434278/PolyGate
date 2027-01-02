@@ -6,49 +6,86 @@ import SwiftUI
 /// 顶部四张紧凑统计卡：运行中、等待授权、已完成、失败/取消（原型 `.pipe-stats`）。
 struct PipelineStatsRow: View {
     @Bindable var model: AppModel
+    /// 紧凑布局下改为 2×2 排列，避免四张统计卡把右侧检查器挤出窗口。
+    var isCompact: Bool = false
 
     var body: some View {
-        let active = model.runningCount + model.waitingCount
-        let concurrencyText = PGI18n.t("并发 \(active)/\(model.limits.maxConcurrent) · token \(model.activeTokenCount)")
-        let pendingCount = model.pendingPermissionCount
-        HStack(spacing: 8) {
-            PipelineStatCard(
-                title: PGI18n.t("running_2"),
-                value: "\(active)",
-                subtitle: concurrencyText,
-                icon: "bolt.fill",
-                tint: PGTheme.indigo,
-                isHot: active > 0
-            )
-            PipelineStatCard(
-                title: PGI18n.t("waiting_approval"),
-                value: "\(model.waitingCount)",
-                subtitle: pendingCount > 0
-                    ? PGI18n.t("\(pendingCount) 个待处理请求")
-                    : PGI18n.t("pipeline_stat_no_pending_requests"),
-                icon: "clock.fill",
-                tint: PGTheme.waiting,
-                isHot: model.waitingCount > 0
-            )
-            PipelineStatCard(
-                title: PGI18n.t("completed"),
-                value: "\(model.completedCount)",
-                subtitle: PGI18n.t("pipeline_stat_completed_subtitle"),
-                icon: "checkmark.circle.fill",
-                tint: PGTheme.success,
-                isHot: false
-            )
-            PipelineStatCard(
-                title: PGI18n.t("failed_cancelled"),
-                value: "\(model.failedCount)",
-                subtitle: PGI18n.t("pipeline_stat_failed_subtitle"),
-                icon: "xmark.octagon.fill",
-                tint: PGTheme.danger,
-                isHot: model.failedCount > 0
-            )
+        Group {
+            if isCompact {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        runningCard
+                        waitingCard
+                    }
+                    HStack(spacing: 8) {
+                        completedCard
+                        failedCard
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    runningCard
+                    waitingCard
+                    completedCard
+                    failedCard
+                }
+            }
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 8)
+    }
+
+    /// 运行中统计卡。
+    private var runningCard: some View {
+        let active = model.runningCount + model.waitingCount
+        let concurrencyText = PGI18n.t("并发 \(active)/\(model.limits.maxConcurrent) · token \(model.activeTokenCount)")
+        return PipelineStatCard(
+            title: PGI18n.t("running_2"),
+            value: "\(active)",
+            subtitle: concurrencyText,
+            icon: "bolt.fill",
+            tint: PGTheme.indigo,
+            isHot: active > 0
+        )
+    }
+
+    /// 等待授权统计卡。
+    private var waitingCard: some View {
+        let pendingCount = model.pendingPermissionCount
+        return PipelineStatCard(
+            title: PGI18n.t("waiting_approval"),
+            value: "\(model.waitingCount)",
+            subtitle: pendingCount > 0
+                ? PGI18n.t("\(pendingCount) 个待处理请求")
+                : PGI18n.t("pipeline_stat_no_pending_requests"),
+            icon: "clock.fill",
+            tint: PGTheme.waiting,
+            isHot: model.waitingCount > 0
+        )
+    }
+
+    /// 已完成统计卡。
+    private var completedCard: some View {
+        PipelineStatCard(
+            title: PGI18n.t("completed"),
+            value: "\(model.completedCount)",
+            subtitle: PGI18n.t("pipeline_stat_completed_subtitle"),
+            icon: "checkmark.circle.fill",
+            tint: PGTheme.success,
+            isHot: false
+        )
+    }
+
+    /// 失败/取消统计卡。
+    private var failedCard: some View {
+        PipelineStatCard(
+            title: PGI18n.t("failed_cancelled"),
+            value: "\(model.failedCount)",
+            subtitle: PGI18n.t("pipeline_stat_failed_subtitle"),
+            icon: "xmark.octagon.fill",
+            tint: PGTheme.danger,
+            isHot: model.failedCount > 0
+        )
     }
 }
 
@@ -132,6 +169,7 @@ private struct PipelineListRow: View {
     @Bindable var model: AppModel
     let row: PipelineRow
     @State private var hovering = false
+    @State private var previewCache: PreviewCacheEntry?
 
     private var snapshot: InvocationSnapshot { row.snapshot }
     private var isSelected: Bool { model.selectedInvocationID == snapshot.id }
@@ -205,6 +243,15 @@ private struct PipelineListRow: View {
         .onHover { hovering = $0 }
         .animation(PGMotion.quick, value: hovering)
         .animation(PGMotion.quick, value: isSelected)
+        .task(id: previewKey) {
+            let output = snapshot.output
+            guard !output.isEmpty else {
+                previewCache = nil
+                return
+            }
+            guard !Task.isCancelled else { return }
+            previewCache = PreviewCacheEntry(key: previewKey, text: Self.tailPreview(of: output))
+        }
     }
 
     private var borderColor: Color {
@@ -242,23 +289,47 @@ private struct PipelineListRow: View {
         snapshot.path.map { model.agentName($0) }.joined(separator: " → ")
     }
 
-    /// 输出摘要：取输出尾部 80 字；等待授权、失败、取消与无文本完成给出对应占位说明。
+    /// 输出摘要缓存的键：快照 id 与输出 UTF-8 长度（`utf8.count` 为 O(1)）。
+    private struct PreviewCacheKey: Hashable {
+        let snapshotID: String
+        let outputUTF8Count: Int
+    }
+
+    /// 一行输出摘要缓存；仅当键变化时由 `.task` 刷新，避免悬停/选中重绘重复截取输出尾部。
+    private struct PreviewCacheEntry {
+        let key: PreviewCacheKey
+        let text: String
+    }
+
+    private var previewKey: PreviewCacheKey {
+        PreviewCacheKey(snapshotID: snapshot.id, outputUTF8Count: snapshot.output.utf8.count)
+    }
+
+    private static func tailPreview(of output: String) -> String {
+        String(output.suffix(80))
+    }
+
+    /// 输出摘要：优先复用缓存，未命中时取输出尾部 80 字；等待授权、失败、取消与无文本完成给出对应占位说明。
     private var previewText: String {
         if !snapshot.output.isEmpty {
-            return String(snapshot.output.suffix(80))
+            if let previewCache, previewCache.key == previewKey {
+                return previewCache.text
+            }
+            return Self.tailPreview(of: snapshot.output)
         }
         switch snapshot.state {
         case .waitingForPermission:
             return PGI18n.t("waiting_for_approval")
         case .failed:
             if let error = snapshot.error {
-                return "\(error.code.rawValue): \(PGI18n.t(error.message))"
+                return "\(error.code.rawValue): \(SensitiveText.singleLineRedacted(PGI18n.t(error.message)))"
             }
             return PGI18n.t("failed")
         case .cancelled:
             return PGI18n.t("cancelled")
         case .completed:
-            return PGI18n.t("(no text output; stopReason: \(snapshot.stopReason ?? "none"))")
+            let stop = snapshot.stopReason ?? PGI18n.pick("无", "none")
+            return PGI18n.pick("(无文本输出；stopReason: \(stop))", "(no text output; stopReason: \(stop))")
         default:
             return PGI18n.t("waiting_for_first_text_chunk")
         }
@@ -268,13 +339,14 @@ private struct PipelineListRow: View {
     private func durationLabel(_ seconds: TimeInterval) -> String {
         let clamped = max(0, seconds)
         if clamped < 1 {
-            return "\(Int((clamped * 1000).rounded()))ms"
+            let ms = Int((clamped * 1000).rounded())
+            return PGI18n.pick("\(ms) 毫秒", "\(ms)ms")
         }
         if clamped < 60 {
-            return String(format: "%.1fs", clamped)
+            return PGI18n.pick(String(format: "%.1f 秒", clamped), String(format: "%.1fs", clamped))
         }
         let totalSeconds = Int(clamped.rounded())
-        return "\(totalSeconds / 60)m \(totalSeconds % 60)s"
+        return PGI18n.pick("\(totalSeconds / 60) 分 \(totalSeconds % 60) 秒", "\(totalSeconds / 60)m \(totalSeconds % 60)s")
     }
 }
 

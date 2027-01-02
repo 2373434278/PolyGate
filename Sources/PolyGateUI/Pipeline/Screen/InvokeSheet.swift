@@ -96,7 +96,9 @@ struct InvokeSheet: View {
         }
         .onChange(of: draft.modelId) { _, _ in invalidatePrecheck() }
         .onChange(of: draft.approvalMode) { _, _ in invalidatePrecheck() }
-        .onChange(of: modelOptions.map(\.id)) { _, ids in
+        .onChange(of: modelOptions.map(\.id), initial: true) { _, ids in
+            // 仅当已有可选项时校验，避免探针尚未完成（空列表）误清草稿的有效选择。
+            guard !ids.isEmpty else { return }
             if let selected = draft.modelId, !ids.contains(selected) {
                 draft.modelId = nil
             }
@@ -204,7 +206,7 @@ struct InvokeSheet: View {
                     .onChange(of: template) { _, newValue in
                         switch newValue {
                         case "ping":
-                            draft.prompt = "Reply with exactly one word: pong. Do not use any tools."
+                            draft.prompt = PGI18n.t("minimal_connectivity_test_pong_prompt")
                         case "review":
                             draft.prompt = PGI18n.t("briefly_describe_the_main_structure_and_risks_of_the_proje")
                         default:

@@ -35,6 +35,19 @@ struct TopologyPipModel: Equatable {
         case waiting
         case failed
         case rest
+
+        /// 按 进行中 > 等待 > 失败 > 其余 的优先级归并计数。
+        init(running: Int, waiting: Int, failed: Int) {
+            if running > 0 {
+                self = .running
+            } else if waiting > 0 {
+                self = .waiting
+            } else if failed > 0 {
+                self = .failed
+            } else {
+                self = .rest
+            }
+        }
     }
 
     /// 调用来源聚合项。
@@ -57,6 +70,11 @@ struct TopologyPipModel: Equatable {
         var waiting: Int
         /// 失败数（失败 + 取消）。
         var failed: Int
+
+        /// 调用者入口线的聚合状态：进行中优先，其次等待、失败，否则为空闲。
+        var edgeClass: EdgeClass {
+            EdgeClass(running: active - waiting, waiting: waiting, failed: failed)
+        }
     }
 
     /// 目标 Agent 聚合项。
@@ -80,10 +98,7 @@ struct TopologyPipModel: Equatable {
 
         /// 节点状态分类：存在进行中优先，其次等待、失败，否则为其余。
         var edgeClass: EdgeClass {
-            if running > 0 { return .running }
-            if waiting > 0 { return .waiting }
-            if failed > 0 { return .failed }
-            return .rest
+            EdgeClass(running: running, waiting: waiting, failed: failed)
         }
     }
 
@@ -163,10 +178,7 @@ struct TopologyPipModel: Equatable {
 
         /// 路由视觉分类。
         var edgeClass: EdgeClass {
-            if running > 0 { return .running }
-            if waiting > 0 { return .waiting }
-            if failed > 0 { return .failed }
-            return .rest
+            EdgeClass(running: running, waiting: waiting, failed: failed)
         }
     }
 
@@ -189,13 +201,34 @@ struct TopologyPipModel: Equatable {
     var isEmpty: Bool { total == 0 }
 
     /// 从当前应用模型的快照构建拓扑小窗模型；按 `createdAt` 升序稳定编号。
+    ///
+    /// 调用者与 Agent 的颜色、排序及调用编号始终按完整快照集计算，`activeOnly` 只过滤输出项，
+    /// 避免调用结束导致剩余节点的颜色或编号漂移。
+    ///
+    /// - Parameters:
+    ///   - model: 共享应用状态。
+    ///   - activeOnly: 为 `true` 时仅聚合未进入终态的调用，用于全拓扑实时画布与缩略拓扑。
     @MainActor
-    init(model: AppModel) {
+    init(model: AppModel, activeOnly: Bool = false) {
         let ordered = model.snapshots.values.sorted { lhs, rhs in
             if lhs.createdAt != rhs.createdAt {
                 return lhs.createdAt < rhs.createdAt
             }
             return lhs.id < rhs.id
+        }
+
+        var callerFirstOrder: [String: Int] = [:]
+        var agentFirstOrder: [String: Int] = [:]
+        for snapshot in ordered {
+            let callerKey = Self.callerKey(for: snapshot)
+            if callerFirstOrder[callerKey] == nil {
+                let nextOrder = callerFirstOrder.count
+                callerFirstOrder[callerKey] = nextOrder
+            }
+            if agentFirstOrder[snapshot.targetAgentID] == nil {
+                let nextOrder = agentFirstOrder.count
+                agentFirstOrder[snapshot.targetAgentID] = nextOrder
+            }
         }
 
         var callerAccumulators: [String: CallerAccumulator] = [:]
@@ -205,30 +238,17 @@ struct TopologyPipModel: Equatable {
         var agentIDs: [String] = []
         var pairKeys: [String] = []
         var items: [Item] = []
-        var callerColorIndices: [String: Int] = [:]
 
         for (offset, snapshot) in ordered.enumerated() {
-            let callerKey: String
-            let callerName: String
+            guard !activeOnly || snapshot.state.isActive else { continue }
+            let callerKey = Self.callerKey(for: snapshot)
             let callerIsAgent = snapshot.callerAgentID != nil
-            if let callerID = snapshot.callerAgentID {
-                callerKey = "agent:\(callerID)"
-                callerName = model.agentName(callerID)
-            } else {
-                callerKey = "external"
-                callerName = model.callerName(for: snapshot)
-            }
+            let callerName = model.callerName(for: snapshot)
             let agentID = snapshot.targetAgentID
             let agentName = model.targetName(for: snapshot)
             let category = Self.category(for: snapshot.state)
-
-            let colorIndex: Int
-            if let existing = callerColorIndices[callerKey] {
-                colorIndex = existing
-            } else {
-                colorIndex = callerColorIndices.count
-                callerColorIndices[callerKey] = colorIndex
-            }
+            guard let colorIndex = callerFirstOrder[callerKey],
+                  let agentOrder = agentFirstOrder[agentID] else { continue }
 
             let callerAccumulator: CallerAccumulator
             if let existing = callerAccumulators[callerKey] {
@@ -239,7 +259,7 @@ struct TopologyPipModel: Equatable {
                     name: callerName,
                     isAgent: callerIsAgent,
                     colorIndex: colorIndex,
-                    order: callerKeys.count
+                    order: colorIndex
                 )
                 callerAccumulators[callerKey] = created
                 callerKeys.append(callerKey)
@@ -254,7 +274,7 @@ struct TopologyPipModel: Equatable {
                 let created = AgentAccumulator(
                     id: agentID,
                     name: agentName,
-                    order: agentIDs.count
+                    order: agentOrder
                 )
                 agentAccumulators[agentID] = created
                 agentIDs.append(agentID)
@@ -346,6 +366,17 @@ struct TopologyPipModel: Equatable {
         return PGI18n.t("\(total) 个调用")
     }
 
+    /// 仅实时拓扑（`activeOnly` 模型）的头部摘要：区分从未调用、历史调用已结束与进行中的调用数。
+    func liveSummaryText(hasAnyCalls: Bool) -> String {
+        if active == 0 {
+            return PGI18n.t(hasAnyCalls ? "topology_no_active_calls" : "topology_pip_no_calls")
+        }
+        return PGI18n.pick(
+            "\(active) 个调用进行中",
+            active == 1 ? "1 active call" : "\(active) active calls"
+        )
+    }
+
     /// 调用行的悬停提示。
     func tooltip(for item: Item) -> String {
         var text = "调用 #\(item.number) · \(item.callerName) → \(item.agentName)"
@@ -361,6 +392,11 @@ struct TopologyPipModel: Equatable {
     /// 路由代表调用的悬停提示。
     func tooltip(for edge: Edge) -> String {
         tooltip(for: edge.representative)
+    }
+
+    /// 由快照解析调用来源键：外部调用方为 `external`，Agent 调用方为 `agent:<id>`。
+    private static func callerKey(for snapshot: InvocationSnapshot) -> String {
+        snapshot.callerAgentID.map { "agent:\($0)" } ?? "external"
     }
 
     /// 将调用状态映射为展示分类。

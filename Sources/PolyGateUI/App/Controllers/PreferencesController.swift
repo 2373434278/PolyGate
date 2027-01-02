@@ -36,17 +36,19 @@ public final class PreferencesController {
 
     /// 切换主题：写偏好、应用 NSApp 外观并 toast（对应原型 `Prefs.applyTheme`）。
     public func applyAppearance(_ mode: PGAppearance) {
+        guard appearance != mode else { return }
         appearance = mode
         defaults.set(mode.rawValue, forKey: PGPreferencesKeys.appearance)
         applyStoredAppearanceToApplication()
-        showToast("\(PGI18n.t("主题已切换为")) \(PGI18n.t(mode.zhLabel))", .success)
+        showToast("\(PGI18n.t("主题已切换为")) \(mode.label)", .success)
     }
 
     /// 切换界面语言：写偏好并 toast（对应原型 `Prefs.applyLanguage`）。
     public func applyLanguage(_ lang: PGLanguage) {
+        guard language != lang else { return }
         language = lang
         PGI18n.language = lang
         defaults.set(lang.rawValue, forKey: PGPreferencesKeys.language)
-        showToast(PGI18n.t(lang == .en ? "interface_language_switched_to_english" : "interface_language_switched_to"), .success)
+        showToast(PGI18n.t(lang.switchToastKey), .success)
     }
 }

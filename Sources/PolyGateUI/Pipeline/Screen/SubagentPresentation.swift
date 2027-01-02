@@ -45,10 +45,10 @@ enum SubagentPresentation {
     static func stateText(for record: SubagentSessionRecord, invocationIsTerminal: Bool) -> String {
         if invocationIsTerminal {
             if case .idle(let stopReason, let error)? = record.state {
-                let lastStateLabel = PGI18n.t("subagent_last_state")
-                // 英文标签以 ASCII 冒号结尾时补空格；中文全角冒号后按中文排版不补空格。
-                let separator = lastStateLabel.hasSuffix(":") ? " " : ""
-                return "\(PGI18n.t("subagent_disconnected")) · \(lastStateLabel)\(separator)\(PGI18n.t("subagent_state_idle"))\(idleText(stopReason: stopReason, error: error))"
+                // 标签与状态之间的分隔符属于本地化格式的一部分：中文全角冒号后不补空格，英文 ASCII 冒号后补空格。
+                let idleLabel = "\(PGI18n.t("subagent_state_idle"))\(idleText(stopReason: stopReason, error: error))"
+                let lastState = PGI18n.pick("最后状态：\(idleLabel)", "Last state: \(idleLabel)")
+                return "\(PGI18n.t("subagent_disconnected")) · \(lastState)"
             }
             return "\(PGI18n.t("subagent_disconnected")) · \(PGI18n.t("subagent_state_unconfirmed"))"
         }
@@ -61,7 +61,7 @@ enum SubagentPresentation {
         case .unobservable:
             return PGI18n.t("subagent_state_unobservable")
         case .other(let stateName, _):
-            return "\(PGI18n.t("subagent_state_other")) (\(stateName))"
+            return "\(PGI18n.t("subagent_state_other")) (\(SensitiveText.singleLineRedacted(stateName)))"
         case .idle(let stopReason, let error):
             return PGI18n.t("subagent_state_idle") + idleText(stopReason: stopReason, error: error)
         }
@@ -74,8 +74,8 @@ enum SubagentPresentation {
 
     private static func idleText(stopReason: String?, error: SubagentError?) -> String {
         var text = ""
-        if let stopReason { text += " (\(stopReason))" }
-        if let error { text += " [\(error.code): \(PGI18n.t(error.message))]" }
+        if let stopReason { text += " (\(SensitiveText.singleLineRedacted(stopReason)))" }
+        if let error { text += " [\(error.code): \(SensitiveText.singleLineRedacted(PGI18n.t(error.message)))]" }
         return text
     }
 }

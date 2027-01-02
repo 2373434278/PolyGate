@@ -4,13 +4,33 @@ import Foundation
 
 /// 标准美化 JSON：2 空格缩进、key 排序、`"key": value`（不输出 JSONSerialization 的 `"key" : value`）。
 /// 解析器保留原始数字/字符串字面量，避免经 `JSONSerialization` 往返造成数字精度或格式变化。
-@MainActor
 enum JSONTextFormatter {
     /// 单次格式化的最大输入字节数；超过后不做同步解析，直接返回原文本。
     private static let maxInputBytes = 128 * 1024
+    /// 格式化结果的最大字节数；超过后返回 `nil`，避免深层缩进放大导致内存膨胀。
+    private static let maxOutputBytes = 1_000_000
     /// 最大嵌套容器层数；超过后解析失败并返回 `nil`，避免深层输入导致栈溢出。
     private static let maxDepth = 128
-    private static var prettyCache = BoundedCache<String, String>(maxEntries: 128, maxCost: 4_000_000)
+    /// 线程安全的格式化结果缓存，后台任务可与主线程并发读取。
+    private static let prettyCache = PrettyCache()
+
+    /// 以锁保护的有界格式化缓存，使 `pretty` 可在后台任务中安全调用。
+    private final class PrettyCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cache = BoundedCache<String, String>(maxEntries: 128, maxCost: 4_000_000)
+
+        func get(_ key: String) -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return cache.get(key)
+        }
+
+        func set(_ key: String, _ value: String, cost: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            cache.set(key, value, cost: cost)
+        }
+    }
 
     /// 快速判断首个非空白字符是否为对象/数组起始符，避免对普通文本做完整裁剪与 JSON 解析。
     static func looksLikeJSON(_ text: String) -> Bool {
@@ -37,7 +57,9 @@ enum JSONTextFormatter {
         guard let first = trimmed.first, first == "{" || first == "[" else { return nil }
         var parser = Parser(bytes: Array(trimmed.utf8))
         guard let value = parser.parseDocument(maxDepth: maxDepth) else { return nil }
-        return render(value, indent: 0)
+        var renderer = Renderer(maxBytes: maxOutputBytes)
+        renderer.render(value, indent: 0)
+        return renderer.exceeded ? nil : renderer.output
     }
 
     // MARK: 值模型
@@ -120,7 +142,7 @@ enum JSONTextFormatter {
             }
             while true {
                 skipWhitespace()
-                guard index < bytes.count, bytes[index] == 0x22, let key = parseString() else { return nil }
+                guard index < bytes.count, bytes[index] == 0x22, let key = parseString(decodeContents: true) else { return nil }
                 skipWhitespace()
                 guard index < bytes.count, bytes[index] == 0x3A else { return nil } // :
                 index += 1
@@ -212,7 +234,8 @@ enum JSONTextFormatter {
             return .scalar(String(decoding: bytes[start..<index], as: UTF8.self))
         }
 
-        private mutating func parseString() -> JSONString? {
+        /// 解析字符串字面量；仅对象 key 需要解码内容（`decodeContents == true`），字符串值只保留原始字面量。
+        private mutating func parseString(decodeContents: Bool = false) -> JSONString? {
             let start = index
             index += 1 // consume opening quote
             var decodedBytes: [UInt8] = []
@@ -221,7 +244,7 @@ enum JSONTextFormatter {
                 if byte == 0x22 { // closing quote
                     index += 1
                     let raw = String(decoding: bytes[start..<index], as: UTF8.self)
-                    let decoded = String(decoding: decodedBytes, as: UTF8.self)
+                    let decoded = decodeContents ? String(decoding: decodedBytes, as: UTF8.self) : ""
                     return JSONString(raw: raw, decoded: decoded)
                 }
                 if byte == 0x5C { // backslash
@@ -230,24 +253,24 @@ enum JSONTextFormatter {
                     let escape = bytes[index]
                     index += 1
                     switch escape {
-                    case 0x22: decodedBytes.append(0x22) // "
-                    case 0x5C: decodedBytes.append(0x5C) // \
-                    case 0x2F: decodedBytes.append(0x2F) // /
-                    case 0x62: decodedBytes.append(0x08) // b
-                    case 0x66: decodedBytes.append(0x0C) // f
-                    case 0x6E: decodedBytes.append(0x0A) // n
-                    case 0x72: decodedBytes.append(0x0D) // r
-                    case 0x74: decodedBytes.append(0x09) // t
+                    case 0x22: if decodeContents { decodedBytes.append(0x22) } // "
+                    case 0x5C: if decodeContents { decodedBytes.append(0x5C) } // \
+                    case 0x2F: if decodeContents { decodedBytes.append(0x2F) } // /
+                    case 0x62: if decodeContents { decodedBytes.append(0x08) } // b
+                    case 0x66: if decodeContents { decodedBytes.append(0x0C) } // f
+                    case 0x6E: if decodeContents { decodedBytes.append(0x0A) } // n
+                    case 0x72: if decodeContents { decodedBytes.append(0x0D) } // r
+                    case 0x74: if decodeContents { decodedBytes.append(0x09) } // t
                     case 0x75: // u
                         guard let scalar = parseUnicodeEscape() else { return nil }
-                        decodedBytes.append(contentsOf: String(scalar).utf8)
+                        if decodeContents { decodedBytes.append(contentsOf: String(scalar).utf8) }
                     default:
                         return nil
                     }
                     continue
                 }
                 if byte < 0x20 { return nil }
-                decodedBytes.append(byte)
+                if decodeContents { decodedBytes.append(byte) }
                 index += 1
             }
             return nil
@@ -296,34 +319,70 @@ enum JSONTextFormatter {
 
     // MARK: 渲染
 
-    /// 递归渲染已通过深度校验的 JSON 值，保留标量原始字面量。
-    private static func render(_ value: JSONValue, indent: Int) -> String {
-        switch value {
-        case .object(let members):
-            guard !members.isEmpty else { return "{}" }
-            let pad = String(repeating: " ", count: indent + 2)
-            let closing = String(repeating: " ", count: indent)
-            let sorted = members.enumerated().sorted { lhs, rhs in
-                if lhs.element.key.decoded != rhs.element.key.decoded {
-                    return lhs.element.key.decoded < rhs.element.key.decoded
+    /// 流式渲染器：累积输出并在超出字节上限时停止，避免深层或超大 JSON 造成中间字符串分配与内存膨胀。
+    private struct Renderer {
+        let maxBytes: Int
+        var output = ""
+        var exceeded = false
+
+        init(maxBytes: Int) {
+            self.maxBytes = maxBytes
+        }
+
+        mutating func render(_ value: JSONValue, indent: Int) {
+            guard !exceeded else { return }
+            switch value {
+            case .object(let members):
+                guard !members.isEmpty else { append("{}"); return }
+                let pad = String(repeating: " ", count: indent + 2)
+                let closing = String(repeating: " ", count: indent)
+                let sorted = members.enumerated().sorted { lhs, rhs in
+                    if lhs.element.key.decoded != rhs.element.key.decoded {
+                        return lhs.element.key.decoded < rhs.element.key.decoded
+                    }
+                    if lhs.element.key.raw != rhs.element.key.raw {
+                        return lhs.element.key.raw < rhs.element.key.raw
+                    }
+                    return lhs.offset < rhs.offset
                 }
-                if lhs.element.key.raw != rhs.element.key.raw {
-                    return lhs.element.key.raw < rhs.element.key.raw
+                append("{\n")
+                for (offset, item) in sorted.enumerated() {
+                    guard !exceeded else { return }
+                    if offset > 0 { append(",\n") }
+                    append(pad)
+                    append(item.element.key.raw)
+                    append(": ")
+                    render(item.element.value, indent: indent + 2)
                 }
-                return lhs.offset < rhs.offset
+                append("\n")
+                append(closing)
+                append("}")
+            case .array(let values):
+                guard !values.isEmpty else { append("[]"); return }
+                let pad = String(repeating: " ", count: indent + 2)
+                let closing = String(repeating: " ", count: indent)
+                append("[\n")
+                for (offset, item) in values.enumerated() {
+                    guard !exceeded else { return }
+                    if offset > 0 { append(",\n") }
+                    append(pad)
+                    render(item, indent: indent + 2)
+                }
+                append("\n")
+                append(closing)
+                append("]")
+            case .scalar(let raw):
+                append(raw)
             }
-            let lines = sorted.map { item in
-                "\(pad)\(item.element.key.raw): \(render(item.element.value, indent: indent + 2))"
+        }
+
+        private mutating func append(_ text: String) {
+            guard !exceeded else { return }
+            if output.utf8.count + text.utf8.count > maxBytes {
+                exceeded = true
+                return
             }
-            return "{\n" + lines.joined(separator: ",\n") + "\n\(closing)}"
-        case .array(let values):
-            guard !values.isEmpty else { return "[]" }
-            let pad = String(repeating: " ", count: indent + 2)
-            let closing = String(repeating: " ", count: indent)
-            let lines = values.map { "\(pad)\(render($0, indent: indent + 2))" }
-            return "[\n" + lines.joined(separator: ",\n") + "\n\(closing)]"
-        case .scalar(let raw):
-            return raw
+            output.append(text)
         }
     }
 }

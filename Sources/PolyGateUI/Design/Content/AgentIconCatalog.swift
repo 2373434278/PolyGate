@@ -49,18 +49,27 @@ enum AgentIconCatalog {
         return options.first { $0.id == id }?.title
     }
 
-    /// 按深浅色变体加载指定 id 的图标图片，结果会缓存。
+    /// 按深浅色变体加载指定 id 的图标图片，结果会缓存；目录之外的 id 直接返回 `nil`。
     /// - Parameters:
     ///   - id: 图标资源标识（见 `options`）。
     ///   - dark: 为 `true` 时优先使用 `dark` 变体，缺失时回退 `light` 变体；否则只使用 `light` 变体。
     /// - Returns: 加载到的图片；资源缺失时返回 `nil`（缺失结果也会被记忆）。
     static func image(named id: String, dark: Bool) -> NSImage? {
+        guard isSupportedIconID(id) else { return nil }
         let cacheKey = "\(id)-\(dark ? "dark" : "light")"
         if let cached = imageCache[cacheKey] { return cached }
         if missingKeys.contains(cacheKey) { return nil }
         var loaded = loadImage(named: id, dark: dark)
         if loaded == nil, dark {
-            loaded = loadImage(named: id, dark: false)
+            let lightKey = "\(id)-light"
+            if let lightImage = imageCache[lightKey] {
+                loaded = lightImage
+            } else if let lightImage = loadImage(named: id, dark: false) {
+                imageCache[lightKey] = lightImage
+                loaded = lightImage
+            } else {
+                missingKeys.insert(lightKey)
+            }
         }
         guard let image = loaded else {
             missingKeys.insert(cacheKey)
@@ -68,6 +77,11 @@ enum AgentIconCatalog {
         }
         imageCache[cacheKey] = image
         return image
+    }
+
+    /// 仅允许加载目录中登记的图标标识，防止配置中的任意字符串进入文件路径或缓存。
+    private static func isSupportedIconID(_ id: String) -> Bool {
+        options.contains { $0.id == id }
     }
 
     private static func loadImage(named id: String, dark: Bool) -> NSImage? {

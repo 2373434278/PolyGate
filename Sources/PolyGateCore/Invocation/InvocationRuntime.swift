@@ -19,6 +19,8 @@ enum InvocationCancelReason: Sendable, Equatable {
     case userCancelled
     case timeout
     case permissionTimeout
+    /// 权限请求的选项 id 无效或已过期，按取消处理。
+    case invalidPermissionOption
     case parentCancelled
     case shutdown
 }
@@ -29,6 +31,14 @@ enum SessionStreamOwner: Hashable, Sendable {
     case child(String)
 }
 
+/// 会话流条目保留上限：长时间运行调用仅保留最近的工具明细与条目缓冲，避免无界内存增长。
+enum InvocationStreamRetention {
+    /// 每个会话所有者保留的工具调用明细数量上限。
+    static let maxToolItems = 256
+    /// 单次调用保留的会话条目缓冲数量上限。
+    static let maxSessionBuffers = 256
+}
+
 /// 每个会话所有者独立的流式线程与工具合并状态。
 struct SessionStreamState {
     var currentMessageItemID: String?
@@ -36,6 +46,8 @@ struct SessionStreamState {
     var currentThoughtItemID: String?
     var currentThoughtThread: String?
     var toolItems: [String: ToolCallDetail] = [:]
+    /// 工具明细的插入顺序，用于超过上限时淘汰最旧条目。
+    var toolItemOrder: [String] = []
 }
 
 /// 会话消息在协调器内的累积状态（元数据 + 有界内容缓冲）。
@@ -113,6 +125,8 @@ struct ActiveInvocation {
     var finalizing = false
     // 会话流条目的增量缓冲（按调用隔离，复用 OutputBuffer 的计数缓存与截断逻辑）
     var sessionBuffers: [String: OutputBuffer] = [:]
+    /// 会话条目缓冲的创建顺序，用于超过上限时淘汰最旧缓冲。
+    var sessionBufferOrder: [String] = []
     /// 根会话与各子会话各自独立的当前消息/思考线程与工具合并状态。
     var streamStates: [SessionStreamOwner: SessionStreamState] = [:]
     /// 子代理会话记录（按 child sessionId 索引）。
@@ -120,6 +134,8 @@ struct ActiveInvocation {
     /// 根/子会话的会话消息累积状态（owner → messageId → 状态）。
     var sessionMessages: [SessionStreamOwner: [String: SessionMessageState]] = [:]
     var observedInfo: AgentObservedInfo?
+    /// 根会话最近一次上报的上下文用量；写入终态调用历史时使用。
+    var contextUsage: ContextUsageSnapshot?
 
     /// 追加文本增量；先释放快照中共享的旧字符串，避免每次追加都整段复制。
     mutating func appendOutputText(_ delta: String) -> Bool {
@@ -130,10 +146,18 @@ struct ActiveInvocation {
         return true
     }
 
-    /// 确保指定会话条目的缓冲已创建。
+    /// 确保指定会话条目的缓冲已创建；超过保留上限时淘汰最旧缓冲。
     mutating func ensureSessionBuffer(_ itemID: String, limit: Int) {
-        if sessionBuffers[itemID] == nil {
-            sessionBuffers[itemID] = OutputBuffer(limit: limit)
+        guard sessionBuffers[itemID] == nil else { return }
+        sessionBuffers[itemID] = OutputBuffer(limit: limit)
+        sessionBufferOrder.append(itemID)
+        guard sessionBufferOrder.count > InvocationStreamRetention.maxSessionBuffers else { return }
+        let currentIDs = Set(streamStates.values.flatMap {
+            [$0.currentMessageItemID, $0.currentThoughtItemID].compactMap { $0 }
+        })
+        if let index = sessionBufferOrder.firstIndex(where: { !currentIDs.contains($0) }) {
+            let evicted = sessionBufferOrder.remove(at: index)
+            sessionBuffers.removeValue(forKey: evicted)
         }
     }
 
@@ -157,7 +181,7 @@ actor ShutdownCountdown {
 
     /// 以需要等待的根调用数量初始化，计数不会低于 0。
     init(count: Int) {
-        self.remaining = count
+        self.remaining = max(0, count)
     }
 
     /// 完成一个根调用，递减剩余计数。
@@ -166,7 +190,7 @@ actor ShutdownCountdown {
     }
 
     /// 所有根调用是否都已进入收尾。
-    var isFinished: Bool { remaining == 0 }
+    var isFinished: Bool { remaining <= 0 }
 }
 
 /// 单调用的模型切换锁：保证同一调用的 `session/set_config_option` 发送顺序，等待者按 FIFO 唤醒。
@@ -182,20 +206,23 @@ actor ModelSwitchLock {
 
     /// 获取某调用的锁；若已被占用则挂起，直到轮到自己。取消时返回 `false`。
     func acquire(_ invocationID: String) async -> Bool {
-        if Task.isCancelled { return false }
-        if locked.insert(invocationID).inserted { return true }
         let waiterID = UUID()
         return await withTaskCancellationHandler {
-            await self.enqueueWaiter(invocationID: invocationID, waiterID: waiterID)
+            await self.acquireOrEnqueue(invocationID: invocationID, waiterID: waiterID)
         } onCancel: {
             Task { await self.cancelWaiter(invocationID: invocationID, waiterID: waiterID) }
         }
     }
 
-    /// 在 actor 隔离内入队；若取消在入队前已发生则直接返回 `false`。
-    private func enqueueWaiter(invocationID: String, waiterID: UUID) async -> Bool {
+    /// 原子获取或入队：同一 actor 隔离步骤内检查取消、抢占锁或注册等待者，避免与 `release` 交错丢唤醒。
+    private func acquireOrEnqueue(invocationID: String, waiterID: UUID) async -> Bool {
         if Task.isCancelled { return false }
+        if locked.insert(invocationID).inserted { return true }
         return await withCheckedContinuation { continuation in
+            if Task.isCancelled {
+                continuation.resume(returning: false)
+                return
+            }
             waiters[invocationID, default: []].append(
                 Waiter(id: waiterID, continuation: continuation)
             )

@@ -13,6 +13,7 @@ actor ScriptedSession: AgentSession {
         case empty
         case big(total: Int)
         case hang
+        case fail(GatewayError)
     }
 
     nonisolated let events: AsyncStream<AgentSessionEvent>
@@ -67,6 +68,8 @@ actor ScriptedSession: AgentSession {
                     hangContinuation = cont
                 }
             }
+        case .fail(let error):
+            throw error
         }
     }
 
@@ -148,7 +151,8 @@ struct MCPHarness {
             tokenVault: vault,
             events: events,
             permissions: broker,
-            endpoint: endpoint
+            endpoint: endpoint,
+            history: FakeCallHistoryStore()
         )
         let invokeAgent = InvokeAgent(registry: registry, coordinator: coordinator, limits: limits)
         let mcpHost = MCPServerHost(invokeAgent: invokeAgent, registry: registry, coordinator: coordinator, events: events)

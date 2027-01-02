@@ -66,6 +66,42 @@ final class TopStatusTopologyTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testActiveOnlyTopologyAndPipModelExcludeTerminalInvocations() async {
+        let harness = await makeUIHarness(agents: [
+            makeTestAgent(name: "Agent A", id: "a")
+        ])
+        let model = harness.model
+
+        model.ingest(event(1, .invocationUpdated(testSnapshot(
+            id: "inv-completed",
+            targetAgentID: "a",
+            state: .completed
+        ))))
+        XCTAssertNil(model.menuBarTopologyText)
+        model.ingest(event(2, .invocationUpdated(testSnapshot(
+            id: "inv-running",
+            targetAgentID: "a",
+            state: .prompting
+        ))))
+        XCTAssertNotNil(model.menuBarTopologyText)
+
+        let fullPip = TopologyPipModel(model: model)
+        XCTAssertEqual(fullPip.total, 2)
+        let livePip = model.topologyPipModel(activeOnly: true)
+        XCTAssertEqual(livePip.total, 1)
+        XCTAssertEqual(livePip.items.map(\.id), ["inv-running"])
+        XCTAssertEqual(livePip.agents.map(\.id), ["a"])
+        XCTAssertEqual(livePip.agents.first?.completed, 0)
+        XCTAssertEqual(model.topologyPipModel().total, 2)
+
+        let liveGraph = model.topologyGraph(activeOnly: true)
+        XCTAssertEqual(liveGraph.routes.map(\.id), ["external->a"])
+        XCTAssertEqual(liveGraph.agents.first?.count, 1)
+        XCTAssertEqual(liveGraph.agents.first?.completed, 0)
+
+        await model.shutdown()
+    }
+
     func testOpenTopologyNavigatesAndSelectsOrClosesInspector() async {
         let harness = await makeUIHarness()
         let model = harness.model

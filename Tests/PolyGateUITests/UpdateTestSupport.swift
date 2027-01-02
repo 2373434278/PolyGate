@@ -113,6 +113,7 @@ actor FakeAppUpdateService: AppUpdateServicing {
     private var installError: AppUpdateError?
     private var installResult: UpdateInstallResult?
     private var readResultDelay: Duration?
+    private var resultAvailabilityCountdown = 0
 
     private(set) var latestReleaseCallCount = 0
     private(set) var stageCallCount = 0
@@ -156,8 +157,9 @@ actor FakeAppUpdateService: AppUpdateServicing {
         installError = error
     }
 
-    func setInstallResult(_ result: UpdateInstallResult?) {
+    func setInstallResult(_ result: UpdateInstallResult?, availableAfterAttempts: Int = 0) {
         installResult = result
+        resultAvailabilityCountdown = availableAfterAttempts
     }
 
     /// 设置读取安装结果前的延迟，用于并发时序测试。
@@ -196,6 +198,10 @@ actor FakeAppUpdateService: AppUpdateServicing {
         readResultCallCount += 1
         if let readResultDelay {
             try? await Task.sleep(for: readResultDelay)
+        }
+        if resultAvailabilityCountdown > 0 {
+            resultAvailabilityCountdown -= 1
+            return nil
         }
         return installResult
     }

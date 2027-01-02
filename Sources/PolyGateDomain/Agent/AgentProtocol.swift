@@ -15,7 +15,10 @@ public struct AgentCapabilities: Codable, Sendable, Equatable {
 }
 
 /// 传入 ACP `session/new` 的 MCP server 描述。
-public struct MCPServerConfig: Codable, Sendable, Equatable {
+///
+/// 不声明 `Codable`：ACP v1 线格式由 `ACPAgentSession.newSession` 显式构造（`headers` 编码为
+/// 排序后的 `[{name, value}]` 数组），默认合成编码出的字典形状与线格式不一致，禁止直接序列化。
+public struct MCPServerConfig: Sendable, Equatable {
     /// 传输类型，默认 `"http"`。
     public var type: String
     /// 暴露给 Agent 的 MCP server 名称。

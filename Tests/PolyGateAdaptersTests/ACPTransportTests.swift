@@ -112,6 +112,25 @@ final class ACPTransportTests: XCTestCase {
         await session.shutdown()
     }
 
+    func testResponseWithoutTrailingNewlineStillParsedAtEOF() async throws {
+        let factory = makeFactory()
+        let response = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}"#
+        let script = "IFS= read -r line; printf '%s' '\(response)'"
+        let config = AgentConfig(
+            name: "NoNewlineEcho",
+            command: "/bin/sh",
+            arguments: ["-c", script],
+            environment: [:],
+            enabled: true
+        )
+        let session = try await withTimeout(seconds: 10) {
+            let session = try await factory.makeSession(config: config, cwd: NSTemporaryDirectory(), invocationID: "inv-no-newline")
+            _ = try await session.initialize()
+            return session
+        }
+        await session.shutdown()
+    }
+
     func testOversizedLineWithoutNewlineMapsToProtocolError() async throws {
         let factory = makeFactory()
         // 5 MB NUL 字节且没有换行：超过 4 MiB 单行上限

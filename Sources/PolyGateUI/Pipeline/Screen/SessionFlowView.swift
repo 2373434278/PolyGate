@@ -64,6 +64,12 @@ struct SessionFlowView: View {
     @State var expandedThoughts: Set<String> = []
     /// 工具条目显式展开/收起覆盖值；缺省展开策略由工具状态决定。
     @State var expandedTools: [String: Bool] = [:]
+    /// 权限解析后仍保留选项名称，供已选徽标在待处理请求移除后展示选项名。
+    @State var resolvedPermissionOptionNames: [String: [String: String]] = [:]
+    /// 正在提交的权限选项 ID；非空时禁用选项按钮，防止重复提交。
+    @State var resolvingPermissionOptionID: String?
+    /// 当前权限提交任务；用于重入保护与消失时取消。
+    @State var permissionTask: Task<Void, Never>?
 
     /// 根会话的会话条目；无细分上报时回退为 prompt 与最终输出两项。
     private var items: [SessionItem] {
@@ -110,11 +116,21 @@ struct SessionFlowView: View {
         let all = items
         let counts = kindCounts(all)
         let shown = filtered(from: all)
-        let childItems = childItemsBySession()
-        let directChildren = model.rows.map(\.snapshot).filter { $0.parentID == snapshot.id }
-        let childMap: [String: String] = rawMode
-            ? [:]
-            : childMapCache.childMap(
+        let subagents = model.subagents(for: snapshot.id)
+        let childItems = subagents.isEmpty ? [:] : childItemsBySession()
+        let rawItems = rawMode ? all + subagents.flatMap { childItems[$0.id] ?? [] } : []
+        let childMap: [String: String] = {
+            guard !rawMode else { return [:] }
+            let hasMCPTool = shown.contains { item in
+                guard item.kind == .tool, let tool = item.tool else { return false }
+                let name = tool.name ?? ""
+                return name.hasPrefix("polygate_") || tool.kind == "mcp"
+            }
+            guard hasMCPTool else { return [:] }
+            let directChildren = model.rows.compactMap { row -> InvocationSnapshot? in
+                row.snapshot.parentID == snapshot.id ? row.snapshot : nil
+            }
+            return childMapCache.childMap(
                 invocationID: snapshot.id,
                 items: shown,
                 children: directChildren,
@@ -127,6 +143,7 @@ struct SessionFlowView: View {
                     )
                 }
             )
+        }()
         VStack(spacing: 0) {
             toolbar(counts: counts, total: all.count)
             Rectangle().fill(PGTheme.border).frame(height: 1)
@@ -135,13 +152,12 @@ struct SessionFlowView: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         metaDisclosure
                         if !rawMode {
-                            let subagents = model.subagents(for: snapshot.id)
                             if !subagents.isEmpty {
                                 subagentSection(subagents, childItemsBySession: childItems, childMap: childMap)
                             }
                         }
                         if rawMode {
-                            rawTextBlock(all)
+                            rawTextBlock(rawItems)
                         } else if shown.isEmpty {
                             Text(PGI18n.t("no_items_under_current_filter"))
                                 .font(.system(size: 11.5))
@@ -169,12 +185,17 @@ struct SessionFlowView: View {
             }
         }
         .background(PGTheme.surface)
+        .onDisappear {
+            permissionTask?.cancel()
+            permissionTask = nil
+            resolvingPermissionOptionID = nil
+        }
     }
 
-    /// 顶部工具栏：过滤选项及计数、自动跟随与纯文本模式切换。
+    /// 顶部工具栏：过滤选项及计数占一行，自动跟随与纯文本模式切换另起一行，避免窄检查器内横向溢出。
     private func toolbar(counts: [SessionItemKind: Int], total: Int) -> some View {
         VStack(spacing: 6) {
-            HStack(spacing: 4) {
+            PGFlowLayout(spacing: 4) {
                 ForEach(SessionFilter.allCases) { item in
                     let active = filter == item
                     Button {
@@ -185,6 +206,7 @@ struct SessionFlowView: View {
                         HStack(spacing: 3) {
                             Text(item.title)
                                 .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                                .lineLimit(1)
                             if let count = countFor(item, counts: counts, total: total), count > 0 {
                                 Text("\(count)")
                                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
@@ -205,12 +227,19 @@ struct SessionFlowView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(rawMode)
+                    .opacity(rawMode ? 0.45 : 1)
                 }
-                Spacer(minLength: 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+                Spacer(minLength: 0)
                 Button(autoFollow ? PGI18n.t("auto_follow") : PGI18n.t("auto_follow_paused")) {
                     autoFollow.toggle()
                 }
                 .buttonStyle(PGSoftButtonStyle(compact: true, tint: autoFollow ? PGTheme.accent : PGTheme.muted))
+                .disabled(rawMode)
+                .opacity(rawMode ? 0.45 : 1)
                 Button(rawMode ? PGI18n.t("conversation") : PGI18n.t("plain_text")) {
                     rawMode.toggle()
                 }
@@ -294,16 +323,19 @@ struct SessionFlowView: View {
     private func rawTextBlock(_ items: [SessionItem]) -> some View {
         let plain = items.map { item -> String in
             switch item.kind {
-            case .userPrompt: return PGI18n.t("用户 prompt:\n\(item.text)")
-            case .thought: return PGI18n.t("思考:\n\(item.text)")
-            case .message: return PGI18n.t("助手消息:\n\(item.text)")
-            case .tool: return PGI18n.t("工具 \(item.tool?.name ?? item.tool?.title ?? ""): \(item.tool?.rawOutput ?? item.tool?.contentText ?? "")")
-            case .plan: return PGI18n.t("计划: \((item.planSteps ?? []).map(\.content).joined(separator: "；"))")
+            case .userPrompt: return "\(PGI18n.t("user_prompt")):\n\(item.text)"
+            case .thought: return "\(PGI18n.t("thinking_process")):\n\(item.text)"
+            case .message: return "\(PGI18n.t("assistant_message")):\n\(item.text)"
+            case .tool: return "\(PGI18n.t("tool")) \(item.tool?.name ?? item.tool?.title ?? ""): \(item.tool?.rawOutput ?? item.tool?.contentText ?? "")"
+            case .plan: return "\(PGI18n.t("plan_2")): \((item.planSteps ?? []).map(\.content).joined(separator: "；"))"
             case .permission:
                 let resolution = item.permissionResolution?.displayText ?? PGI18n.t("waiting_for_selection")
-                return PGI18n.t("权限: \(item.text) → \(resolution)")
-            case .notice: return PGI18n.t("通知: \(item.text)")
-            case .sessionMessage: return PGI18n.t("会话消息:\n\(item.text)")
+                return "\(PGI18n.t("permission")): \(item.text) → \(resolution)"
+            case .notice:
+                return item.text.isEmpty
+                    ? PGI18n.t("notice")
+                    : "\(PGI18n.t("notice")): \(item.text)"
+            case .sessionMessage: return "\(PGI18n.t("session_message")):\n\(item.text)"
             }
         }.joined(separator: "\n\n————\n\n")
         return PGCodeBlock(text: plain.isEmpty ? PGI18n.t("empty") : plain, maxHeight: nil, onCopy: { value in
@@ -492,22 +524,33 @@ private final class SessionChildMapCache {
     }
 }
 
-/// 思考条目 token 数缓存：按条目 id 与文本复用近似计数结果。
+/// 思考条目 token 数缓存：按条目 id 与字符数复用近似计数结果，只保存计数、不保留全文副本。
 final class SessionTokenCountCache {
     private struct Entry {
-        let text: String
+        let characterCount: Int
         let count: Int
     }
 
+    /// 缓存上限：超出后按插入顺序淘汰最旧条目，避免长会话累积无限增长。
+    private let maxEntries = 256
     private var entries: [String: Entry] = [:]
+    private var insertionOrder: [String] = []
 
-    /// 返回按 UTF-8/字符长度粗略估算的 token 数；文本变化时更新缓存。
+    /// 返回按字符长度粗略估算的 token 数；文本变化时更新缓存。
     func approximateTokens(for id: String, text: String) -> Int {
-        if let entry = entries[id], entry.text == text {
+        let charCount = text.count
+        if let entry = entries[id], entry.characterCount == charCount {
             return entry.count
         }
-        let count = max(1, text.count / 4)
-        entries[id] = Entry(text: text, count: count)
+        let count = max(1, charCount / 4)
+        if entries[id] == nil {
+            if insertionOrder.count >= maxEntries {
+                let evicted = insertionOrder.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
+            insertionOrder.append(id)
+        }
+        entries[id] = Entry(characterCount: charCount, count: count)
         return count
     }
 }

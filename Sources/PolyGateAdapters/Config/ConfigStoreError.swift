@@ -27,7 +27,7 @@ public enum ConfigStoreError: Error, Equatable, Sendable, LocalizedError {
         return false
     }
 
-    /// 出错涉及的配置文件名；`invalidConfig` 无关联文件，返回 nil。
+    /// 出错涉及的配置文件名或路径标签；`invalidConfig` 无关联文件，返回 nil。
     public var fileName: String? {
         switch self {
         case .corrupt(let file, _), .io(let file, _):

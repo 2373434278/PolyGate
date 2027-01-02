@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2027-01-02T00:00:00Z",
+  "plugins": [
+    {
+      "schemaVersion": 1,
+      "id": "claude-agent-acp",
+      "name": "Claude Agent",
+      "summary": "Anthropic Claude 的 ACP 适配器，由 PolyGate 托管 Bun 运行时启动。",
+      "authors": ["Anthropic", "Zed Industries", "JetBrains"],
+      "tags": ["Anthropic", "编码", "ACP"],
+      "icon": "claude-color",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/agentclientprotocol/claude-agent-acp",
+      "repo": "https://github.com/agentclientprotocol/claude-agent-acp",
+      "distribution": {"kind": "npm", "package": "@agentclientprotocol/claude-agent-acp", "version": "0.120.1"},
+      "entry": "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+      "args": [],
+      "runtimeRequirement": ">=1.5.0 <2.0.0",
+      "source": "builtin"
+    },
+    {
+      "schemaVersion": 1,
+      "id": "codex-acp",
+      "name": "Codex",
+      "summary": "OpenAI Codex 的 ACP 适配器，由 PolyGate 托管 Bun 运行时启动。",
+      "authors": ["OpenAI", "JetBrains", "Zed Industries"],
+      "tags": ["OpenAI", "编码", "ACP"],
+      "icon": "codex-color",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/agentclientprotocol/codex-acp",
+      "repo": "https://github.com/agentclientprotocol/codex-acp",
+      "distribution": {"kind": "npm", "package": "@agentclientprotocol/codex-acp", "version": "2.18.0"},
+      "entry": "node_modules/@agentclientprotocol/codex-acp/dist/index.js",
+      "args": [],
+      "runtimeRequirement": ">=1.5.0 <2.0.0",
+      "source": "builtin"
+    },
+    {
+      "schemaVersion": 1,
+      "id": "pi-acp",
+      "name": "Pi",
+      "summary": "Pi 编码 Agent 的 ACP 适配器，由 PolyGate 托管 Bun 运行时启动。",
+      "authors": ["Earendil Works"],
+      "tags": ["Pi", "编码", "ACP"],
+      "license": "MIT",
+      "homepage": "https://github.com/svkozak/pi-acp",
+      "repo": "https://github.com/svkozak/pi-acp",
+      "distribution": {"kind": "npm", "package": "pi-acp", "version": "0.0.36"},
+      "entry": "node_modules/pi-acp/dist/index.js",
+      "args": [],
+      "runtimeRequirement": ">=1.5.0 <2.0.0",
+      "source": "builtin"
+    },
+    {
+      "schemaVersion": 1,
+      "id": "deepagents-acp",
+      "name": "DeepAgents",
+      "summary": "LangChain DeepAgents 的 ACP 适配器，由 PolyGate 托管 Bun 运行时启动。",
+      "authors": ["LangChain"],
+      "tags": ["LangChain", "DeepAgents", "ACP"],
+      "license": "MIT",
+      "homepage": "https://github.com/langchain-ai/deepagentsjs",
+      "repo": "https://github.com/langchain-ai/deepagentsjs",
+      "distribution": {"kind": "npm", "package": "deepagents-acp", "version": "0.1.7"},
+      "entry": "node_modules/deepagents-acp/dist/cli.js",
+      "args": [],
+      "runtimeRequirement": ">=1.5.0 <2.0.0",
+      "source": "builtin"
+    }
+  ]
+}

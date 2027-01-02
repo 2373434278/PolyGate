@@ -9,6 +9,12 @@ struct AgentsScreen: View {
     @State private var editor: AgentEditorState?
     @State private var search = ""
     @State private var filter: AgentFilter = .all
+    /// 启用切换进行中的 Agent id 集合；由页面持有，避免列表行被回收后丢失互斥保护。
+    @State private var togglingAgentIDs: Set<String> = []
+    /// 删除进行中的 Agent id 集合；由页面持有，避免重复删除。
+    @State private var deletingAgentIDs: Set<String> = []
+    /// 启用切换请求期间的乐观状态（按 Agent id 索引）。
+    @State private var pendingEnabledByAgent: [String: Bool] = [:]
 
     /// 列表筛选类别：全部、已启用、已停用，以及观测到支持 HTTP MCP（可派生子调用）的 Agent。
     private enum AgentFilter: String, CaseIterable, Identifiable {
@@ -53,19 +59,13 @@ struct AgentsScreen: View {
     }
 
     var body: some View {
+        let activeCounts = activeInvocationCounts
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
-                statsRow
+                statsRow(activeCounts: activeCounts)
                 toolbar
-                if let banner = model.fatalBanner, banner.fileName == "agents.json", banner.canRecover {
-                    PGInlineBanner(
-                        title: PGI18n.t("agents_json_corrupted"),
-                        message: PGI18n.t("the_registry_has_not_been_loaded_and_the_original_file_was"),
-                        tone: .danger
-                    )
-                }
-                content
+                content(activeCounts: activeCounts)
             }
             .padding(.horizontal, 24)
             .padding(.top, 22)
@@ -83,7 +83,7 @@ struct AgentsScreen: View {
     private var header: some View {
         HStack(alignment: .bottom, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Agents")
+                Text(PGI18n.t("agents"))
                     .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(PGTheme.ink)
                 Text(PGI18n.t("register_local_acp_agent_commands_id_is_generated_at_creat"))
@@ -110,8 +110,17 @@ struct AgentsScreen: View {
         }
     }
 
-    private var statsRow: some View {
-        let activeAgents = sortedAgents.filter { model.hasActiveInvocation(agentID: $0.id) }.count
+    /// 单次遍历快照，按目标 Agent 汇总活动调用数量；供统计与各卡片复用。
+    private var activeInvocationCounts: [String: Int] {
+        var counts: [String: Int] = [:]
+        for snapshot in model.snapshots.values where snapshot.state.isActive {
+            counts[snapshot.targetAgentID, default: 0] += 1
+        }
+        return counts
+    }
+
+    private func statsRow(activeCounts: [String: Int]) -> some View {
+        let activeAgents = sortedAgents.filter { (activeCounts[$0.id] ?? 0) > 0 }.count
         let httpCount = sortedAgents.filter { model.observedInfo(for: $0.id)?.supportsHTTPMCP == true }.count
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
             PGStatTile(
@@ -131,7 +140,7 @@ struct AgentsScreen: View {
             PGStatTile(
                 title: PGI18n.t("active_agents"),
                 value: "\(activeAgents)",
-                subtitle: PGI18n.t("command_editing_and_deletion_are_locked_during_active_call"),
+                subtitle: PGI18n.t("command_editing_and_deletion_are_locked_during_active_calls"),
                 icon: "waveform.path.ecg",
                 tint: PGTheme.violet
             )
@@ -164,7 +173,7 @@ struct AgentsScreen: View {
 
     /// 列表区域：区分无 Agent、筛选无结果与正常列表三种状态，并绑定 Agent 编辑 sheet。
     @ViewBuilder
-    private var content: some View {
+    private func content(activeCounts: [String: Int]) -> some View {
         if sortedAgents.isEmpty {
             VStack(spacing: 9) {
                 ZStack {
@@ -208,7 +217,24 @@ struct AgentsScreen: View {
                     AgentCardView(
                         model: model,
                         agent: agent,
-                        accent: accentColor(agentID: agent.id)
+                        accent: accentColor(agentID: agent.id),
+                        activeCount: activeCounts[agent.id] ?? 0,
+                        toggleBusy: Binding(
+                            get: { togglingAgentIDs.contains(agent.id) },
+                            set: { busy in
+                                if busy { togglingAgentIDs.insert(agent.id) } else { togglingAgentIDs.remove(agent.id) }
+                            }
+                        ),
+                        deleting: Binding(
+                            get: { deletingAgentIDs.contains(agent.id) },
+                            set: { isDeleting in
+                                if isDeleting { deletingAgentIDs.insert(agent.id) } else { deletingAgentIDs.remove(agent.id) }
+                            }
+                        ),
+                        pendingEnabled: Binding(
+                            get: { pendingEnabledByAgent[agent.id] },
+                            set: { pendingEnabledByAgent[agent.id] = $0 }
+                        )
                     ) {
                         editor = AgentEditorState(editing: agent)
                     }

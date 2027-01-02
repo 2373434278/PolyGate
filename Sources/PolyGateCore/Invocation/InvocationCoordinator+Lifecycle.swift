@@ -1,5 +1,9 @@
 import Foundation
+import os
 import PolyGateDomain
+
+/// 终态调用历史写入失败日志；不打断调用收尾流程。
+private let historyLogger = Logger(subsystem: "dev.polygate.app", category: "call-history")
 
 extension InvocationCoordinator {
     // MARK: - 取消 / 失败 / 完成
@@ -10,8 +14,10 @@ extension InvocationCoordinator {
             .filter { $0.parentID == id && !$0.snapshot.state.isTerminal && !$0.finalizing && !$0.cancelling }
             .map(\.id)
             .sorted()
-        for childID in childIDs {
-            await requestCancel(invocationID: childID, reason: .parentCancelled)
+        await withTaskGroup(of: Void.self) { group in
+            for childID in childIDs {
+                group.addTask { await self.requestCancel(invocationID: childID, reason: .parentCancelled) }
+            }
         }
     }
 
@@ -61,6 +67,8 @@ extension InvocationCoordinator {
                     message: "权限等待超时（\(InvocationFormatting.secondsText(limits.permissionTimeout)) 秒），按取消处理"
                 )
             )
+        case .invalidPermissionOption:
+            return (.cancelled, GatewayError(code: .cancelled, message: "权限选项无效，按取消处理"))
         case .userCancelled:
             return (.cancelled, GatewayError(code: .cancelled, message: "调用已取消"))
         case .parentCancelled:
@@ -73,18 +81,27 @@ extension InvocationCoordinator {
     /// 将活动调用以失败收尾；若已进入取消流程则交给取消流程决定终态，避免重复 finalize。
     func failInvocation(invocationID id: String, error: GatewayError) async {
         guard let inv = active[id], !inv.snapshot.state.isTerminal, !inv.finalizing else { return }
-        if inv.cancelReason != nil {
+        if inv.cancelling {
             // 取消流程正在收尾，由 requestCancel 决定终态。
             return
         }
         await cancelChildren(of: id)
+        // cancelChildren 挂起期间可能已由 requestCancel 启动取消流程；必须以最新活动条目为准。
+        guard let current = active[id], !current.snapshot.state.isTerminal, !current.finalizing else { return }
+        if current.cancelling { return }
+        if let reason = current.cancelReason {
+            // 已记录取消原因但取消流程尚未启动：按取消原因落终态，避免调用永久停留在活动状态。
+            let (state, cancelError) = cancelOutcome(for: reason)
+            await finalize(invocationID: id, state: state, stopReason: nil, error: cancelError)
+            return
+        }
         await finalize(invocationID: id, state: .failed, stopReason: nil, error: error)
     }
 
     /// 依据 prompt 结果完成调用：已取消/超时优先按取消原因落终态，
     /// Agent 返回 cancelled 视为取消，其余仅在 `prompting` 状态标记 completed。
     func completeInvocation(invocationID id: String, outcome: PromptOutcome) async {
-        guard let inv = active[id], !inv.snapshot.state.isTerminal, !inv.finalizing, !inv.cancelling else { return }
+        guard var inv = active[id], !inv.snapshot.state.isTerminal, !inv.finalizing, !inv.cancelling else { return }
         if let reason = inv.cancelReason {
             // 取消/超时已在进行，按取消原因落终态（不误判为 completed）
             await cancelChildren(of: id)
@@ -105,6 +122,23 @@ extension InvocationCoordinator {
                 await failInvocation(invocationID: id, error: error)
             }
             return
+        }
+        // 多待决权限场景下 Agent 可能在其它的权限仍待处理时结束本轮：先迁回 prompting，
+        // 再由 finalize 取消剩余权限，避免合法完成被误判为协议错误。
+        if inv.machine.state == .waitingForPermission {
+            do {
+                try inv.machine.transition(to: .prompting)
+            } catch {
+                await failInvocation(
+                    invocationID: id,
+                    error: GatewayError(code: .protocolError, message: "非法状态迁移：waitingForPermission → prompting")
+                )
+                return
+            }
+            inv.snapshot.synchronizeState(from: inv.machine)
+            inv.snapshot.updatedAt = Date()
+            active[id] = inv
+            guard isActiveInvocation(id) else { return }
         }
         guard inv.machine.state == .prompting else {
             await failInvocation(
@@ -186,7 +220,9 @@ extension InvocationCoordinator {
         // 先发布终态结果到保留区，再执行撤销/清理：避免 snapshot()/waitForResult() 在 await 窗口丢失终态。
         retained[id] = snapshot
         results[id] = result
-        if snapshot.parentID == nil {
+        // 以有效根登记根树：父快照缺失时当前调用即根，父调用仍活动时归属父根，避免把终态子调用当成根。
+        let effectiveRoot = effectiveRootID(for: id)
+        if effectiveRoot == id, !retainedRootOrder.contains(id) {
             retainedRootOrder.append(id)
         }
 
@@ -206,7 +242,7 @@ extension InvocationCoordinator {
         }
 
         // 保留终态快照；超过上限淘汰最老终态根树
-        if snapshot.parentID == nil {
+        if effectiveRoot == id {
             await evictOldRootsIfNeeded()
         }
 
@@ -239,9 +275,22 @@ extension InvocationCoordinator {
             isLocalizable: true
         )))
 
+        // 终态结果与事件已完整发布后再唤醒等待者，且不等待同步历史落盘（JSONL 重写可能阻塞磁盘 I/O）。
         if let pendingWaiters = waiters.removeValue(forKey: id) {
             for waiter in pendingWaiters {
                 waiter.resume(returning: result)
+            }
+        }
+
+        if let record = CallHistoryRecord(
+            snapshot: terminalSnapshot,
+            targetAgentName: inv.target.name,
+            usage: inv.contextUsage
+        ) {
+            do {
+                try await history.append(record)
+            } catch {
+                historyLogger.error("调用历史写入失败 invocation=\(id) error=\(SensitiveText.errorDescription(error))")
             }
         }
 
@@ -252,12 +301,14 @@ extension InvocationCoordinator {
     private func evictOldRootsIfNeeded() async {
         while retainedRootOrder.count > limits.finishedRootLimit {
             let oldestRoot = retainedRootOrder.removeFirst()
-            if active.values.contains(where: { $0.rootID == oldestRoot }) {
+            guard retained[oldestRoot] != nil else { continue }
+            let activeRoots = Set(active.keys.map { effectiveRootID(for: $0) })
+            if activeRoots.contains(oldestRoot) {
                 // 活动调用永不被淘汰（理论上终态根不应有活动后代，这里保守跳过）。
                 retainedRootOrder.append(oldestRoot)
                 break
             }
-            let treeIDs = retained.values.filter { $0.rootID == oldestRoot }.map(\.id).sorted()
+            let treeIDs = retained.keys.filter { effectiveRootID(for: $0) == oldestRoot }.sorted()
             for tid in treeIDs {
                 retained.removeValue(forKey: tid)
                 results.removeValue(forKey: tid)

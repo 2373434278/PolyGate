@@ -73,11 +73,26 @@ public struct UpdatePackageVerifier: Sendable {
         }
         try Task.checkCancellation()
 
-        // 3. 直接解析 Info.plist
-        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
-        guard fm.fileExists(atPath: plistURL.path),
-              let plistData = try? Data(contentsOf: plistURL) else {
+        // 3. 直接解析 Info.plist；Contents 与 Info.plist 均不得是符号链接。
+        let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+        guard fm.fileExists(atPath: contentsURL.path) else {
             throw AppUpdateError.invalidPackage("缺少 Contents/Info.plist")
+        }
+        if try isSymbolicLink(contentsURL, fm: fm) {
+            throw AppUpdateError.invalidPackage("Contents 目录不能是符号链接")
+        }
+        let plistURL = contentsURL.appendingPathComponent("Info.plist")
+        guard fm.fileExists(atPath: plistURL.path) else {
+            throw AppUpdateError.invalidPackage("缺少 Contents/Info.plist")
+        }
+        if try isSymbolicLink(plistURL, fm: fm) {
+            throw AppUpdateError.invalidPackage("Contents/Info.plist 不能是符号链接")
+        }
+        let plistData: Data
+        do {
+            plistData = try Data(contentsOf: plistURL)
+        } catch {
+            throw AppUpdateError.invalidPackage("读取 Contents/Info.plist 失败: \(error.localizedDescription)")
         }
         let plistObject: Any
         do {

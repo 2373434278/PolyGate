@@ -28,21 +28,34 @@ extension ACPAgentSession {
         let id = nextRequestID
         nextRequestID += 1
         let requestID = RequestId.int(id)
-        let frame = ACPWireCodec.encodeRequest(id: requestID, method: method, params: params)
+        let frame: Data
+        do {
+            frame = try ACPWireCodec.encodeRequest(id: requestID, method: method, params: params)
+        } catch {
+            throw protocolFailureNow("无法编码 JSON-RPC 请求：\(SensitiveText.errorDescription(error))")
+        }
         guard !frame.isEmpty else {
             throw protocolFailureNow("无法编码 JSON-RPC 请求")
         }
-        let outcome: Result<JsonValue, GatewayError> = await withCheckedContinuation { (continuation: CheckedContinuation<Result<JsonValue, GatewayError>, Never>) in
-            if let failure = self.protocolFailure ?? self.terminalError {
-                continuation.resume(returning: .failure(failure))
-                return
-            }
-            self.pending[requestID] = (continuation, method, rpcErrorCode)
-            if !self.thenWriteFrameLocked(frame) {
-                if let entry = self.pending.removeValue(forKey: requestID) {
-                    entry.continuation.resume(returning: .failure(self.exitError()))
+        let outcome: Result<JsonValue, GatewayError> = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Result<JsonValue, GatewayError>, Never>) in
+                if let failure = self.protocolFailure ?? self.terminalError {
+                    continuation.resume(returning: .failure(failure))
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(returning: .failure(GatewayError(code: .cancelled, message: "调用已取消")))
+                    return
+                }
+                self.pending[requestID] = (continuation, method, rpcErrorCode)
+                if !self.thenWriteFrameLocked(frame) {
+                    if let entry = self.pending.removeValue(forKey: requestID) {
+                        entry.continuation.resume(returning: .failure(self.exitError()))
+                    }
                 }
             }
+        } onCancel: { [weak self] in
+            Task { await self?.cancelPendingRequest(requestID) }
         }
         switch outcome {
         case .success(let result):
@@ -52,17 +65,23 @@ extension ACPAgentSession {
         }
     }
 
+    /// 调用方任务取消时移除并失败对应待决请求，避免调用方永久挂起与 pending 泄漏。
+    private func cancelPendingRequest(_ id: RequestId) {
+        guard let entry = pending.removeValue(forKey: id) else { return }
+        entry.continuation.resume(returning: .failure(GatewayError(code: .cancelled, message: "调用已取消")))
+    }
+
     /// 完成与 id 对应的成功响应；未知 id 静默忽略。
     func handleResponse(id: RequestId, result: JsonValue) {
         guard let entry = pending.removeValue(forKey: id) else {
             // 未知 id 的响应：忽略（可能已取消或超时）
             return
         }
-        entry.continuation.resume(returning: .success(result))
         if entry.method == "session/prompt" {
-            // prompt 响应到达：结束事件流，协调器排空此前所有 update 后再做终态迁移
+            // prompt 响应到达：先结束事件流再通知等待方，保证协调器排空此前所有 update 的先后顺序
             finishEventsIfNeeded()
         }
+        entry.continuation.resume(returning: .success(result))
     }
 
     /// 完成与 id 对应的 JSON-RPC 错误响应；未知 id 静默忽略。
@@ -82,10 +101,10 @@ extension ACPAgentSession {
             message: "JSON-RPC error \(error.code): \(error.message)",
             stderrTail: stderrTailOrNil()
         )
-        entry.continuation.resume(returning: .failure(gatewayError))
         if entry.method == "session/prompt" {
             finishEventsIfNeeded()
         }
+        entry.continuation.resume(returning: .failure(gatewayError))
     }
 
     /// 处理响应缺少 `result` 的协议违规：仅当 id 对应待决请求时终止会话并完成该 pending；
@@ -118,7 +137,8 @@ extension ACPAgentSession {
         let title = toolCall?["title"]?.stringValue
             ?? toolCall?["toolCallId"]?.stringValue
             ?? "toolCall"
-        guard let rawOptionValues = paramsObject["options"]?.arrayValue else {
+        guard let rawOptionValues = paramsObject["options"]?.arrayValue, !rawOptionValues.isEmpty else {
+            // 空 options 无法供人工审批，也不应登记为待决请求（否则代理等待一个没有可选项的回答）。
             sendErrorResponse(id: id, code: -32602, message: "Invalid params: options")
             return
         }
@@ -133,8 +153,11 @@ extension ACPAgentSession {
         }
         var options: [PolyGateDomain.PermissionOption] = []
         for raw in rawOptions {
-            guard let optionId = raw["optionId"]?.stringValue,
-                  let name = raw["name"]?.stringValue else { continue }
+            guard let optionId = raw["optionId"]?.stringValue, !optionId.isEmpty,
+                  let name = raw["name"]?.stringValue else {
+                sendErrorResponse(id: id, code: -32602, message: "Invalid params: options")
+                return
+            }
             options.append(PolyGateDomain.PermissionOption(optionId: optionId, name: name, kind: raw["kind"]?.stringValue))
         }
 
@@ -159,6 +182,10 @@ extension ACPAgentSession {
             localID = "perm-\(invocationID)-child-\(requestSessionID.utf8.count):\(requestSessionID)-\(id.wireString)"
         } else {
             localID = "perm-\(invocationID)-\(id.wireString)"
+        }
+        guard pendingPermissionIDs[localID] == nil else {
+            protocolViolation("session/request_permission 重复的请求 id：\(id.wireString)")
+            return
         }
         pendingPermissionIDs[localID] = id
         let request = PermissionRequest(
@@ -415,7 +442,8 @@ extension ACPAgentSession {
 
     /// 根会话配置项更新：沿用既有模式/模型解析并发布 `.observed`。
     private func applyConfigOptionUpdate(_ update: [String: JsonValue]) {
-        let dict = ACPWireCodec.foundationObject(from: .object(update)) as? [String: Any] ?? [:]
+        // 更新项本身已是 JsonValue；转换失败时按空配置处理（不改变快照）。
+        let dict = (try? ACPWireCodec.foundationObject(from: .object(update))) as? [String: Any] ?? [:]
         let rawOptions = dict["configOptions"] as? [[String: Any]]
             ?? dict["options"] as? [[String: Any]]
             ?? []
@@ -491,18 +519,28 @@ extension ACPAgentSession {
             return
         case .dropped:
             let continuation = self.continuation
-            Task.detached {
+            let retryID = UUID()
+            let task = Task { [weak self] in
                 while !Task.isCancelled {
                     switch continuation.yield(event) {
                     case .enqueued, .terminated:
+                        await self?.removeDroppedEventRetryTask(id: retryID)
                         return
                     case .dropped:
+                        // 会话已收尾或 actor 已释放时停止重试，避免后台任务与 continuation 无限存活。
+                        if await self?.eventsFinished ?? true {
+                            await self?.removeDroppedEventRetryTask(id: retryID)
+                            return
+                        }
                         try? await Task.sleep(for: .milliseconds(10))
                     @unknown default:
+                        await self?.removeDroppedEventRetryTask(id: retryID)
                         return
                     }
                 }
+                await self?.removeDroppedEventRetryTask(id: retryID)
             }
+            droppedEventRetryTasks[retryID] = task
         @unknown default:
             return
         }
@@ -519,9 +557,13 @@ extension ACPAgentSession {
 
     /// 向 Agent 回写 JSON-RPC 错误响应；写入失败由统一写失败路径处理。
     private func sendErrorResponse(id: RequestId, code: Int, message: String) {
-        let frame = ACPWireCodec.encodeErrorResponse(id: id, code: code, message: message)
-        guard !frame.isEmpty else { return }
-        _ = thenWriteFrameLocked(frame)
+        do {
+            let frame = try ACPWireCodec.encodeErrorResponse(id: id, code: code, message: message)
+            guard !frame.isEmpty else { return }
+            _ = thenWriteFrameLocked(frame)
+        } catch {
+            protocolViolation("无法编码 JSON-RPC 错误响应：\(SensitiveText.errorDescription(error))")
+        }
     }
 
     // MARK: - 写帧
@@ -548,10 +590,11 @@ extension ACPAgentSession {
         return true
     }
 
-    /// 处理 stdin 写入失败：标记 stdin 已关闭，记录 `.targetExited` 终态错误并立即结束事件流，
-    /// 避免子进程未退出时调用方等待事件流排空直至超时。
+    /// 处理 stdin 写入失败：标记 stdin 已关闭并记录 `.targetExited` 终态错误。
+    /// 若目标进程已经退出，先给 stdout 读取任务一个很短的排空窗口，让残余帧（例如非 JSON 输出）
+    /// 有机会优先触发协议违规；进程仍存活时则直接按终态收尾，避免调用方等待事件流排空直至超时。
     private func handleWriteFailure(_ error: Error) {
-        logger.debug("stdin write failed: \(error.localizedDescription, privacy: .public)")
+        logger.debug("stdin write failed: \(SensitiveText.errorDescription(error), privacy: .public)")
         guard !stdinClosed else { return }
         stdinClosed = true
         self.stdinHandle = nil
@@ -562,6 +605,32 @@ extension ACPAgentSession {
         )
         if terminalError == nil {
             terminalError = failure
+        }
+        Task { [weak self] in
+            await self?.finishAfterWriteFailure()
+        }
+    }
+
+    /// stdin 写失败后的收尾：短暂等待进程退出/EOF 排空，再在未出现协议违规时完成终态。
+    private func finishAfterWriteFailure() async {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
+        while !finalized && protocolFailure == nil && exitStatus == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard !finalized, protocolFailure == nil else { return }
+        if exitStatus == nil {
+            completeAfterExit()
+            return
+        }
+        let drainDeadline = ContinuousClock.now.advanced(by: .milliseconds(300))
+        while !finalized && !stdoutEOFHandled && ContinuousClock.now < drainDeadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard !finalized else { return }
+        if !stdoutEOFHandled {
+            drainStdoutAtEOF()
+            guard !finalized, protocolFailure == nil else { return }
+            stdoutEOFHandled = true
         }
         completeAfterExit()
     }

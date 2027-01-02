@@ -12,7 +12,7 @@ struct ContextPane: View {
 
     /// 用户临时切换的窗口大小；nil 表示采用 usage 上报的 size。
     @State private var windowOverride: Int? = nil
-    /// 按会话集合修订号缓存 token 分类估算，避免每次渲染重扫全部条目字符。
+    /// 按当前调用条目签名缓存 token 分类估算，避免无关调用的流式更新使缓存失效。
     @State private var estimateCache = SessionEstimateCache()
 
     /// 当前调用的上下文用量快照；未上报时为 nil。
@@ -24,7 +24,6 @@ struct ContextPane: View {
     private var estimatedCategories: [(label: String, tokens: Int, color: Color)] {
         let contributions = estimateCache.estimate(
             invocationID: snapshot.id,
-            revision: model.syncedRevisions.sessionItems,
             items: model.rootSessionItems(for: snapshot.id)
         )
         let entries: [(String, Int, Color)] = [
@@ -44,8 +43,8 @@ struct ContextPane: View {
                     usageHeader(usage)
                     kpiGrid(usage)
                     contextBar(usage)
-                    estimatedBreakdown(usage)
-                    noteBox(usage)
+                    estimatedBreakdown
+                    noteBox
                 }
                 .padding(13)
                 .animation(PGMotion.standard, value: windowOverride)
@@ -177,7 +176,7 @@ struct ContextPane: View {
                     .foregroundStyle(PGTheme.softCaption)
                 Spacer()
                 if let cost = usage.costAmount {
-                    Text(String(format: "$%.4f %@", cost, usage.currency ?? ""))
+                    Text(usage.currency.map { String(format: "%.4f %@", cost, $0) } ?? String(format: "%.4f", cost))
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(PGTheme.faint)
                 }
@@ -210,7 +209,7 @@ struct ContextPane: View {
 
     /// 估算构成区：堆叠占比条及各分类的进度条、token 数与百分比。
     @ViewBuilder
-    private func estimatedBreakdown(_ usage: ContextUsageSnapshot) -> some View {
+    private var estimatedBreakdown: some View {
         let categories = estimatedCategories
         let total = max(1, categories.reduce(0) { $0 + $1.tokens })
         VStack(alignment: .leading, spacing: 8) {
@@ -282,7 +281,7 @@ struct ContextPane: View {
     }
 
     /// 底部说明框，提示已用/窗口数据来自 ACP usage_update 且构成仅为估算。
-    private func noteBox(_ usage: ContextUsageSnapshot) -> some View {
+    private var noteBox: some View {
         VStack(alignment: .leading, spacing: 4) {
             Label(PGI18n.t("description"), systemImage: "info.circle")
                 .font(.system(size: 10.5, weight: .semibold))
@@ -298,21 +297,42 @@ struct ContextPane: View {
     }
 }
 
-/// 按调用 id 与集合修订号缓存估算结果；缓存对象由 `@State` 持有，仅在条目修订号变化时重算。
+/// 按调用 id 与条目内容摘要缓存估算结果；影响估算的字段变化时才重算。
 private final class SessionEstimateCache {
-    private var invocationID = ""
-    private var revision = -1
+    private struct Signature: Equatable {
+        let invocationID: String
+        let count: Int
+        let digest: Int
+
+        init(invocationID: String, items: [SessionItem]) {
+            self.invocationID = invocationID
+            self.count = items.count
+            var hasher = Hasher()
+            for item in items {
+                hasher.combine(item.kind.rawValue)
+                hasher.combine(item.text)
+                hasher.combine(item.tool?.rawInput)
+                hasher.combine(item.tool?.rawOutput)
+                hasher.combine(item.tool?.contentText)
+                hasher.combine(item.planSteps?.map(\.content))
+                hasher.combine(item.noticeDetail)
+            }
+            self.digest = hasher.finalize()
+        }
+    }
+
+    private var cachedSignature: Signature?
     private var result: [SessionTokenKind: Int] = [:]
 
-    /// 返回该调用在指定修订号下的 token 分类估算。
-    func estimate(invocationID: String, revision: Int, items: [SessionItem]) -> [SessionTokenKind: Int] {
-        if self.invocationID == invocationID, self.revision == revision {
+    /// 返回该调用在当前条目状态下的 token 分类估算；仅当条目签名变化时重算。
+    func estimate(invocationID: String, items: [SessionItem]) -> [SessionTokenKind: Int] {
+        let signature = Signature(invocationID: invocationID, items: items)
+        if cachedSignature == signature {
             return result
         }
         let computed = SessionDerivation.estimatedTokensByKind(items: items)
-        self.invocationID = invocationID
-        self.revision = revision
-        self.result = computed
+        cachedSignature = signature
+        result = computed
         return computed
     }
 }

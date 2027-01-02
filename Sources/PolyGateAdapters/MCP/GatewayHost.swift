@@ -18,7 +18,11 @@ public actor GatewayHost {
     private var runTask: Task<Void, Never>?
     private var runFinishedGeneration = 0
     private var runToken = 0
+    private var activeGeneration: Int?
+    /// 上一次 stop 超时后仍未完成收尾的代次；仅该代次允许在迟到结束时清理遗留任务。
+    private var timedOutGeneration: Int?
     private var stopping = false
+    private var stopCompletedGeneration: Int?
     private var shutdownTimedOut = false
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var startResolved = false
@@ -106,19 +110,26 @@ public actor GatewayHost {
                 }
             }
             self.runTask = task
+            self.activeGeneration = generation
         }
 
         switch result {
         case .success(let actualPort):
-            guard generation == runToken, !stopping else {
+            guard isCurrentRun(generation) else {
                 throw GatewayStartError.failed(reason: "网关已停止")
             }
             boundPort = actualPort
+            guard isCurrentRun(generation) else {
+                throw GatewayStartError.failed(reason: "网关已停止")
+            }
             await endpoint.setPort(actualPort)
-            guard generation == runToken, !stopping else {
+            guard isCurrentRun(generation) else {
                 throw GatewayStartError.failed(reason: "网关已停止")
             }
             await events.publish(.gatewayStatus(.running(port: actualPort)))
+            guard isCurrentRun(generation) else {
+                throw GatewayStartError.failed(reason: "网关已停止")
+            }
             return actualPort
         case .failure(let error):
             if generation == runToken {
@@ -128,13 +139,26 @@ public actor GatewayHost {
                     await pollSleep()
                 }
                 if generation == runToken, runFinishedGeneration >= generation {
-                    runTask = nil
                     boundPort = nil
+                    // 先清理端点再释放 runTask，避免并发 start 在 clear 前完成绑定后被旧 clear 覆盖。
                     await endpoint.clear()
+                    if generation == runToken, runFinishedGeneration >= generation {
+                        runTask = nil
+                        if activeGeneration == generation { activeGeneration = nil }
+                    }
                 }
             }
             throw error
         }
+    }
+
+    /// 判断启动代次是否仍是当前有效运行（未被 stop 取消、未提前结束且任务仍登记）。
+    private func isCurrentRun(_ generation: Int) -> Bool {
+        generation == runToken
+            && !stopping
+            && runTask != nil
+            && activeGeneration == generation
+            && runFinishedGeneration < generation
     }
 
     /// 关闭监听、断开所有 MCP 会话，并等待在途 handler 收到取消。
@@ -155,7 +179,7 @@ public actor GatewayHost {
             stopWaiters.removeAll()
             for waiter in waiters { waiter.resume() }
         }
-        let generation = runToken
+        let generation = activeGeneration ?? runFinishedGeneration
         runToken += 1
         let task = runTask
         task?.cancel()
@@ -172,15 +196,22 @@ public actor GatewayHost {
         guard runFinishedGeneration >= generation else {
             // 旧 server 仍在运行：保留 runTask 防止下一次 start 重叠监听，并上报失败状态。
             shutdownTimedOut = true
+            timedOutGeneration = generation
             await events.publish(.gatewayStatus(.failed(message: "网关未能及时停止")))
             return
         }
         // 监听已停止后再断开全部会话，避免 stop 期间新建会话泄漏。
-        await mcpHost.closeAllSessions()
-        runTask = nil
-        boundPort = nil
-        await endpoint.clear()
-        await events.publish(.gatewayStatus(.stopped))
+        // 若 runEnded 已在新 generation 启动前完成收尾，则只保留 stop 的停止状态发布，不重复清理。
+        let needsTeardown = runTask != nil || activeGeneration == generation || boundPort != nil
+        if needsTeardown {
+            await mcpHost.closeAllSessions()
+            runTask = nil
+            if activeGeneration == generation { activeGeneration = nil }
+            boundPort = nil
+            await endpoint.clear()
+            stopCompletedGeneration = generation
+            await events.publish(.gatewayStatus(.stopped))
+        }
     }
 
     // MARK: - 事件回调
@@ -208,16 +239,31 @@ public actor GatewayHost {
     private func runEnded(error: Error?, generation: Int) async {
         runFinishedGeneration = max(runFinishedGeneration, generation)
         guard generation == runToken else {
-            // stop() 超时后旧 server 才退出：清理遗留 task，避免下次 start 永久拒绝。
-            if runTask != nil {
-                runTask = nil
-                boundPort = nil
-                shutdownTimedOut = false
-                await endpoint.clear()
-            }
+            // 仅清理由 stop 超时遗留、尚未被新 generation 接管的旧任务。
+            guard !stopping, stopCompletedGeneration != generation, runTask != nil,
+                  activeGeneration == generation, runFinishedGeneration == generation,
+                  timedOutGeneration == generation else { return }
+            boundPort = nil
+            shutdownTimedOut = false
+            timedOutGeneration = nil
+            await endpoint.clear()
+            guard !stopping, stopCompletedGeneration != generation, runTask != nil,
+                  activeGeneration == generation, runFinishedGeneration == generation,
+                  timedOutGeneration == nil else { return }
+            await mcpHost.closeAllSessions()
+            guard !stopping, stopCompletedGeneration != generation, runTask != nil,
+                  activeGeneration == generation, runFinishedGeneration == generation,
+                  timedOutGeneration == nil else { return }
+            await events.publish(.gatewayStatus(.stopped))
+            guard !stopping, stopCompletedGeneration != generation, runTask != nil,
+                  activeGeneration == generation, runFinishedGeneration == generation,
+                  timedOutGeneration == nil else { return }
+            runTask = nil
+            activeGeneration = nil
             return
         }
         runTask = nil
+        if activeGeneration == generation { activeGeneration = nil }
         if !startResolved {
             startResolved = true
             let mapped: Error
@@ -235,7 +281,7 @@ public actor GatewayHost {
         boundPort = nil
         await endpoint.clear()
         if let error, !(error is CancellationError) {
-            await events.publish(.gatewayStatus(.failed(message: "网关异常退出：\(error.localizedDescription)")))
+            await events.publish(.gatewayStatus(.failed(message: "网关异常退出：\(SensitiveText.errorDescription(error))")))
         } else {
             await events.publish(.gatewayStatus(.stopped))
         }
@@ -252,7 +298,7 @@ public actor GatewayHost {
         if description.contains("Address already in use") || description.contains("errno: 48") {
             return .portInUse(port: requestedPort)
         }
-        return .failed(reason: "网关启动失败：\(error.localizedDescription)")
+        return .failed(reason: "网关启动失败：\(SensitiveText.errorDescription(error))")
     }
 
     // MARK: - 请求处理

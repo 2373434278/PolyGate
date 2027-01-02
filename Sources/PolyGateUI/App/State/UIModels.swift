@@ -97,8 +97,8 @@ public enum InvokeCaller: Equatable, Sendable, Hashable {
 
 /// 「发起调用」弹窗中尚未提交的草稿表单。
 public struct InvokeDraft: Identifiable, Equatable, Sendable {
-    /// 草稿行的稳定标识。
-    public let id: UUID
+    /// 草稿行的稳定标识；重放时由 `replayCopy()` 重新生成。
+    public var id: UUID
     /// 目标 Agent 的标识。
     public var targetAgentID: String
     /// 显式选择的模型 id；`nil` 表示使用默认模型。
@@ -133,6 +133,14 @@ public struct InvokeDraft: Identifiable, Equatable, Sendable {
         self.prompt = prompt
         self.cwd = cwd
         self.precheck = precheck
+    }
+
+    /// 复制草稿用于重放：保留全部输入内容、生成新标识并清空预检结果。
+    public func replayCopy() -> InvokeDraft {
+        var copy = self
+        copy.id = UUID()
+        copy.precheck = nil
+        return copy
     }
 }
 
@@ -212,6 +220,31 @@ public struct ToastState: Identifiable, Equatable, Sendable {
     public init(text: String, kind: ToastKind = .info) {
         self.text = text
         self.kind = kind
+    }
+}
+
+/// 调用历史页的状态筛选条件。
+public enum HistoryStateFilter: String, CaseIterable, Identifiable, Sendable {
+    /// 全部终态记录。
+    case all
+    /// 仅成功完成。
+    case completed
+    /// 仅失败。
+    case failed
+    /// 仅取消。
+    case cancelled
+
+    /// 以原始值作为稳定标识。
+    public var id: String { rawValue }
+
+    /// 经本地化翻译后的筛选标题。
+    public var title: String {
+        switch self {
+        case .all: return PGI18n.t("all")
+        case .completed: return PGI18n.t("completed")
+        case .failed: return PGI18n.t("failed")
+        case .cancelled: return PGI18n.t("cancelled")
+        }
     }
 }
 

@@ -21,17 +21,25 @@ public actor InvocationCoordinator {
     let events: any EventPublishing
     let permissions: any PermissionResolving
     let endpoint: any MCPEndpointLocating
+    /// 终态调用历史写入端口；写入失败只记录日志，不改变调用结果。
+    let history: any CallHistoryRecording
 
     var active: [String: ActiveInvocation] = [:]
     private var reservations: Set<UUID> = []
     /// 运行时切换/更新安装闸门嵌套计数；大于 0 时阻止新的并发名额预占/启动，避免旧运行时被替换后仍有调用写入。
     private var runtimeSwitchDepth = 0
+    /// 等待活动调用排空期间的准入暂停嵌套计数；大于 0 时阻止新的预占、探测与启动。
+    private var mutationDeferralDepth = 0
     var retained: [String: InvocationSnapshot] = [:]
     var retainedRootOrder: [String] = []
     var results: [String: Result<AgentCallResult, GatewayError>] = [:]
     var waiters: [String: [CheckedContinuation<Result<AgentCallResult, GatewayError>, Never>]] = [:]
     var cleanupTasks: [String: Task<Void, Never>] = [:]
     var sessionsClosing: [String: any AgentSession] = [:]
+    /// 正在创建或探测中的会话 id；排除在独占变更许可之外。
+    private var probesInFlight: Set<String> = []
+    /// `shutdown(timeout:)` 开始后置为 true 且不再复位：晚到的探测会话会被立即强制结束。
+    private var shutdownInProgress = false
     var observedByAgent: [String: AgentObservedInfo] = [:]
 
     /// 每次模型切换的单调序号；用于丢弃被后续选择取代的旧切换。
@@ -48,6 +56,7 @@ public actor InvocationCoordinator {
     ///   - events: 事件发布器，所有快照、时间线、会话条目均经此输出。
     ///   - permissions: 权限请求代理，将待决权限转交调用方并等待结果。
     ///   - endpoint: 网关 MCP 端点，用于向支持 HTTP MCP 的 Agent 注入 server 配置。
+    ///   - history: 终态调用历史写入端口；写入失败仅记录日志，不改变调用结果。
     public init(
         limits: GatewayLimits,
         registry: any AgentRegistry,
@@ -55,7 +64,8 @@ public actor InvocationCoordinator {
         tokenVault: any TokenVaulting,
         events: any EventPublishing,
         permissions: any PermissionResolving,
-        endpoint: any MCPEndpointLocating
+        endpoint: any MCPEndpointLocating,
+        history: any CallHistoryRecording
     ) {
         self.limits = limits
         self.registry = registry
@@ -64,6 +74,7 @@ public actor InvocationCoordinator {
         self.events = events
         self.permissions = permissions
         self.endpoint = endpoint
+        self.history = history
     }
 
     // MARK: - 并发名额
@@ -81,9 +92,45 @@ public actor InvocationCoordinator {
         runtimeSwitchDepth -= 1
     }
 
-    /// 原子预占一个并发名额；运行时切换中或全局活动调用 + 预占已达上限时立即抛 `BUSY`，不排队。
+    /// 原子获取短时独占变更许可：仅当无活动/预占调用且无其他切换闸门时成功，并在释放前阻止新调用准入。
+    /// - Returns: 是否成功获取许可。
+    public func beginExclusiveMutation() -> Bool {
+        guard runtimeSwitchDepth == 0,
+              active.isEmpty,
+              reservations.isEmpty,
+              probesInFlight.isEmpty,
+              sessionsClosing.isEmpty else {
+            return false
+        }
+        runtimeSwitchDepth = 1
+        return true
+    }
+
+    /// 结束 `beginExclusiveMutation` 获取的独占变更许可；必须与一次成功获取配对。
+    public func endExclusiveMutation() {
+        precondition(runtimeSwitchDepth > 0, "endExclusiveMutation 调用次数多于 beginExclusiveMutation")
+        runtimeSwitchDepth -= 1
+    }
+
+    /// 登记等待活动调用排空期间的调用准入暂停；阻止新的预占、探测与启动，支持嵌套计数。
+    /// `reserveSlot` 同时检查 `runtimeSwitchDepth` 与 `mutationDeferralDepth`，因此排空等待期间
+    /// 新调用一律立即得到 `BUSY`，不会在排空过程中重新增长活动调用数。
+    public func beginExclusiveMutationDeferral() {
+        mutationDeferralDepth += 1
+    }
+
+    /// 结束等待活动调用排空期间的调用准入暂停；必须与一次 `beginExclusiveMutationDeferral` 配对。
+    public func endExclusiveMutationDeferral() {
+        precondition(
+            mutationDeferralDepth > 0,
+            "endExclusiveMutationDeferral 调用次数多于 beginExclusiveMutationDeferral"
+        )
+        mutationDeferralDepth -= 1
+    }
+
+    /// 原子预占一个并发名额；运行时切换/等待排空期间或全局活动调用 + 预占已达上限时立即抛 `BUSY`，不排队。
     public func reserveSlot() throws -> ReservationTicket {
-        if runtimeSwitchDepth > 0 {
+        if runtimeSwitchDepth > 0 || mutationDeferralDepth > 0 {
             throw GatewayError(code: .busy, message: "运行时正在切换，请稍后重试")
         }
         try ConcurrencyPolicy.validate(
@@ -109,9 +156,20 @@ public actor InvocationCoordinator {
     /// 已被 `reserveSlot` 预占但尚未被 `start` 消费的名额数量。
     public func reservedSlotCount() -> Int { reservations.count }
 
-    /// 并发名额使用情况：`active` 为活动调用数，`reserved` 为待消费预占数。
-    public func concurrencyUsage() -> (active: Int, reserved: Int) {
-        (active.count, reservations.count)
+    /// 并发名额使用情况：`active` 为活动调用数，`reserved` 为待消费预占数，`admissionBlocked` 表示运行时切换/排空闸门是否阻止新准入。
+    public func concurrencyUsage() -> (active: Int, reserved: Int, admissionBlocked: Bool) {
+        (active.count, reservations.count, runtimeSwitchDepth > 0 || mutationDeferralDepth > 0)
+    }
+
+    /// 独占变更许可的完整阻塞状态（活动/预占/探测/收尾会话与切换闸门深度）。
+    public func exclusiveMutationUsage() -> ExclusiveMutationUsage {
+        ExclusiveMutationUsage(
+            active: active.count,
+            reserved: reservations.count,
+            probesInFlight: probesInFlight.count,
+            sessionsClosing: sessionsClosing.count,
+            runtimeSwitchDepth: runtimeSwitchDepth
+        )
     }
 
     /// 按 ID 查询调用快照：优先返回活动调用，其次返回保留的终态快照；不存在返回 `nil`。
@@ -165,6 +223,14 @@ public actor InvocationCoordinator {
         let resolvedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         let probeCwd = resolvedCwd.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.path : resolvedCwd
         let probeID = "probe-\(UUID().uuidString.lowercased())"
+        guard runtimeSwitchDepth == 0, mutationDeferralDepth == 0 else {
+            return .failure(GatewayError(code: .busy, message: "运行时正在切换，请稍后重试"))
+        }
+        guard !shutdownInProgress else {
+            return .failure(GatewayError(code: .cancelled, message: "应用正在退出，探测已取消"))
+        }
+        probesInFlight.insert(probeID)
+        defer { probesInFlight.remove(probeID) }
         let session: any AgentSession
         do {
             session = try await sessionFactory.makeSession(
@@ -177,6 +243,12 @@ public actor InvocationCoordinator {
         }
         // 从创建起即纳入关闭跟踪：探测进行中或成功后的后台 shutdown 都受 shutdown(timeout:) 管理。
         sessionsClosing[probeID] = session
+        if shutdownInProgress {
+            // 创建期间已开始退出：晚到的会话不能逃逸，立即强制结束并返回取消。
+            await session.forceKill()
+            cleanupDidFinish(invocationID: probeID)
+            return .failure(GatewayError(code: .cancelled, message: "应用正在退出，探测已取消"))
+        }
         guard let probing = session as? any AgentObservationProbing else {
             await session.forceKill()
             cleanupDidFinish(invocationID: probeID)
@@ -195,7 +267,7 @@ public actor InvocationCoordinator {
         case .success(let info):
             let merged = (observedByAgent[agentID] ?? AgentObservedInfo()).merging(info)
             observedByAgent[agentID] = merged
-            await events.publish(.agentObserved(agentID: agentID, info: info))
+            await events.publish(.agentObserved(agentID: agentID, info: merged))
             // 收尾放在后台，避免已拿到模型列表的 UI 等待进程退出；登记清理以使 shutdown 可等待/强制终止。
             scheduleCleanup(invocationID: probeID, session: session, eventsTask: nil)
             return .success(merged)
@@ -217,7 +289,7 @@ public actor InvocationCoordinator {
         guard reservations.remove(ticket.id) != nil else {
             throw GatewayError(code: .busy, message: "并发预留票据无效或已被消费")
         }
-        if runtimeSwitchDepth > 0 {
+        if runtimeSwitchDepth > 0 || mutationDeferralDepth > 0 {
             throw GatewayError(code: .busy, message: "运行时正在切换，请稍后重试")
         }
         let id = UUID().uuidString.lowercased()
@@ -360,28 +432,57 @@ public actor InvocationCoordinator {
     /// 清除没有任何活动后代的终态根树；返回被删除的全部调用 id（根 + 后代）并发布 `.cleared`。
     @discardableResult
     public func clearFinished() async -> Set<String> {
-        let activeRoots = Set(active.values.map(\.rootID))
-        let terminalRoots = retained.values
-            .filter { $0.parentID == nil && !activeRoots.contains($0.rootID) }
-            .map(\.id)
+        let activeRoots = Set(active.keys.map { effectiveRootID(for: $0) })
+        var effectiveRoots: [String: String] = [:]
+        effectiveRoots.reserveCapacity(retained.count)
+        for id in retained.keys {
+            effectiveRoots[id] = effectiveRootID(for: id)
+        }
+        let terminalRoots = retained.values.filter { snapshot in
+            effectiveRoots[snapshot.id] == snapshot.id
+                && snapshot.isTerminal
+                && !activeRoots.contains(snapshot.rootID)
+        }.map(\.id)
         guard !terminalRoots.isEmpty else { return [] }
         let rootSet = Set(terminalRoots)
-        var removed = Set<String>()
-        for (id, snapshot) in retained where rootSet.contains(snapshot.rootID) {
-            removed.insert(id)
-        }
+        let removed = Set(retained.keys.filter { rootSet.contains(effectiveRoots[$0] ?? $0) })
         guard !removed.isEmpty else { return [] }
         for id in removed {
             retained.removeValue(forKey: id)
             results.removeValue(forKey: id)
         }
-        retainedRootOrder.removeAll { rootSet.contains($0) }
+        retainedRootOrder.removeAll { rootSet.contains($0) || retained[$0] == nil }
         await events.publish(.cleared(invocationIDs: removed.sorted()))
         return removed
     }
 
-    /// App 退出：并行取消全部活动调用，最多等待 `timeout`，之后强制结束剩余子进程。
+    /// 在活动区与保留区沿 `parentID` 上溯得到有效根。
+    /// 父快照缺失或父调用不在内存中时，把当前调用视为有效根；用于对齐 UI 的根行判定与终态清理/淘汰。
+    func effectiveRootID(for id: String) -> String {
+        var current = id
+        var visited = Set<String>()
+        while visited.insert(current).inserted {
+            let parentID: String?
+            if let snapshot = retained[current] {
+                parentID = snapshot.parentID
+            } else if let invocation = active[current] {
+                parentID = invocation.snapshot.parentID
+            } else {
+                return current
+            }
+            guard let parentID,
+                  retained[parentID] != nil || active[parentID] != nil else {
+                return current
+            }
+            current = parentID
+        }
+        return current
+    }
+
+    /// App 退出：并行取消全部活动调用，最多等待 `timeout`，之后强制结束剩余子进程与探测会话。
     public func shutdown(timeout: Duration = .seconds(GatewayTeardown.appShutdownSeconds)) async {
+        shutdownInProgress = true
+        defer { shutdownInProgress = false }
         let topIDs = active.values.filter { invocation in
             guard let parentID = invocation.parentID else { return true }
             guard let parent = active[parentID] else { return true }
@@ -404,7 +505,7 @@ public actor InvocationCoordinator {
                 break
             }
         }
-        while !cleanupTasks.isEmpty && ContinuousClock.now < deadline {
+        while (!cleanupTasks.isEmpty || !probesInFlight.isEmpty) && ContinuousClock.now < deadline {
             do {
                 try await Task.sleep(for: .milliseconds(20))
             } catch {

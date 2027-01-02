@@ -13,11 +13,11 @@ struct ACPStderrTailBuffer {
         self.maxBytes = max(0, maxBytes)
     }
 
-    /// 追加新读入的 stderr 字节；超过 `2 * maxBytes` 时才压缩一次，摊薄整窗拷贝。
+    /// 追加新读入的 stderr 字节；超过 `maxBytes` 且超出量大于 `maxBytes` 时才压缩一次，摊薄整窗拷贝。
     mutating func append(_ chunk: Data) {
         guard maxBytes > 0 else { return }
         buffer.append(chunk)
-        if buffer.count > maxBytes * 2 {
+        if buffer.count > maxBytes, buffer.count - maxBytes > maxBytes {
             buffer = Data(buffer.suffix(maxBytes))
         }
     }

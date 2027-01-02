@@ -21,21 +21,42 @@ public enum LibraryCatalog {
         uniquingKeysWith: { first, _ in first }
     )
 
-    /// 目录中重复出现的条目 id（按首次出现后的重复顺序）；正常应为空，用于诊断与测试复制粘贴错误。
-    public static var duplicateIDs: [String] {
-        var seen: Set<String> = []
-        var duplicates: [String] = []
-        for item in items where !seen.insert(item.id).inserted && !duplicates.contains(item.id) {
-            duplicates.append(item.id)
-        }
-        return duplicates
-    }
-
     /// 按 id 查找（对应原型 `PG.Library.find`）。
     public static func find(_ id: String) -> LibraryItem? { byID[id] }
 
-    /// 推荐位三项（顺序与原型 `PICK_IDS` 一致）。
-    public static var heroPicks: [LibraryItem] { pickIDs.compactMap { byID[$0] } }
+    /// 推荐位三项（顺序与原型 `PICK_IDS` 一致）；`pickIDs` 与条目 `heroPick` 标记不一致时在调试构建中断言失败。
+    public static var heroPicks: [LibraryItem] {
+        let resolved = items.filter(\.heroPick)
+        assert(
+            resolved.map(\.id) == pickIDs,
+            "pickIDs 与条目 heroPick 标记不一致；实际: \(resolved.map(\.id)) 期望: \(pickIDs)"
+        )
+        return resolved
+    }
+
+    /// 规范化发布版本：去除首尾空白与紧邻数字的 `v`/`V` 前缀；仅允许 ASCII 字母、数字与 `.`、`_`、`-`，否则返回 `nil`（失败关闭）。
+    public static func normalizedReleaseVersion(_ rawVersion: String) -> String? {
+        let trimmed = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let stripped: Substring
+        if trimmed.count > 1, let first = trimmed.first, first == "v" || first == "V",
+           let second = trimmed.dropFirst().first, second.isASCII, second.isNumber {
+            stripped = trimmed.dropFirst()
+        } else {
+            stripped = trimmed[...]
+        }
+        guard !stripped.isEmpty else { return nil }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard stripped.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return String(stripped)
+    }
+
+    /// 生成源码构建条目的终端安装命令（当前仅 OpenCodeReview）；与 `LibraryItem.sourceBuildSpec` 使用相同的规范化版本与构建参数，版本缺失或非法时返回 `nil`。
+    public static func sourceBuildInstallCommand(version: String) -> String? {
+        guard let normalized = normalizedReleaseVersion(version) else { return nil }
+        let directory = "open-code-review-\(normalized)"
+        return "curl -fsSL https://codeload.github.com/alibaba/open-code-review/tar.gz/refs/tags/v\(normalized) | tar -xz && make -C \(directory) VERSION=v\(normalized) GIT_COMMIT=PolyGate build && make -C \(directory)/acp build"
+    }
 
     /// 把搜索框内容拆成小写 token（按空白切分并丢弃空项）。
     public static func tokens(for query: String) -> [String] {

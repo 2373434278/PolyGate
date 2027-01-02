@@ -8,31 +8,32 @@ public final class UpdateInstallLease: @unchecked Sendable {
     /// 仅保护 `releaseHandler` 的一次性取出；所有公开操作与 `deinit` 线程安全。
     private let lock = NSLock()
     private var releaseHandler: (@Sendable () async -> Void)?
+    private var releaseTask: Task<Void, Never>?
 
     /// 创建租约；`releaseHandler` 必须可在任意线程调用且自身幂等。
     public init(releaseHandler: @escaping @Sendable () async -> Void) {
         self.releaseHandler = releaseHandler
     }
 
-    /// 归还租约；重复调用无效果。
+    /// 归还租约；重复或并发调用都会等待同一次释放完成。
     public func release() async {
-        if let handler = takeReleaseHandler() {
-            await handler()
-        }
+        await releaseTaskOnce()?.value
     }
 
+    /// 丢弃租约时异步归还；释放仍在运行时不会阻塞析构。
     deinit {
-        if let handler = takeReleaseHandler() {
-            Task { await handler() }
-        }
+        _ = releaseTaskOnce()
     }
 
-    /// 在同步上下文取出并清空释放回调，保证只执行一次。
-    private func takeReleaseHandler() -> (@Sendable () async -> Void)? {
+    /// 在锁内取出释放回调并只创建一个释放任务；并发调用复用同一任务。
+    private func releaseTaskOnce() -> Task<Void, Never>? {
         lock.lock()
         defer { lock.unlock() }
-        let handler = releaseHandler
+        if let releaseTask { return releaseTask }
+        guard let handler = releaseHandler else { return nil }
         releaseHandler = nil
-        return handler
+        let task = Task { await handler() }
+        releaseTask = task
+        return task
     }
 }

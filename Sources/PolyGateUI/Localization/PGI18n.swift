@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import os
+import PolyGateDomain
 
 /// 界面显示语言（对应原型 `polygate-prototype-language`）。
 public enum PGLanguage: String, CaseIterable, Sendable, Identifiable {
@@ -72,6 +73,7 @@ public enum PGI18n {
     @MainActor public static let state = PGLanguageState()
 
     /// 当前界面语言的便捷读写入口；主线程读取可观察状态以触发 SwiftUI 重绘，后台线程读取线程安全快照。
+    /// 主线程写入经可观察状态的 `didSet` 同步线程安全快照；后台写入先同步快照再切到主线程更新状态。
     public static var language: PGLanguage {
         get {
             if Thread.isMainThread {
@@ -80,10 +82,10 @@ public enum PGI18n {
             return languageStore.current()
         }
         set {
-            languageStore.set(newValue)
             if Thread.isMainThread {
                 MainActor.assumeIsolated { state.language = newValue }
             } else {
+                languageStore.set(newValue)
                 Task { @MainActor in state.language = newValue }
             }
         }
@@ -108,6 +110,7 @@ public enum PGI18n {
         guard !messageKey.isEmpty else { return messageKey }
         return EnglishCatalog.shared.source(messageKey)
     }
+
 }
 
 /// i18n 目录单例：启动时加载中英文 JSON 并预编译动态正则规则；负责按语言查找文案、
@@ -127,8 +130,8 @@ final class EnglishCatalog: @unchecked Sendable {
     private let regexLock = NSLock()
     /// 翻译结果缓存锁，翻译计算不在锁内执行，避免阻塞其他线程。
     private let cacheLock = NSLock()
-    /// 动态捕获正则的编译缓存；`failedCapturePatterns` 记录编译失败的模式以避免重复尝试。
-    private var captureRegexCache: [String: NSRegularExpression] = [:]
+    /// 动态捕获正则的编译缓存（按条目数淘汰最旧条目）；`failedCapturePatterns` 记录编译失败的模式以避免重复尝试。
+    private var captureRegexCache = BoundedCache<String, NSRegularExpression>(maxEntries: 256)
     /// 已知无法编译的捕获模式集合，命中时直接返回 `nil`。
     private var failedCapturePatterns: Set<String> = []
     /// 英文翻译结果缓存：相同输入（含无法翻译的原样结果）直接复用，避免重复跑函数规则与正则。
@@ -151,8 +154,11 @@ final class EnglishCatalog: @unchecked Sendable {
         self.zhKey = reverse
         var compiled: [(NSRegularExpression, String)] = []
         for pattern in PGI18nDynamicRules.patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern.0) {
+            do {
+                let regex = try NSRegularExpression(pattern: pattern.0)
                 compiled.append((regex, pattern.1))
+            } catch {
+                Self.logger.error("i18n dynamic pattern failed to compile \(pattern.0, privacy: .public): \(SensitiveText.errorDescription(error), privacy: .public)")
             }
         }
         self.rules = compiled
@@ -168,7 +174,7 @@ final class EnglishCatalog: @unchecked Sendable {
             let data = try Data(contentsOf: url)
             return try JSONDecoder().decode([String: String].self, from: data)
         } catch {
-            logger.error("i18n catalog \(name, privacy: .public) failed to load: \(error.localizedDescription, privacy: .public)")
+            logger.error("i18n catalog \(name, privacy: .public) failed to load: \(SensitiveText.errorDescription(error), privacy: .public)")
             return [:]
         }
     }
@@ -185,11 +191,19 @@ final class EnglishCatalog: @unchecked Sendable {
         return input
     }
 
-    /// 将输入翻译为英文：依次尝试精确键、去空白后的键、中文原文反查键、去空白反查键、
-    /// 纯 ASCII 快速返回、函数式规则、正则模板规则与末尾括号兜底；全部未命中则原样返回。
-    /// 结果按输入缓存，计算期间不持有全局锁，可安全并发调用。
+    /// 将输入翻译为英文：逐行独立翻译（保留换行），每行依次尝试精确键、去空白后的键、
+    /// 中文原文反查键、去空白反查键、纯 ASCII 快速返回、函数式规则、正则模板规则与末尾括号兜底；
+    /// 全部未命中则原样返回。结果按输入缓存，计算期间不持有全局锁，可安全并发调用。
     func translate(_ input: String) -> String {
         if let cached = cachedTranslation(input) { return cached }
+        if input.contains("\n") {
+            let translated = input
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { translate(String($0)) }
+                .joined(separator: "\n")
+            storeTranslation(translated, for: input)
+            return translated
+        }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if let hit = en[input] {
             storeTranslation(hit, for: input)
@@ -240,9 +254,10 @@ final class EnglishCatalog: @unchecked Sendable {
 
     /// 写入翻译结果缓存；锁只覆盖缓存读写。
     private func storeTranslation(_ result: String, for input: String) {
+        let cost = min(input.utf8.count + result.utf8.count + 64, translationCache.maxCost)
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        translationCache.set(input, result, cost: input.utf8.count + result.utf8.count + 64)
+        translationCache.set(input, result, cost: cost)
     }
 
     /// 递归翻译文本并去除首尾空白，用于动态规则中嵌套翻译片段。
@@ -256,7 +271,7 @@ final class EnglishCatalog: @unchecked Sendable {
     private func captures(_ pattern: String, _ text: String) -> [String]? {
         var cached: NSRegularExpression?
         regexLock.lock()
-        if let existing = captureRegexCache[pattern] {
+        if let existing = captureRegexCache.get(pattern) {
             cached = existing
         } else if failedCapturePatterns.contains(pattern) {
             regexLock.unlock()
@@ -268,19 +283,19 @@ final class EnglishCatalog: @unchecked Sendable {
         if let cached {
             regex = cached
         } else {
-            guard let compiled = try? NSRegularExpression(pattern: pattern) else {
+            do {
+                let compiled = try NSRegularExpression(pattern: pattern)
+                regexLock.lock()
+                captureRegexCache.set(pattern, compiled, cost: 1)
+                regexLock.unlock()
+                regex = compiled
+            } catch {
+                Self.logger.error("i18n dynamic capture pattern failed to compile \(pattern, privacy: .public): \(SensitiveText.errorDescription(error), privacy: .public)")
                 regexLock.lock()
                 failedCapturePatterns.insert(pattern)
                 regexLock.unlock()
                 return nil
             }
-            regexLock.lock()
-            if captureRegexCache.count >= 256, let oldest = captureRegexCache.keys.first {
-                captureRegexCache.removeValue(forKey: oldest)
-            }
-            captureRegexCache[pattern] = compiled
-            regexLock.unlock()
-            regex = compiled
         }
         guard let match = regex.firstMatch(in: text, options: [], range: NSRange(text.startIndex..., in: text)) else {
             return nil
@@ -307,9 +322,7 @@ final class EnglishCatalog: @unchecked Sendable {
     /// 原型 `PG_I18N_RULES` 中以函数实现的动态规则。
     private func translateFunctionRule(_ trimmed: String) -> String? {
         if let m = captures(#"^已复制 (.+)$"#, trimmed) {
-            let label = m[1]
-            let r = translated(label)
-            return r != label ? "Copied " + r : "Copied " + label
+            return "Copied " + translated(m[1])
         }
         if let m = captures(#"^(\d+) 次调用$"#, trimmed) {
             return m[1] + (m[1] == "1" ? " call" : " calls")

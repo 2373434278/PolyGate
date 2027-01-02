@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PolyGateCore
 
 // MARK: - 官方源实现
@@ -11,6 +12,16 @@ import PolyGateCore
 /// - MCP 本地 npx 服务（Playwright / Filesystem / Sentry / Supabase）：npm registry `/latest`
 /// - GitHub MCP Server：GitHub Releases latest（同步 Docker 镜像标签）
 public struct LibraryOnlineFetcher: LibraryOnlineFetching {
+    /// 记录未映射目录条目等诊断信息。
+    private static let logger = Logger(subsystem: "dev.polygate.app", category: "library-online")
+
+    /// 不允许作为注册表二进制协议命令的常见 shell/解释器名及包/脚本运行器，避免合成命令诱导执行任意脚本。
+    private static let disallowedBinaryCommands: Set<String> = [
+        "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
+        "env", "open", "osascript", "sudo", "python", "python3", "perl", "ruby", "node",
+        "npx", "npm", "pnpm", "yarn", "bun", "deno", "uv", "uvx", "php", "lua", "tclsh", "curl"
+    ]
+
     /// 目录条目对应的官方发布源；决定查询端点与解析/替换策略。
     private enum Source: Sendable {
         case acpRegistry(registryID: String)
@@ -31,6 +42,14 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
         "acp-amp": .acpRegistry(registryID: "amp-acp"),
         "acp-qwen": .acpRegistry(registryID: "qwen-code"),
         "acp-opencodereview": .githubRelease(repo: "alibaba/open-code-review"),
+        "acp-kimi": .npmPackage("@moonshot-ai/kimi-code"),
+        "acp-kilo": .acpRegistry(registryID: "kilo"),
+        "acp-mistral-vibe": .githubRelease(repo: "mistralai/mistral-vibe"),
+        "acp-pi": .npmPackage("pi-acp"),
+        "acp-deepagents": .acpRegistry(registryID: "deepagents"),
+        "acp-crush": .githubRelease(repo: "charmbracelet/crush"),
+        "acp-codewhale": .npmPackage("codewhale"),
+        "acp-hermes": .githubRelease(repo: "NousResearch/hermes-agent"),
 
         "mcp-github": .githubRelease(repo: "github/github-mcp-server"),
         "mcp-notion": .mcpRegistry(serverName: "com.notion/mcp", search: "notion"),
@@ -101,6 +120,10 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
 
         let sourceIDs = items.filter { Self.sources[$0.id] != nil }.map(\.id)
         let failedIDs = sourceIDs.filter { releases[$0] == nil }
+        let unmappedIDs = items.map(\.id).filter { Self.sources[$0] == nil }
+        if !unmappedIDs.isEmpty {
+            Self.logger.debug("目录条目缺少官方发布源映射：\(unmappedIDs.joined(separator: ", "), privacy: .public)")
+        }
         return LibraryOnlineFetchResult(releases: releases, failedIDs: failedIDs)
     }
 
@@ -245,7 +268,9 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
         let version = normalizedVersion(agent.version)
         guard !version.isEmpty else { return nil }
         let npx = agent.distribution?.npx
-        let binary = selectMacOSBinary(agent.distribution?.binary)
+        let binary = selectMacOSBinary(agent.distribution?.binary).flatMap { candidate in
+            isSafeBinaryCommand(candidate.cmd) ? candidate : nil
+        }
         let currentCommand = item.installCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let prefersNpx = currentCommand.hasPrefix("npx") || binary == nil
 
@@ -263,8 +288,6 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
             }
         } else if let binary, !binary.cmd.isEmpty {
             command = ([binary.cmd] + (binary.args ?? [])).map(shellToken).joined(separator: " ")
-        } else if let npx, !npx.package.isEmpty {
-            command = (["npx", "-y", npx.package] + (npx.args ?? [])).map(shellToken).joined(separator: " ")
         }
         return LibraryOnlineRelease(version: version, installCommand: command, agentArgs: agentArgs)
     }
@@ -293,6 +316,18 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
             return String(trimmed[..<at])
         }
         return trimmed
+    }
+
+    /// 校验注册表提供的二进制命令形态：单一路径/文件名、无上级目录分量，且不是 shell/解释器。
+    private static func isSafeBinaryCommand(_ raw: String) -> Bool {
+        let command = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty, command == raw, !command.hasPrefix("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/~+")
+        guard command.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return false }
+        let components = command.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.contains("..") else { return false }
+        let name = (command as NSString).lastPathComponent.lowercased()
+        return !name.isEmpty && !disallowedBinaryCommands.contains(name)
     }
 
     /// 对 shell 命令中的单个 token 做最小安全引用；普通包名/参数保持可读，含元字符时用单引号隔离。
@@ -397,9 +432,37 @@ public struct LibraryOnlineFetcher: LibraryOnlineFetching {
         case (nil, _): return 1
         case (_, nil): return -1
         case let (a?, b?):
-            if a == b { return 0 }
+            return comparePrereleaseIdentifiers(a, b)
+        }
+    }
+
+    /// 按 SemVer 预发布标识符规则比较：数字标识符按数值比较，数字低于字母数字，缺少标识符者优先级更低。
+    private static func comparePrereleaseIdentifiers(_ lhs: String, _ rhs: String) -> Int {
+        let left = lhs.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        let right = rhs.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        for index in 0..<max(left.count, right.count) {
+            guard index < left.count else { return -1 }
+            guard index < right.count else { return 1 }
+            let a = left[index]
+            let b = right[index]
+            if a == b { continue }
+            let aNumeric = !a.isEmpty && a.allSatisfy(\.isNumber)
+            let bNumeric = !b.isEmpty && b.allSatisfy(\.isNumber)
+            if aNumeric, bNumeric {
+                let aNormalized = a.drop(while: { $0 == "0" })
+                let bNormalized = b.drop(while: { $0 == "0" })
+                if aNormalized.count != bNormalized.count {
+                    return aNormalized.count < bNormalized.count ? -1 : 1
+                }
+                if aNormalized != bNormalized {
+                    return aNormalized < bNormalized ? -1 : 1
+                }
+                continue
+            }
+            if aNumeric != bNumeric { return aNumeric ? -1 : 1 }
             return a < b ? -1 : 1
         }
+        return 0
     }
 
     /// 拆分版本字符串供数值比较：按首个 `-` 分为核心版本与预发布标记，核心按 `.` 分段并只取每段开头的数字，缺失或非数字段按 0 处理。

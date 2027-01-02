@@ -36,12 +36,10 @@ struct LibrarySheetView: View {
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { actions.closeSheet() }
-                .transition(.opacity)
 
             panel
                 .frame(width: 460)
                 .frame(maxHeight: .infinity)
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
         }
     }
 
@@ -188,10 +186,15 @@ struct LibrarySheetView: View {
             callout(
                 icon: "info.circle",
                 title: PGI18n.t("official_docs"),
-                message: PGI18n.pick(
-                    "资料来自 \(item.publisher ?? item.author)。点击底部按钮会在新标签页打开原始页面；本原型不内嵌抓取正文。",
-                    "Published by \(item.publisher ?? item.author). The footer button opens the original page in a new tab; this prototype does not embed or fetch its contents."
-                ),
+                message: item.link == nil
+                    ? PGI18n.pick(
+                        "资料来自 \(item.publisher ?? item.author)。当前条目没有可用链接，无法打开原始页面；本应用不内嵌抓取正文。",
+                        "Published by \(item.publisher ?? item.author). This entry has no available link, so the original page cannot be opened; the app does not embed or fetch its contents."
+                    )
+                    : PGI18n.pick(
+                        "资料来自 \(item.publisher ?? item.author)。点击底部按钮会在新标签页打开原始页面；本应用不内嵌抓取正文。",
+                        "Published by \(item.publisher ?? item.author). The footer button opens the original page in a new tab; the app does not embed or fetch its contents."
+                    ),
                 success: false
             )
         case .acp:
@@ -251,8 +254,8 @@ struct LibrarySheetView: View {
                     icon: "exclamationmark.triangle.fill",
                     title: PGI18n.t("missing_runtime_component"),
                     message: PGI18n.pick(
-                        "已检测到 ACP 适配器（\(adapters)），但缺少配套运行组件（\(runtimes)）。请复制下方命令重新安装，或同步索引重新检测。",
-                        "Found the ACP adapter (\(adapters)), but its runtime (\(runtimes)) is missing. Copy the command below to reinstall, or sync the index to re-check."
+                        "已检测到 ACP 适配器（\(adapters)），但缺少配套运行组件（\(runtimes)）。请按下方前置说明完成安装后，点击「同步索引」重新检测。",
+                        "Found the ACP adapter (\(adapters)), but its runtime (\(runtimes)) is missing. Complete the prerequisite below, then click Sync Index to re-check."
                     ),
                     success: false
                 )
@@ -662,7 +665,9 @@ struct LibrarySheetView: View {
                 }
                 .buttonStyle(PGPrimaryButtonStyle())
                 .disabled(link == nil)
-                .help(link == nil ? PGI18n.pick("该文档没有可用链接", "This document has no link") : "")
+                .modifier(OptionalHelpTooltip(
+                    text: link == nil ? PGI18n.pick("该文档没有可用链接", "This document has no link") : nil
+                ))
             }
         }
         .padding(.horizontal, 18)
@@ -672,6 +677,19 @@ struct LibrarySheetView: View {
             Rectangle()
                 .fill(PGTheme.border)
                 .frame(height: 1)
+        }
+    }
+
+    /// 仅在提示文本非空时附加 `.help`，避免为可用控件渲染空白 tooltip。
+    private struct OptionalHelpTooltip: ViewModifier {
+        let text: String?
+
+        func body(content: Content) -> some View {
+            if let text, !text.isEmpty {
+                content.help(text)
+            } else {
+                content
+            }
         }
     }
 

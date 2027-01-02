@@ -29,18 +29,21 @@ public struct AgentCommandIdentity: Sendable {
         "--store-dir", "--global-dir", "--virtual-store-dir"
     ]
 
+    /// 匹配单个别名：直接命令名精确匹配；包运行器匹配时，带作用域的别名仅接受完整包名。
     private func matches(alias: String) -> Bool {
         let aliasName = alias.lowercased()
-        let aliasBase = aliasName.split(separator: "/").last.map(String.init) ?? aliasName
-        if commandBase == aliasName || commandBase == aliasBase {
+        if commandBase == aliasName {
             return true
         }
         guard let packageSpec = packageSpecArgument() else {
             return false
         }
         let packageName = normalizePackageName(packageSpec)
+        if aliasName.contains("/") {
+            return packageName == aliasName
+        }
         let packageBase = packageName.split(separator: "/").last.map(String.init) ?? packageName
-        return packageName == aliasName || packageBase == aliasBase
+        return packageName == aliasName || packageBase == aliasName
     }
 
     /// 仅从包运行器命令中提取包名位置，不扫描任意参数值或标志。
@@ -57,12 +60,27 @@ public struct AgentCommandIdentity: Sendable {
         } else {
             return nil
         }
-        if let explicit = runnerArgs.first(where: { $0.hasPrefix("--package=") }) {
-            return String(explicit.dropFirst("--package=".count))
-        }
-        if let flagIndex = runnerArgs.firstIndex(where: { $0 == "-p" || $0 == "--package" }),
-           runnerArgs.indices.contains(flagIndex + 1) {
-            return runnerArgs[flagIndex + 1]
+        // 只扫描首个位置参数之前的旗标前缀：位置参数之后属于被包裹命令自身的 `-p`/`--package`
+        // （例如 `npx @google/gemini-cli -p <prompt>`）不得被误判为运行器旗标。
+        let prefixEnd = Self.firstPositionalIndex(in: runnerArgs) ?? runnerArgs.count
+        var scanIndex = 0
+        while scanIndex < prefixEnd {
+            let argument = runnerArgs[scanIndex]
+            if argument.hasPrefix("--package=") {
+                let value = String(argument.dropFirst("--package=".count))
+                if !value.isEmpty { return value }
+                scanIndex += 1
+                continue
+            }
+            if argument == "-p" || argument == "--package" {
+                let valueIndex = scanIndex + 1
+                if valueIndex < prefixEnd {
+                    return runnerArgs[valueIndex]
+                }
+                scanIndex += 1
+                continue
+            }
+            scanIndex += 1
         }
         return Self.firstPositional(in: runnerArgs)
     }

@@ -4,8 +4,23 @@ import SwiftUI
 struct TopologyPipPopover: View {
     /// 浮层固定宽度（点）；菜单栏面板按同一宽度定位。
     static let width: CGFloat = 344
-    /// 当前拓扑小窗模型。
-    let pipModel: TopologyPipModel
+    /// 调用列表默认可见的行数；超出后仅在列表内部上下滚动。
+    static let listVisibleRowCount = 3
+    /// 调用行固定高度，保证列表滚动时面板整体高度与缩略拓扑保持稳定。
+    static let listRowHeight: CGFloat = 42
+    /// 调用行之间的垂直间距。
+    private static let listRowSpacing: CGFloat = 2
+    /// 图例流式布局可用宽度：浮层宽度减去主体水平内边距（14×2）与图例水平内边距（2×2）。
+    private static let legendLayoutWidth: CGFloat = width - 14 * 2 - 2 * 2
+    /// 调用列表固定视口高度：默认展示 3 行。
+    private static var listViewportHeight: CGFloat {
+        CGFloat(listVisibleRowCount) * listRowHeight
+            + CGFloat(max(listVisibleRowCount - 1, 0)) * listRowSpacing
+    }
+    /// 实时拓扑模型（仅包含未结束的调用），驱动缩略图、图例、汇总与调用列表。
+    let model: TopologyPipModel
+    /// 是否存在任何调用（含已结束调用），用于区分“暂无调用”与“调用已全部结束”。
+    let hasAnyCalls: Bool
     /// 网关是否不可用；不可用时缩略图置灰。
     let isOff: Bool
     /// 当前选中的调用 id，用于列表选中态。
@@ -19,6 +34,8 @@ struct TopologyPipPopover: View {
     @State private var hoveredInvocationID: String?
     /// 底部查看入口是否悬停。
     @State private var isGoHovered = false
+    /// 是否开启系统的“减弱动态效果”。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 浮层主体。
     var body: some View {
@@ -26,10 +43,10 @@ struct TopologyPipPopover: View {
         let _ = PGI18n.state.language
         VStack(alignment: .leading, spacing: 0) {
             header
-            TopologyPipPanelMap(model: pipModel, isOff: isOff)
+            TopologyPipPanelMap(model: model, isOff: isOff)
                 .padding(.top, 8)
                 .padding(.bottom, 2)
-            if !pipModel.isEmpty {
+            if !model.isEmpty {
                 legend
             }
             listSection
@@ -66,7 +83,7 @@ struct TopologyPipPopover: View {
                 .tracking(0.33)
                 .foregroundStyle(PGTheme.muted)
             Spacer(minLength: 8)
-            Text(pipModel.summaryText)
+            Text(model.liveSummaryText(hasAnyCalls: hasAnyCalls))
                 .font(.system(size: 11))
                 .foregroundStyle(PGTheme.muted)
                 .monospacedDigit()
@@ -77,12 +94,12 @@ struct TopologyPipPopover: View {
 
     /// 调用者颜色图例：最多 4 个，其余以 +N 和悬停提示呈现。
     private var legend: some View {
-        TopoFlowLayout(maxWidth: 312, horizontalSpacing: 10, verticalSpacing: 4) {
+        TopoFlowLayout(maxWidth: Self.legendLayoutWidth, horizontalSpacing: 10, verticalSpacing: 4) {
             Text(PGI18n.t("callers"))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(PGTheme.muted)
                 .fixedSize()
-            ForEach(Array(pipModel.callers.prefix(4))) { caller in
+            ForEach(Array(model.callers.prefix(4))) { caller in
                 HStack(spacing: 4) {
                     Circle()
                         .fill(TopologyPipPalette.callerColor(caller.colorIndex))
@@ -96,11 +113,11 @@ struct TopologyPipPopover: View {
                 .frame(maxWidth: 150, alignment: .leading)
                 .help(caller.name)
             }
-            if pipModel.callers.count > 4 {
-                Text("+\(pipModel.callers.count - 4)")
+            if model.callers.count > 4 {
+                Text("+\(model.callers.count - 4)")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(PGTheme.muted)
-                    .help(pipModel.callers.dropFirst(4).map(\.name).joined(separator: ", "))
+                    .help(model.callers.dropFirst(4).map(\.name).joined(separator: ", "))
             }
         }
         .padding(.horizontal, 2)
@@ -108,11 +125,11 @@ struct TopologyPipPopover: View {
         .padding(.bottom, 8)
     }
 
-    /// 列表区域：顶部固定分隔线，空态显示说明，有调用时最多展示 6 行并提示剩余数量。
+    /// 列表区域：顶部固定分隔线，空态显示说明；有实时调用时固定展示 3 行视口，超出部分仅列表内部上下滚动。
     private var listSection: some View {
         VStack(alignment: .leading, spacing: 1) {
-            if pipModel.isEmpty {
-                Text(PGI18n.t("topology_pip_empty"))
+            if model.isEmpty {
+                Text(PGI18n.t(hasAnyCalls ? "topology_pip_empty_no_active" : "topology_pip_empty"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(PGTheme.muted)
                     .lineSpacing(3)
@@ -123,19 +140,28 @@ struct TopologyPipPopover: View {
                     .padding(.bottom, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ForEach(Array(pipModel.rows.prefix(6))) { item in
-                    row(item)
-                }
-                let remaining = pipModel.rows.count - min(6, pipModel.rows.count)
-                if remaining > 0 {
-                    Text(PGI18n.t("还有 \(remaining) 次调用，在实时管道中查看全部"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(PGTheme.faint)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 6)
-                        .padding(.top, 4)
-                        .padding(.bottom, 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: model.rows.count > Self.listVisibleRowCount) {
+                        // 活跃调用行数受并发上限约束，使用非惰性 VStack 确保首次滚动时可定位全部行。
+                        VStack(spacing: Self.listRowSpacing) {
+                            ForEach(model.rows) { item in
+                                row(item)
+                                    .frame(height: Self.listRowHeight)
+                                    .id(item.id)
+                            }
+                        }
+                    }
+                    .frame(height: Self.listViewportHeight)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .task {
+                        guard !Task.isCancelled else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        scrollToSelected(using: proxy, animated: false)
+                    }
+                    .onChange(of: selectedInvocationID) { _, _ in
+                        scrollToSelected(using: proxy, animated: true)
+                    }
                 }
             }
         }
@@ -147,9 +173,25 @@ struct TopologyPipPopover: View {
         }
     }
 
+    /// 将选中的活跃调用行滚入 3 行视口；无选中或选中项已不在实时列表时不滚动。
+    private func scrollToSelected(using proxy: ScrollViewProxy, animated: Bool) {
+        guard let selectedInvocationID,
+              model.rows.contains(where: { $0.id == selectedInvocationID }) else {
+            return
+        }
+        if animated, !reduceMotion {
+            withAnimation(PGMotion.quick) {
+                proxy.scrollTo(selectedInvocationID, anchor: .center)
+            }
+        } else {
+            proxy.scrollTo(selectedInvocationID, anchor: .center)
+        }
+    }
+
     /// 单条调用行：编号圆点、调用方 → Agent、模型/切换徽标与状态。
     private func row(_ item: TopologyPipModel.Item) -> some View {
         let isSelected = item.id == selectedInvocationID
+        let tooltip = model.tooltip(for: item)
         let rowBackground: Color = isSelected
             ? PGTheme.topoAccentSoft2
             : (hoveredInvocationID == item.id ? PGTheme.topoFill2 : Color.clear)
@@ -200,8 +242,8 @@ struct TopologyPipPopover: View {
                 hoveredInvocationID = nil
             }
         }
-        .help(pipModel.tooltip(for: item))
-        .accessibilityLabel(Text("\(pipModel.tooltip(for: item)), \(item.phaseLabel)"))
+        .help(tooltip)
+        .accessibilityLabel(Text("\(tooltip), \(item.phaseLabel)"))
     }
 
     /// 调用路线：调用方名称 → 目标 Agent 名称，超长尾部截断。

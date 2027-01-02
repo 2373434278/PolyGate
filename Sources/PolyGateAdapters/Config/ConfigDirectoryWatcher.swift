@@ -1,12 +1,16 @@
 import Darwin
 import Dispatch
 import Foundation
+import os
 
 /// 监听配置目录及其中的 `config.json` / `agents.json`。
 ///
 /// 同时监听目录本身（原子替换、创建、删除）与文件节点（同 inode 原地写入）；
 /// 目录被删除或替换后由父目录监听重新建立目录监听，目录重新出现后恢复监听。
 public final class ConfigDirectoryWatcher: @unchecked Sendable {
+    /// 打开监听描述符失败时的诊断日志器。
+    private static let logger = Logger(subsystem: "dev.polygate.app", category: "config-watch")
+
     private struct FileIdentity: Equatable {
         let device: dev_t
         let inode: ino_t
@@ -38,7 +42,7 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
     /// 创建目录监听器；目录无法打开时抛出 `ConfigStoreError.io`。
     /// - Parameters:
     ///   - directory: 要监听的配置目录。
-    ///   - queue: 事件处理队列，默认使用独立的串行队列。
+    ///   - queue: 事件处理队列，必须为串行队列（默认使用独立的串行队列）；事件处理器假定回调不会并发执行。
     ///   - eventHandler: 目录或配置文件发生变化时回调；可能被多次触发，调用方需自行防抖。
     /// - Throws: 目录无法打开时抛出 `ConfigStoreError.io`。
     public init(
@@ -61,6 +65,11 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
 
         let parentFD = open(parentDirectory.path, O_EVTONLY)
         self.parentFD = parentFD >= 0 ? parentFD : -1
+        if parentFD < 0 {
+            Self.logger.error(
+                "无法监听父目录（\(self.parentDirectory.path, privacy: .private)）：\(String(cString: strerror(errno)), privacy: .public)"
+            )
+        }
 
         let directorySource = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
@@ -99,7 +108,7 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
         stop()
     }
 
-    /// 停止监听；幂等，可在任意队列调用。
+    /// 停止监听；幂等，可在任意队列调用。停止后不再派发新的回调，但已在执行中的回调可能尚未返回。
     public func stop() {
         lock.lock()
         guard !stopped else {
@@ -137,7 +146,7 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
         lock.unlock()
         refreshDirectorySource()
         refreshFileWatches()
-        eventHandler()
+        notifyIfActive()
     }
 
     private func handleParentEvent(firedFD: Int32) {
@@ -160,7 +169,7 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
         guard needsRearm else { return }
         refreshDirectorySource()
         refreshFileWatches()
-        eventHandler()
+        notifyIfActive()
     }
 
     private func handleFileEvent(firedFD: Int32, name: String) {
@@ -171,6 +180,15 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
         }
         lock.unlock()
         refreshFileWatch(named: name)
+        notifyIfActive()
+    }
+
+    /// 仅在监听器尚未停止时派发事件，避免 `stop()` 完成后仍向调用方回调。
+    private func notifyIfActive() {
+        lock.lock()
+        let active = !stopped
+        lock.unlock()
+        guard active else { return }
         eventHandler()
     }
 
@@ -210,6 +228,10 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
                 directorySource = source
                 directoryFD = fd
                 source.resume()
+            } else {
+                Self.logger.error(
+                    "重新打开目录监听失败（\(self.directory.path, privacy: .private)）：\(String(cString: strerror(errno)), privacy: .public)"
+                )
             }
         }
         lock.unlock()
@@ -256,6 +278,10 @@ public final class ConfigDirectoryWatcher: @unchecked Sendable {
                 }
                 fileWatches[name] = FileWatch(fd: fd, source: source)
                 source.resume()
+            } else {
+                Self.logger.error(
+                    "打开文件监听失败（\(path.path, privacy: .private)）：\(String(cString: strerror(errno)), privacy: .public)"
+                )
             }
         }
         lock.unlock()

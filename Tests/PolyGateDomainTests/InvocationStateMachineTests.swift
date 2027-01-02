@@ -141,6 +141,22 @@ final class OutputBufferTests: XCTestCase {
         XCTAssertTrue(buffer.text.hasSuffix("\n\n[PolyGate truncated output at 32000 characters]"))
         XCTAssertEqual(buffer.text.count, 32_000 + "\n\n[PolyGate truncated output at 32000 characters]".count)
     }
+
+    func testGraphemeMergedBoundaryStillFitsWithoutTruncation() {
+        var buffer = OutputBuffer(limit: 2)
+        XCTAssertTrue(buffer.append("e"))
+        XCTAssertTrue(buffer.append("\u{0301}b"))
+        XCTAssertFalse(buffer.isTruncated, "合并后的 \"éb\" 只有 2 个 Character，不应截断")
+        XCTAssertEqual(buffer.text, "e\u{0301}b")
+    }
+
+    func testTruncationKeepsExactlyLimitCharactersAfterBoundaryMerge() {
+        var buffer = OutputBuffer(limit: 2)
+        XCTAssertTrue(buffer.append("e"))
+        XCTAssertTrue(buffer.append("\u{0301}bc"))
+        XCTAssertTrue(buffer.isTruncated)
+        XCTAssertEqual(buffer.text, "e\u{0301}b\n\n[PolyGate truncated output at 2 characters]")
+    }
 }
 
 final class GatewayErrorTests: XCTestCase {
@@ -151,7 +167,9 @@ final class GatewayErrorTests: XCTestCase {
             "PERMISSION_MODE_UNAVAILABLE",
             "SELF_CALL_REJECTED", "RECURSION_REJECTED", "DEPTH_EXCEEDED", "BUSY",
             "INVALID_ARGUMENT", "INVALID_CWD", "PROMPT_TOO_LARGE", "TIMEOUT",
-            "CANCELLED", "TARGET_EXITED", "PROTOCOL_ERROR", "AGENT_ERROR"
+            "CANCELLED", "TARGET_EXITED", "PROTOCOL_ERROR", "AGENT_ERROR",
+            "RUNTIME_NOT_INSTALLED", "PLUGIN_NOT_INSTALLED", "PLUGIN_INTEGRITY_FAILED",
+            "PLUGIN_INCOMPATIBLE"
         ])
     }
 

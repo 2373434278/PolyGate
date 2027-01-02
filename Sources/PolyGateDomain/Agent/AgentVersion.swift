@@ -36,8 +36,9 @@ public enum AgentVersion {
     }
 
     private static func compareIdentifier(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        let leftNumeric = lhs.allSatisfy { $0.isASCII && $0.isNumber }
-        let rightNumeric = rhs.allSatisfy { $0.isASCII && $0.isNumber }
+        // 空标识符不是合法 SemVer 预发布段，`allSatisfy` 对空串恒为 true，必须显式排除。
+        let leftNumeric = !lhs.isEmpty && lhs.allSatisfy { $0.isASCII && $0.isNumber }
+        let rightNumeric = !rhs.isEmpty && rhs.allSatisfy { $0.isASCII && $0.isNumber }
         if leftNumeric && rightNumeric {
             let leftDigits = lhs.drop(while: { $0 == "0" })
             let rightDigits = rhs.drop(while: { $0 == "0" })
@@ -78,11 +79,29 @@ public enum AgentVersion {
         let prerelease: String?
         if coreParts.count > 1 {
             let suffix = String(coreParts[1])
-            guard !suffix.isEmpty else { return nil }
+            guard isValidPrerelease(suffix) else { return nil }
             prerelease = suffix
         } else {
             prerelease = nil
         }
         return ParsedVersion(major: major, minor: minor, patch: patch, prerelease: prerelease)
+    }
+
+    /// 校验 SemVer 2.0 预发布标识符：点分非空 ASCII 字母数字/连字符，纯数字标识不得有前导零。
+    private static func isValidPrerelease(_ text: String) -> Bool {
+        for identifier in text.split(separator: ".", omittingEmptySubsequences: false) {
+            guard !identifier.isEmpty else { return false }
+            var isNumeric = true
+            for scalar in identifier.unicodeScalars {
+                let isDigit = scalar.value >= 48 && scalar.value <= 57
+                let isUpper = scalar.value >= 65 && scalar.value <= 90
+                let isLower = scalar.value >= 97 && scalar.value <= 122
+                let isHyphen = scalar.value == 45
+                guard isDigit || isUpper || isLower || isHyphen else { return false }
+                if !isDigit { isNumeric = false }
+            }
+            if isNumeric, identifier.count > 1, identifier.hasPrefix("0") { return false }
+        }
+        return true
     }
 }

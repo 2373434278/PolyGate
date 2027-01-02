@@ -10,8 +10,6 @@ enum TopologyPipCanvasSupport {
     private static let waitingFlowDuration: Double = 1.7
     /// 进行中 Agent 状态点的呼吸周期（与原型 `tpp-breathe 1.6s` 对齐）。
     private static let breatheDuration: Double = 1.6
-    /// 单周期内虚线偏移量（原型 `stroke-dashoffset: -12`）。
-    private static let flowOffset: Double = -12
 
     /// 将三次贝塞尔数据转换为 SwiftUI 路径。
     static func cubicPath(_ curve: TopologyPipCubic) -> Path {
@@ -25,15 +23,14 @@ enum TopologyPipCanvasSupport {
         return path
     }
 
-    /// 判断浮层大图是否存在需要持续重绘的动画。
-    static func isAnimated(
-        edges: [TopologyPipEdgeDrawing],
-        agentNodes: [TopologyPipLabeledNode]
-    ) -> Bool {
-        if edges.contains(where: { $0.edgeClass == .running || $0.edgeClass == .waiting }) {
-            return true
-        }
-        return agentNodes.contains(where: { $0.statusClass == .running })
+    /// 判断浮层大图是否存在需要持续重绘的活动路由动画。
+    static func isAnimated(edges: [TopologyPipEdgeDrawing]) -> Bool {
+        edges.contains { isAnimated(edgeClass: $0.edgeClass) }
+    }
+
+    /// 路由状态是否驱动连续动画：仅运行中与等待授权。
+    private static func isAnimated(edgeClass: TopologyPipModel.EdgeClass) -> Bool {
+        edgeClass == .running || edgeClass == .waiting
     }
 
     /// 绘制空态骨架连线。
@@ -62,7 +59,7 @@ enum TopologyPipCanvasSupport {
         context: inout GraphicsContext
     ) {
         for edge in edges {
-            let color = TopologyPipPalette.callerColor(edge.callerColorIndex)
+            let color = color(for: edge.color)
             let opacity = TopologyPipPalette.edgeOpacity(edge.edgeClass)
             let dash = TopologyPipPalette.edgeDash(edge.edgeClass)
             let phase = dashPhase(edgeClass: edge.edgeClass, date: date, reduceMotion: reduceMotion)
@@ -73,9 +70,54 @@ enum TopologyPipCanvasSupport {
                 dash: dash,
                 dashPhase: phase
             )
-            context.stroke(cubicPath(edge.left), with: .color(color.opacity(opacity)), style: style)
-            context.stroke(cubicPath(edge.right), with: .color(color.opacity(opacity)), style: style)
+            context.stroke(cubicPath(edge.curve), with: .color(color.opacity(opacity)), style: style)
         }
+    }
+
+    /// 绘制沿活动路由连线滑动的圆形粒子；减弱动态效果时固定显示在各段中点。
+    static func drawParticles(
+        _ edges: [TopologyPipEdgeDrawing],
+        date: Date,
+        reduceMotion: Bool,
+        context: inout GraphicsContext
+    ) {
+        let phase = TopoFlowMotion.phase(at: date)
+        for edge in edges where isAnimated(edgeClass: edge.edgeClass) {
+            let point: TopologyPipPoint?
+            if reduceMotion {
+                point = edge.curve.point(at: 0.5)
+            } else {
+                point = TopoFlowMotion.point(
+                    on: edge.curve,
+                    direction: edge.direction,
+                    phase: phase
+                )
+            }
+            guard let point else { continue }
+            drawParticle(at: point, color: color(for: edge.color), context: &context)
+        }
+    }
+
+    /// 在画布坐标绘制表面色填充、连线色描边的流转圆形。
+    static func drawParticle(
+        at point: TopologyPipPoint,
+        color: Color,
+        context: inout GraphicsContext
+    ) {
+        let diameter = TopoFlowMotion.particleDiameter
+        let rect = CGRect(
+            x: point.x - diameter / 2,
+            y: point.y - diameter / 2,
+            width: diameter,
+            height: diameter
+        )
+        let circle = Path(ellipseIn: rect)
+        context.fill(circle, with: .color(PGTheme.surface))
+        context.stroke(
+            circle,
+            with: .color(color),
+            style: StrokeStyle(lineWidth: TopoFlowMotion.particleLineWidth)
+        )
     }
 
     /// 绘制空态骨架圆点。
@@ -94,7 +136,7 @@ enum TopologyPipCanvasSupport {
         }
     }
 
-    /// 绘制 Agent 状态圆点（运行中带呼吸动画）。
+    /// 绘制 Agent 状态圆点：运行中带呼吸动画；等待/失败按状态着色，其余使用 Agent 分配色。
     static func drawAgentDots(
         _ dots: [TopologyPipDot],
         date: Date,
@@ -104,7 +146,17 @@ enum TopologyPipCanvasSupport {
         let breathe = breatheOpacity(date: date, reduceMotion: reduceMotion)
         for dot in dots {
             let edgeClass = dot.statusClass ?? .rest
-            let color = TopologyPipPalette.statusColor(edgeClass)
+            let color: Color
+            switch edgeClass {
+            case .failed, .waiting:
+                color = TopologyPipPalette.statusColor(edgeClass)
+            case .running, .rest:
+                if let agentColorIndex = dot.agentColorIndex {
+                    color = TopologyPipPalette.agentColor(agentColorIndex)
+                } else {
+                    color = TopologyPipPalette.statusColor(edgeClass)
+                }
+            }
             let opacity = edgeClass == .running ? breathe : 1
             fillCircle(
                 center: dot.center,
@@ -170,7 +222,20 @@ enum TopologyPipCanvasSupport {
         }
         let progress = date.timeIntervalSinceReferenceDate
             .truncatingRemainder(dividingBy: duration) / duration
-        return CGFloat(flowOffset * progress)
+        // 一个动画周期恰好前进两个虚线周期（原型偏移 -12 对应虚线周期 6），
+        // 由虚线样式推导偏移，确保任意虚线周期下循环都无缝衔接。
+        let dashPeriod = TopologyPipPalette.edgeDash(edgeClass).reduce(0, +)
+        return CGFloat(-2 * dashPeriod * progress)
+    }
+
+    /// 将连线颜色来源解析为实际颜色。
+    private static func color(for edgeColor: TopologyPipEdgeColor) -> Color {
+        switch edgeColor {
+        case .caller(let index):
+            return TopologyPipPalette.callerColor(index)
+        case .agent(let index):
+            return TopologyPipPalette.agentColor(index)
+        }
     }
 
     /// 计算运行中状态点的呼吸透明度（1 → 0.35 → 1）。

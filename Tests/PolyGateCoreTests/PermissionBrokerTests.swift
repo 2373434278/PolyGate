@@ -152,4 +152,19 @@ final class PermissionBrokerTests: XCTestCase {
         let secondResolution = await secondTask.value
         XCTAssertEqual(secondResolution, .selected("allow-once"))
     }
+
+    func testCancelInvocationWithoutPendingRequestsDoesNotAffectOthers() async throws {
+        let broker = PermissionBroker(timeout: .seconds(60))
+        let requestA = makeRequest(id: "perm-a", invocationID: "inv-a")
+        let task = Task { await broker.request(requestA) }
+        try await waitForPending(broker, count: 1)
+
+        await broker.cancel(invocationID: "inv-missing")
+
+        let stillPending = await broker.hasPending(permissionID: "perm-a")
+        XCTAssertTrue(stillPending, "取消不存在 pending 的调用不得清理其 token 索引或误取消其他调用")
+        await broker.resolve(permissionID: "perm-a", resolution: .selected("allow-once"))
+        let resolution = await task.value
+        XCTAssertEqual(resolution, .selected("allow-once"))
+    }
 }

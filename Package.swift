@@ -37,6 +37,9 @@ let package = Package(
         .target(
             name: "PolyGateCore",
             dependencies: ["PolyGateDomain"],
+            resources: [
+                .copy("Resources/Plugins")
+            ],
             swiftSettings: noDynamicActorIsolation
         ),
         .target(
@@ -76,23 +79,28 @@ let package = Package(
         .target(
             name: "PolyGateTestSupport",
             dependencies: ["PolyGateDomain", "PolyGateCore"],
-            path: "Tests/PolyGateTestSupport"
+            path: "Tests/PolyGateTestSupport",
+            swiftSettings: noDynamicActorIsolation
         ),
         .testTarget(
             name: "PolyGateDomainTests",
-            dependencies: ["PolyGateDomain"]
+            dependencies: ["PolyGateDomain"],
+            swiftSettings: noDynamicActorIsolation
         ),
         .testTarget(
             name: "PolyGateCoreTests",
-            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateTestSupport"]
+            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateTestSupport"],
+            swiftSettings: noDynamicActorIsolation
         ),
         .testTarget(
             name: "PolyGateAdaptersTests",
-            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateAdapters", "PolyGateTestSupport", "ACPModel"]
+            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateAdapters", "PolyGateTestSupport", "ACPModel"],
+            swiftSettings: noDynamicActorIsolation
         ),
         .testTarget(
             name: "PolyGateUITests",
-            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateAdapters", "PolyGateUI", "PolyGateTestSupport"]
+            dependencies: ["PolyGateDomain", "PolyGateCore", "PolyGateAdapters", "PolyGateUI", "PolyGateTestSupport"],
+            swiftSettings: noDynamicActorIsolation
         ),
         .testTarget(
             name: "PolyGateE2ETests",
@@ -102,7 +110,8 @@ let package = Package(
                 "PolyGateAdapters",
                 "PolyGateTestSupport",
                 .product(name: "MCP", package: "swift-sdk")
-            ]
+            ],
+            swiftSettings: noDynamicActorIsolation
         )
     ]
 )

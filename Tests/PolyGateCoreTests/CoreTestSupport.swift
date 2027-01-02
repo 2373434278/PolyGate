@@ -523,6 +523,7 @@ final class CoreHarness: @unchecked Sendable {
     let bus: EventBus
     let broker: PermissionBroker
     let endpoint = GatewayEndpoint(port: 7432)
+    let history: FakeCallHistoryStore
     let coordinator: InvocationCoordinator
     let invokeAgent: InvokeAgent
     let world = WorldBox()
@@ -537,7 +538,8 @@ final class CoreHarness: @unchecked Sendable {
         supportsModelConfig: Bool = false,
         supportsPermissionMode: Bool = false,
         approvalModeReturnsNil: Bool = false,
-        eventPublisherFactory: ((EventBus) -> any EventPublishing)? = nil
+        eventPublisherFactory: ((EventBus) -> any EventPublishing)? = nil,
+        history: FakeCallHistoryStore = FakeCallHistoryStore()
     ) async {
         self.limits = limits
         let registry = FakeAgentRegistry(agents)
@@ -558,13 +560,15 @@ final class CoreHarness: @unchecked Sendable {
             tokenVault: vault,
             events: publisher,
             permissions: broker,
-            endpoint: endpoint
+            endpoint: endpoint,
+            history: history
         )
         let invokeAgent = InvokeAgent(registry: registry, coordinator: coordinator, limits: limits)
         self.registry = registry
         self.factory = factory
         self.bus = bus
         self.broker = broker
+        self.history = history
         self.coordinator = coordinator
         self.invokeAgent = invokeAgent
         await vault.addIngressToken(Self.ingressToken)

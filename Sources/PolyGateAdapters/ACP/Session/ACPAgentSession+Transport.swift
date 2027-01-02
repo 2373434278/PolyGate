@@ -13,15 +13,41 @@ extension ACPAgentSession {
     func start() async throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [config.command] + config.arguments
+        let command: String
+        let arguments: [String]
+        if let launchPlan {
+            command = launchPlan.executablePath
+            arguments = launchPlan.arguments
+        } else {
+            command = config.command
+            arguments = config.arguments
+        }
+        process.arguments = [command] + arguments
         process.currentDirectoryURL = URL(fileURLWithPath: cwd)
 
-        // 继承 App 环境，合并 Agent 配置；PATH 用登录 shell 解析结果覆盖。不记录环境变量值。
-        var environment = ProcessInfo.processInfo.environment
+        // 仅继承最小环境白名单，避免把 App 环境中的 API key/令牌泄漏给子进程；
+        // 再合并 Agent 配置与托管启动计划；PATH 以登录 shell 结果为基础，
+        // 插件启动时前置托管 Bun 目录。不记录环境变量值。
+        var environment: [String: String] = [:]
+        let inherited = ProcessInfo.processInfo.environment
+        for key in Self.inheritedEnvironmentKeys {
+            if let value = inherited[key] {
+                environment[key] = value
+            }
+        }
         for (key, value) in config.environment {
             environment[key] = value
         }
-        environment["PATH"] = loginPath
+        if let launchPlan {
+            for (key, value) in launchPlan.environmentOverrides {
+                environment[key] = value
+            }
+            environment["PATH"] = launchPlan.pathPrepend.isEmpty
+                ? loginPath
+                : launchPlan.pathPrepend + ":" + loginPath
+        } else {
+            environment["PATH"] = loginPath
+        }
         process.environment = environment
 
         let stdinPipe = Pipe()
@@ -35,6 +61,8 @@ extension ACPAgentSession {
 
         self.process = process
         self.stdinHandle = stdinPipe.fileHandleForWriting
+        self.stdoutReaderHandle = stdoutPipe.fileHandleForReading
+        self.stderrReaderHandle = stderrPipe.fileHandleForReading
         // 必须在 run() 之前安装终止回调，避免子进程立即退出时丢失退出通知。
         process.terminationHandler = { [weak self] finished in
             let status = finished.terminationStatus
@@ -45,10 +73,12 @@ extension ACPAgentSession {
         } catch {
             self.process = nil
             self.stdinHandle = nil
+            self.stdoutReaderHandle = nil
+            self.stderrReaderHandle = nil
             process.terminationHandler = nil
             throw GatewayError(
                 code: .targetExited,
-                message: "无法启动子进程：\(config.command)（\(error.localizedDescription)）"
+                message: "无法启动子进程：\(command)（\(error.localizedDescription)）"
             )
         }
 
@@ -56,10 +86,16 @@ extension ACPAgentSession {
         startStderrReader(handle: stderrPipe.fileHandleForReading)
     }
 
+    /// 子进程允许继承的 App 环境变量白名单；仅包含定位运行环境与本地化的非敏感变量。
+    private static let inheritedEnvironmentKeys = [
+        "HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
+        "TERM", "TZ", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"
+    ]
+
     // MARK: - 关闭
 
-    /// 关闭序列：取消时等会话收尾最多 2 秒 → stdin.close() → 等 1 秒 → terminate() → 等 1 秒 → kill()。
-    /// 执行关闭序列：取消时先给会话最多 2 秒收尾，再关闭 stdin、终止并最终强制结束子进程；重复调用复用同一任务。
+    /// 关闭序列：取消时等会话收尾最多 2 秒 → stdin.close() → 等 1 秒 → terminate() → 等 1 秒 → kill()，
+    /// 最后等待 stdout 排空或兜底窗口到期再强制收尾；重复调用复用同一任务。
     public func shutdown() async {
         if let task = shutdownTask {
             await task.value
@@ -104,11 +140,11 @@ extension ACPAgentSession {
         }
 
         closeStdinLocked()
+        await waitForStdoutDrain(timeout: .seconds(1))
         forceFinalizeIfNeeded()
     }
 
-    /// App 退出兜底：直接强杀。
-    /// App 退出时的兜底：立即 `SIGKILL` 子进程、关闭 stdin 并完成终态收尾。
+    /// App 退出兜底：立即 `SIGKILL` 子进程、关闭 stdin 并完成终态收尾。
     public func forceKill() async {
         if let process, process.isRunning {
             kill(process.processIdentifier, SIGKILL)
@@ -120,40 +156,80 @@ extension ACPAgentSession {
     /// 任意强制收尾路径都必须失败所有 pending continuation，不能只依赖 stdout EOF。
     private func forceFinalizeIfNeeded() {
         exitFallbackTask?.cancel()
+        exitFallbackTask = nil
         if !finalized {
             finalized = true
             let error = exitError()
             terminalError = error
             failAllPending(error)
         }
+        stopReaders()
         finishEventsIfNeeded()
+    }
+
+    /// 等待 stdout 排空（读取任务到达 EOF 并完成终态收尾）或超时；用于关闭流程避免丢弃管道内残余帧。
+    private func waitForStdoutDrain(timeout: Duration) async {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !finalized && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// 取消 stdout/stderr 读取任务；读端句柄由各自 detached 读取任务在循环退出后关闭，避免并发 close 从阻塞 read 下抢占 fd。
+    private func stopReaders() {
+        for task in readerTasks {
+            task.cancel()
+        }
+        readerTasks.removeAll()
+        stdoutReaderHandle = nil
+        stderrReaderHandle = nil
     }
 
     // MARK: - stdout 帧读取
 
-    /// 启动 detached 后台任务以 64 KiB 块读取 stdout；遇到 EINTR 重试，EOF 后触发收尾。
+    /// 启动 detached 后台任务以 64 KiB 块读取 stdout；用 `poll` 短超时使取消可中断，EOF 后触发收尾。
+    /// 任务独占 `FileHandle` 并在读取循环退出后关闭它，避免其他线程在阻塞 read 期间关闭并复用 fd。
     private func startStdoutReader(handle: FileHandle) {
         let descriptor = handle.fileDescriptor
-        let task = Task.detached { [weak self] in
+        let task = Task.detached { [weak self, handle] in
+            defer { try? handle.close() }
             var buffer = [UInt8](repeating: 0, count: 65_536)
-            while true {
-                let count = buffer.withUnsafeMutableBytes { raw in
-                    Darwin.read(descriptor, raw.baseAddress, raw.count)
-                }
-                if count > 0 {
-                    let chunk = Data(buffer[0..<count])
-                    guard let self else { return }
-                    let stop = await self.ingestStdout(chunk)
-                    if stop { return }
-                } else if count == 0 {
+            var reachedEOF = false
+            while !Task.isCancelled {
+                var descriptorState = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&descriptorState, 1, Self.readerPollTimeoutMilliseconds)
+                if ready == 0 { continue }
+                if ready < 0 {
+                    if errno == EINTR { continue }
                     break
-                } else if errno == EINTR {
-                    continue
-                } else {
+                }
+                if (descriptorState.revents & Int16(POLLIN)) != 0 {
+                    let count = buffer.withUnsafeMutableBytes { raw in
+                        Darwin.read(descriptor, raw.baseAddress, raw.count)
+                    }
+                    if Task.isCancelled { break }
+                    if count > 0 {
+                        let chunk = Data(buffer[0..<count])
+                        guard let self else { return }
+                        let stop = await self.ingestStdout(chunk)
+                        if stop { return }
+                    } else if count == 0 {
+                        reachedEOF = true
+                        break
+                    } else if errno == EINTR {
+                        continue
+                    } else {
+                        break
+                    }
+                }
+                if (descriptorState.revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0 {
+                    reachedEOF = true
                     break
                 }
             }
-            await self?.stdoutReachedEOF()
+            if reachedEOF, !Task.isCancelled {
+                await self?.stdoutReachedEOF()
+            }
         }
         readerTasks.append(task)
     }
@@ -221,24 +297,42 @@ extension ACPAgentSession {
         }
     }
 
+    /// 读取线程 `poll` 等待数据的短超时（毫秒），用于在取消后及时退出并关闭句柄。
+    private static let readerPollTimeoutMilliseconds: Int32 = 50
+
     // MARK: - stderr
 
     /// 启动 detached 后台任务以 4 KiB 块读取 stderr，并保留用于错误诊断的尾部。
+    /// 任务独占 `FileHandle`，用 `poll` 短超时响应取消并在循环退出后自行关闭句柄。
     private func startStderrReader(handle: FileHandle) {
         let descriptor = handle.fileDescriptor
-        let task = Task.detached { [weak self] in
+        let task = Task.detached { [weak self, handle] in
+            defer { try? handle.close() }
             var buffer = [UInt8](repeating: 0, count: 4096)
-            while true {
-                let count = buffer.withUnsafeMutableBytes { raw in
-                    Darwin.read(descriptor, raw.baseAddress, raw.count)
-                }
-                if count > 0 {
-                    await self?.ingestStderr(Data(buffer[0..<count]))
-                } else if count == 0 {
+            while !Task.isCancelled {
+                var descriptorState = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&descriptorState, 1, Self.readerPollTimeoutMilliseconds)
+                if ready == 0 { continue }
+                if ready < 0 {
+                    if errno == EINTR { continue }
                     break
-                } else if errno == EINTR {
-                    continue
-                } else {
+                }
+                if (descriptorState.revents & Int16(POLLIN)) != 0 {
+                    let count = buffer.withUnsafeMutableBytes { raw in
+                        Darwin.read(descriptor, raw.baseAddress, raw.count)
+                    }
+                    if Task.isCancelled { return }
+                    if count > 0 {
+                        await self?.ingestStderr(Data(buffer[0..<count]))
+                    } else if count == 0 {
+                        break
+                    } else if errno == EINTR {
+                        continue
+                    } else {
+                        break
+                    }
+                }
+                if (descriptorState.revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0 {
                     break
                 }
             }
@@ -251,9 +345,13 @@ extension ACPAgentSession {
         stderrRing.append(chunk)
     }
 
-    /// 返回 stderr 缓冲末尾的 UTF-8 文本（最多 `limits.stderrTailCharacters` 个字符）；无输出时返回 `nil`。
+    /// 返回 stderr 缓冲末尾经 `SensitiveText` 脱敏后的文本（最多 `limits.stderrTailCharacters` 个字符）；无输出时返回 `nil`。
+    /// 子进程可向 stderr 写入任意内容（可能包含环境变量、Authorization 头或提示词），错误可能进入 UI/日志/遥测，
+    /// 因此附加到 `GatewayError` 前必须脱敏。
     func stderrTailOrNil() -> String? {
-        stderrRing.tail(characterLimit: limits.stderrTailCharacters)
+        guard let tail = stderrRing.tail(characterLimit: limits.stderrTailCharacters) else { return nil }
+        let redacted = SensitiveText.redacted(tail)
+        return redacted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : redacted
     }
 
     // MARK: - 进程退出与收尾
@@ -292,8 +390,27 @@ extension ACPAgentSession {
         completeAfterExit()
     }
 
-    /// stdout 到达 EOF：协议失败时直接返回；否则短暂等待退出码到达，再完成收尾。
+    /// 在 stdout EOF 时切出未以换行结尾的残余行并处理；超限或非法帧按协议违规处理。
+    func drainStdoutAtEOF() {
+        guard protocolFailure == nil, !finalized else { return }
+        let residual = stdoutFramer.finish()
+        if let line = residual.line {
+            processLine(line)
+        }
+        if let overflow = residual.overflow {
+            switch overflow {
+            case .line(let limitBytes), .unterminated(let limitBytes):
+                protocolViolation("stdout 单行超过 \(limitBytes) 字节上限")
+            }
+        }
+    }
+
+    /// stdout 到达 EOF：协议失败时直接返回；先排空残余分帧，再短暂等待退出码到达，最后完成收尾。
     private func stdoutReachedEOF() async {
+        if protocolFailure != nil || finalized {
+            return
+        }
+        drainStdoutAtEOF()
         if protocolFailure != nil || finalized {
             return
         }
@@ -323,6 +440,8 @@ extension ACPAgentSession {
     func completeAfterExit() {
         guard !finalized else { return }
         finalized = true
+        cancelDroppedEventRetries()
+        stopReaders()
         let error: GatewayError
         if let protocolFailure {
             error = protocolFailure
@@ -359,6 +478,8 @@ extension ACPAgentSession {
         protocolFailure = error
         terminalError = error
         finalized = true
+        cancelDroppedEventRetries()
+        stopReaders()
         failAllPending(error)
         finishEventsIfNeeded()
         if let process, process.isRunning {
@@ -371,6 +492,19 @@ extension ACPAgentSession {
     func protocolFailureNow(_ message: String) -> GatewayError {
         protocolViolation(message)
         return protocolFailure ?? GatewayError(code: .protocolError, message: message, stderrTail: stderrTailOrNil())
+    }
+
+    /// 取消全部可靠事件重试任务并清空记录。
+    func cancelDroppedEventRetries() {
+        for task in droppedEventRetryTasks.values {
+            task.cancel()
+        }
+        droppedEventRetryTasks.removeAll()
+    }
+
+    /// 移除已经结束的重试任务记录，避免长会话期间数组无限增长。
+    func removeDroppedEventRetryTask(id: UUID) {
+        droppedEventRetryTasks.removeValue(forKey: id)
     }
 
     /// 以给定错误失败并清空所有待决请求，同时丢弃未应答的权限映射。

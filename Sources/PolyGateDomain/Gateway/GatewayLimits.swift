@@ -52,15 +52,17 @@ public struct GatewayLimits: Sendable, Equatable {
         self.stderrTailCharacters = stderrTailCharacters
     }
 
-    /// 由持久化的可调限额构造；未暴露的内部限额沿用默认值。
+    /// 由持久化的可调限额构造；各字段先钳制到 `GatewayLimitSettings` 允许范围，未暴露的内部限额沿用默认值。
+    /// 调用方绕过持久化校验直接传入越界值时，运行时限额仍保持合法，不会出现永久 `BUSY` 或立即超时。
     public init(settings: GatewayLimitSettings) {
+        let clamped = settings.clampedToValidRanges()
         self.init(
-            maxConcurrent: settings.maxConcurrent,
-            maxDepth: settings.maxDepth,
-            invocationTimeout: .seconds(settings.invocationTimeoutSeconds),
-            permissionTimeout: .seconds(settings.permissionTimeoutSeconds),
-            maxOutputCharacters: settings.maxOutputCharacters,
-            maxPromptBytes: settings.maxPromptBytes
+            maxConcurrent: clamped.maxConcurrent,
+            maxDepth: clamped.maxDepth,
+            invocationTimeout: .seconds(clamped.invocationTimeoutSeconds),
+            permissionTimeout: .seconds(clamped.permissionTimeoutSeconds),
+            maxOutputCharacters: clamped.maxOutputCharacters,
+            maxPromptBytes: clamped.maxPromptBytes
         )
     }
 

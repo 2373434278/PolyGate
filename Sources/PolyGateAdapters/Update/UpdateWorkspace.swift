@@ -28,6 +28,11 @@ public struct UpdateWorkspace: Sendable {
         rootURL.appendingPathComponent("install.log")
     }
 
+    /// 更新后启动确认标记（`updates/startup-confirmed.txt`）。
+    public var confirmationURL: URL {
+        rootURL.appendingPathComponent("startup-confirmed.txt")
+    }
+
     /// 指定版本暂存目录（`staging/v<version>`）。
     public func versionDirectoryURL(for version: AppVersion) -> URL {
         stagingRootURL.appendingPathComponent("v\(version)", isDirectory: true)
@@ -67,8 +72,25 @@ public struct UpdateWorkspace: Sendable {
     public func ensureRootDirectory() throws {
         let fm = FileManager.default
         do {
-            try fm.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: rootURL.path, isDirectory: &isDirectory) {
+                let attributes = try fm.attributesOfItem(atPath: rootURL.path)
+                guard (attributes[.type] as? FileAttributeType) != .typeSymbolicLink else {
+                    throw AppUpdateError.io("更新目录不能是符号链接: \(rootURL.path)")
+                }
+                guard isDirectory.boolValue else {
+                    throw AppUpdateError.io("更新目录路径不是目录: \(rootURL.path)")
+                }
+            } else {
+                try fm.createDirectory(
+                    at: rootURL,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            }
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rootURL.path)
+        } catch let error as AppUpdateError {
+            throw error
         } catch {
             throw AppUpdateError.io("无法准备更新目录 \(rootURL.path): \(error.localizedDescription)")
         }
@@ -85,7 +107,11 @@ public struct UpdateWorkspace: Sendable {
             if fm.fileExists(atPath: directory.path) {
                 try fm.removeItem(at: directory)
             }
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try fm.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         } catch {
             throw AppUpdateError.io("无法准备暂存目录 \(directory.path): \(error.localizedDescription)")

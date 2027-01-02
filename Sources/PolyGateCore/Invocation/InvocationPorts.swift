@@ -22,8 +22,8 @@ protocol InvocationCoordinating: Sendable, InvocationCancelling {
     func snapshot(invocationID: String) async -> InvocationSnapshot?
     /// 指定调用是否仍可交互：在活动集合中、未进入终态且未处于取消/收尾流程。
     func isActiveInvocation(_ id: String) async -> Bool
-    /// 当前活动调用数与预占数。
-    func concurrencyUsage() async -> (active: Int, reserved: Int)
+    /// 当前活动调用数、预占数与运行时切换/排空闸门是否阻止新准入。
+    func concurrencyUsage() async -> (active: Int, reserved: Int, admissionBlocked: Bool)
 }
 
 /// MCP 等适配器使用的调用入口端口：执行调用、预检与观察默认模型。

@@ -7,7 +7,12 @@ import PolyGateDomain
 public struct GatewayHTTPProbe: GatewayProbing {
     private static let logger = Logger(subsystem: "dev.polygate.app", category: "gateway-probe")
 
-    public init() {}
+    private let session: URLSession
+
+    /// 创建探测器；可注入自定义 URLSession 以便测试真实 POST / DELETE 行为。
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
 
     public func probe(token: String, url: URL) async -> GatewayProbeOutcome {
         var request = URLRequest(url: url)
@@ -22,7 +27,7 @@ public struct GatewayHTTPProbe: GatewayProbing {
         }
         request.httpBody = body
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 let message = "响应不是 HTTP 响应"
                 return GatewayProbeOutcome(statusCode: nil, body: message, failureMessage: message)
@@ -38,26 +43,28 @@ public struct GatewayHTTPProbe: GatewayProbing {
                 delete.timeoutInterval = 2
                 delete.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 delete.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
+                let session = self.session
                 Task.detached(priority: .utility) {
                     do {
-                        let (_, deleteResponse) = try await URLSession.shared.data(for: delete)
+                        let (_, deleteResponse) = try await session.data(for: delete)
                         guard let deleteHTTP = deleteResponse as? HTTPURLResponse,
                               (200..<300).contains(deleteHTTP.statusCode) else {
                             let deleteStatus = (deleteResponse as? HTTPURLResponse)?.statusCode
-                            Self.logger.debug("temporary MCP session cleanup failed: status \(deleteStatus ?? -1, privacy: .public)")
+                            Self.logger.error("temporary MCP session cleanup failed: status \(deleteStatus ?? -1, privacy: .public)")
                             return
                         }
                     } catch {
-                        Self.logger.debug("temporary MCP session cleanup failed: \(error.localizedDescription, privacy: .public)")
+                        Self.logger.error("temporary MCP session cleanup failed: \(SensitiveText.errorDescription(error), privacy: .public)")
                     }
                 }
             }
             return GatewayProbeOutcome(statusCode: status, body: body, failureMessage: nil)
         } catch {
+            let description = SensitiveText.errorDescription(error)
             return GatewayProbeOutcome(
                 statusCode: nil,
-                body: error.localizedDescription,
-                failureMessage: error.localizedDescription
+                body: description,
+                failureMessage: description
             )
         }
     }
@@ -85,7 +92,7 @@ public struct GatewayHTTPProbe: GatewayProbing {
         do {
             return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         } catch {
-            Self.logger.error("failed to encode initialize request: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("failed to encode initialize request: \(SensitiveText.errorDescription(error), privacy: .public)")
             return nil
         }
     }

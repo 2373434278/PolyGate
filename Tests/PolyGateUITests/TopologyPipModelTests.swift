@@ -14,6 +14,8 @@ final class TopologyPipModelTests: XCTestCase {
         XCTAssertEqual(pip.total, 0)
         XCTAssertEqual(pip.active, 0)
         XCTAssertEqual(pip.summaryText, "暂无调用")
+        XCTAssertEqual(pip.liveSummaryText(hasAnyCalls: false), "暂无调用")
+        XCTAssertEqual(pip.liveSummaryText(hasAnyCalls: true), "调用已全部结束")
 
         let panel = TopologyPipGeometryBuilder.panel(model: pip)
         XCTAssertTrue(panel.isEmpty)
@@ -156,16 +158,30 @@ final class TopologyPipModelTests: XCTestCase {
 
         let panel = TopologyPipGeometryBuilder.panel(model: pip)
         XCTAssertFalse(panel.isEmpty)
-        XCTAssertEqual(panel.edges.count, 4)
+        XCTAssertEqual(panel.edges.count, 5)
+        XCTAssertEqual(panel.edges.map(\.direction), [.inbound, .inbound, .inbound, .outbound, .outbound])
+        XCTAssertEqual(
+            panel.edges.map(\.color),
+            [.caller(1), .caller(2), .caller(0), .agent(1), .agent(0)]
+        )
         XCTAssertEqual(panel.callerNodes.count, 3)
         XCTAssertEqual(panel.agentNodes.count, 2)
+        XCTAssertEqual(panel.agentNodes.map(\.agentColorIndex), [1, 0])
         XCTAssertTrue(panel.ghostEdges.isEmpty)
         XCTAssertEqual(panel.size, CGSize(width: 316, height: 130))
+        XCTAssertTrue(TopologyPipCanvasSupport.isAnimated(edges: panel.edges))
+        XCTAssertFalse(
+            TopologyPipCanvasSupport.isAnimated(
+                edges: panel.edges.filter { $0.edgeClass == .rest }
+            )
+        )
 
         PGI18n.language = .en
 
         let englishPip = TopologyPipModel(model: model)
         XCTAssertEqual(englishPip.summaryText, "6 calls · 2 in progress")
+        let englishLive = TopologyPipModel(model: model, activeOnly: true)
+        XCTAssertEqual(englishLive.liveSummaryText(hasAnyCalls: true), "2 active calls")
         XCTAssertEqual(
             englishPip.tooltip(for: waitingEdge.representative),
             "Call #4 · Agent B → Agent A · model gpt-5 (switched by caller)"
@@ -224,6 +240,63 @@ final class TopologyPipModelTests: XCTestCase {
         XCTAssertEqual(updated.items.first?.category, .completed)
         XCTAssertEqual(updated.items.first?.model, "gpt-5")
         XCTAssertTrue(updated.items.first?.modelExplicit ?? false)
+
+        await model.shutdown()
+    }
+
+    func testActiveOnlyModelKeepsGlobalColorOrderAndCachesBothVariants() async {
+        let harness = await makeUIHarness(agents: [
+            makeTestAgent(name: "Agent A", id: "a"),
+            makeTestAgent(name: "Agent B", id: "b")
+        ])
+        let model = harness.model
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+        model.ingest(event(1, .invocationUpdated(testSnapshot(
+            id: "inv-ext-a",
+            targetAgentID: "a",
+            state: .completed,
+            createdAt: base
+        ))))
+        model.ingest(event(2, .invocationUpdated(testSnapshot(
+            id: "inv-b-a",
+            callerAgentID: "b",
+            targetAgentID: "a",
+            state: .completed,
+            createdAt: base.addingTimeInterval(1)
+        ))))
+        model.ingest(event(3, .invocationUpdated(testSnapshot(
+            id: "inv-b-b",
+            callerAgentID: "b",
+            targetAgentID: "b",
+            state: .prompting,
+            createdAt: base.addingTimeInterval(2)
+        ))))
+
+        let full = model.topologyPipModel()
+        XCTAssertEqual(full.total, 3)
+        XCTAssertEqual(full.callers.first { $0.id == "external" }?.colorIndex, 0)
+        XCTAssertEqual(full.callers.first { $0.id == "agent:b" }?.colorIndex, 1)
+        XCTAssertEqual(full.agents.first { $0.id == "a" }?.order, 0)
+        XCTAssertEqual(full.agents.first { $0.id == "b" }?.order, 1)
+
+        let live = model.topologyPipModel(activeOnly: true)
+        XCTAssertEqual(live.total, 1)
+        XCTAssertEqual(live.items.map(\.id), ["inv-b-b"])
+        XCTAssertEqual(live.items.first?.number, 3)
+        XCTAssertEqual(live.items.first?.callerColorIndex, 1)
+        XCTAssertEqual(live.callers.map(\.colorIndex), [1])
+        XCTAssertEqual(live.callers.first?.order, 1)
+        XCTAssertEqual(live.callers.first?.edgeClass, .running)
+        XCTAssertEqual(live.agents.map(\.order), [1])
+        XCTAssertEqual(live.agents.first?.edgeClass, .running)
+        XCTAssertEqual(
+            TopologyPipGeometryBuilder.panel(model: live).edges.map(\.color),
+            [.caller(1), .agent(1)]
+        )
+
+        XCTAssertEqual(model.topologyPipModel().total, 3)
+        XCTAssertEqual(model.topologyPipModel(activeOnly: true).total, 1)
 
         await model.shutdown()
     }

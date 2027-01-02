@@ -104,7 +104,24 @@ extension InvocationCoordinator {
         inv.lastActivityAt = ContinuousClock.now
         let session = inv.session
 
+        // 仅信任属于本请求选项列表的非空 optionId；伪造/过期 id 按取消处理，
+        // 并让会话回复、会话项与解析事件使用同一归一化结果。
+        let effectiveResolution: PermissionResolution
         switch resolution {
+        case .selected(let optionId):
+            effectiveResolution = request.resolution(forOptionID: optionId) ?? .cancelled
+        case .cancelled:
+            effectiveResolution = .cancelled
+        }
+        let invalidOptionAnswered = if case .selected(let optionId) = resolution {
+            request.resolution(forOptionID: optionId) == nil
+        } else {
+            false
+        }
+        let chosenReason: InvocationCancelReason = invalidOptionAnswered
+            ? .invalidPermissionOption
+            : .permissionTimeout
+        switch effectiveResolution {
         case .selected(let optionId):
             // 只有最后一个 pending 权限被解决后才迁回 prompting；先迁移再回复 Agent，
             // 避免 Agent 立即返回时状态仍是 waitingForPermission。
@@ -138,23 +155,23 @@ extension InvocationCoordinator {
             } else {
                 active[id] = inv
             }
-            await session?.respondToPermission(permissionID: request.id, resolution: resolution)
-            await publishPermissionSessionItem(request, resolution: resolution)
-            await events.publish(.permissionResolved(permissionID: request.id, invocationID: id, resolution: resolution))
+            await session?.respondToPermission(permissionID: request.id, resolution: effectiveResolution)
+            await publishPermissionSessionItem(request, resolution: effectiveResolution)
+            await events.publish(.permissionResolved(permissionID: request.id, invocationID: id, resolution: effectiveResolution))
             await publishTimeline(id, kind: .permission, text: "权限结果：selected(\(optionId))", isLocalizable: false)
 
         case .cancelled:
-            // 先记下取消原因（权限超时），再回复 Agent；Agent 可能立即以 stopReason cancelled 返回
+            // 先记下取消原因（权限超时或选项无效），再回复 Agent；Agent 可能立即以 stopReason cancelled 返回。
             if inv.cancelReason == nil {
-                inv.cancelReason = .permissionTimeout
+                inv.cancelReason = chosenReason
             }
             active[id] = inv
-            await session?.respondToPermission(permissionID: request.id, resolution: resolution)
-            await publishPermissionSessionItem(request, resolution: .cancelled)
-            await events.publish(.permissionResolved(permissionID: request.id, invocationID: id, resolution: resolution))
+            await session?.respondToPermission(permissionID: request.id, resolution: effectiveResolution)
+            await publishPermissionSessionItem(request, resolution: effectiveResolution)
+            await events.publish(.permissionResolved(permissionID: request.id, invocationID: id, resolution: effectiveResolution))
             await publishTimeline(id, kind: .permission, text: "权限结果：cancelled", isLocalizable: true)
-            if let current = active[id], !current.snapshot.state.isTerminal, current.cancelReason == .permissionTimeout {
-                await requestCancel(invocationID: id, reason: .permissionTimeout)
+            if let current = active[id], !current.snapshot.state.isTerminal, current.cancelReason == chosenReason {
+                await requestCancel(invocationID: id, reason: chosenReason)
             }
         }
     }

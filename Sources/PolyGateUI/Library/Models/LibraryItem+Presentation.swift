@@ -13,13 +13,25 @@ extension LibraryItem {
         return parts.joined(separator: " · ")
     }
 
-    /// 卡片副标题：文档显示发布方；多位作者显示「首位 等 N 家」。
+    /// 文档条目的发布方原文（`publisher` → 首位作者 → 来源），保持原始文案，由视图统一本地化。
+    private var documentationPublisher: String {
+        if let publisher, !publisher.isEmpty { return publisher }
+        if let first = authors.first, !first.isEmpty { return first }
+        return source
+    }
+
+    /// 非文档条目的维护方展示文本：作者列表为空时回退到发布方或来源。
+    private var maintainerText: String {
+        if authors.isEmpty { return documentationPublisher }
+        return authors.joined(separator: PGI18n.pick("、", ", "))
+    }
+
+    /// 卡片副标题：文档显示发布方；多位作者显示「首位 等 N 家」；作者缺失时回退到发布方或来源。
     public var cardAuthor: String {
         if kind == .doc {
-            let resolvedPublisher = publisher.flatMap { $0.isEmpty ? nil : $0 }
-            return resolvedPublisher ?? authors.first ?? PGI18n.t("官方文档")
+            return documentationPublisher
         }
-        guard let first = authors.first else { return "" }
+        guard let first = authors.first else { return documentationPublisher }
         if authors.count > 1 {
             return PGI18n.pick("\(first) 等 \(authors.count) 家", "\(first) +\(authors.count - 1)")
         }
@@ -68,11 +80,8 @@ extension LibraryItem {
         switch kind {
         case .doc:
             return [
-                LibraryFact(label: PGI18n.t("类型"), value: PGI18n.t("官方文档")),
-                LibraryFact(
-                    label: PGI18n.t("发布方"),
-                    value: publisher.flatMap { $0.isEmpty ? nil : $0 } ?? authors.first ?? PGI18n.t("官方文档")
-                ),
+                LibraryFact(label: PGI18n.t("类型"), value: "官方文档"),
+                LibraryFact(label: PGI18n.t("发布方"), value: documentationPublisher),
                 LibraryFact(
                     label: PGI18n.t("话题"),
                     value: tags.map { PGI18n.t($0) }.joined(separator: " · ")
@@ -80,17 +89,17 @@ extension LibraryItem {
             ]
         case .acp:
             return [
-                LibraryFact(label: PGI18n.t("版本"), value: "v\(version)"),
+                LibraryFact(label: PGI18n.t("版本"), value: version.isEmpty ? "—" : "v\(version)"),
                 LibraryFact(label: PGI18n.t("许可"), value: licenseFact),
                 LibraryFact(label: PGI18n.t("分发"), value: distLabel),
                 LibraryFact(
                     label: PGI18n.t("维护方"),
-                    value: authors.joined(separator: PGI18n.pick("、", ", "))
+                    value: maintainerText
                 )
             ]
         case .mcp:
             return [
-                LibraryFact(label: PGI18n.t("版本"), value: "v\(version)"),
+                LibraryFact(label: PGI18n.t("版本"), value: version.isEmpty ? "—" : "v\(version)"),
                 LibraryFact(label: PGI18n.t("传输"), value: transportLabel),
                 LibraryFact(label: PGI18n.t("接入方式"), value: installLabel),
                 LibraryFact(label: PGI18n.t("认证"), value: authLabel)

@@ -45,53 +45,54 @@ extension RequestId {
 
 /// 基于 ACPModel DTO 的出站编码与严格入站解析。
 enum ACPWireCodec {
-    private static let encoder = JSONEncoder()
-
-    /// 把任意 Encodable DTO 转为 JsonValue（用于嵌入自定义参数包装）。
-    static func jsonValue<T: Encodable>(_ value: T) -> JsonValue {
-        guard let data = try? JSONEncoder().encode(value),
-              let decoded = try? JSONDecoder().decode(JsonValue.self, from: data) else {
-            return .null
-        }
-        return decoded
+    /// 每次编码创建独立的 `JSONEncoder`，避免跨调用共享可变编码器。
+    private static func makeEncoder() -> JSONEncoder {
+        JSONEncoder()
     }
 
-    /// 把 JsonValue 转为 Foundation 对象（保留 NSNull），供既有 parser 复用。
-    static func foundationObject(from value: JsonValue) -> Any {
-        guard let data = try? JSONEncoder().encode(value),
-              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
-            return NSNull()
-        }
-        return object
+    /// 把任意 Encodable DTO 转为 JsonValue（用于嵌入自定义参数包装）；编码失败向上抛出，由调用方关闭失败路径。
+    static func jsonValue<T: Encodable>(_ value: T) throws -> JsonValue {
+        let data = try makeEncoder().encode(value)
+        return try JSONDecoder().decode(JsonValue.self, from: data)
     }
 
-    static func encodeRequest(id: RequestId, method: String, params: JsonValue?) -> Data {
-        guard let data = try? encoder.encode(JsonRpcRequest(id: id, method: method, params: params)) else {
-            return Data()
-        }
-        return data
+    /// 把 JsonValue 转为 Foundation 对象（保留 NSNull），供既有 parser 复用；转换失败向上抛出。
+    static func foundationObject(from value: JsonValue) throws -> Any {
+        let data = try makeEncoder().encode(value)
+        return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     }
 
-    static func encodeNotification(method: String, params: JsonValue?) -> Data {
-        guard let data = try? encoder.encode(JsonRpcNotification(method: method, params: params)) else {
-            return Data()
-        }
-        return data
+    static func encodeRequest(id: RequestId, method: String, params: JsonValue?) throws -> Data {
+        try makeEncoder().encode(JsonRpcRequest(id: id, method: method, params: params))
     }
 
-    static func encodeResponse(id: RequestId, result: JsonValue) -> Data {
-        guard let data = try? encoder.encode(JsonRpcResponse(id: id, result: result)) else {
-            return Data()
-        }
-        return data
+    static func encodeNotification(method: String, params: JsonValue?) throws -> Data {
+        try makeEncoder().encode(JsonRpcNotification(method: method, params: params))
     }
 
-    static func encodeErrorResponse(id: RequestId?, code: Int, message: String, data: JsonValue? = nil) -> Data {
+    static func encodeResponse(id: RequestId, result: JsonValue) throws -> Data {
+        try makeEncoder().encode(JsonRpcResponse(id: id, result: result))
+    }
+
+    /// 编码 JSON-RPC 错误响应；`id` 为 `nil` 时显式输出 `"id": null`（JSON-RPC 2.0 对无法识别 id 的错误响应要求）。
+    static func encodeErrorResponse(id: RequestId?, code: Int, message: String, data: JsonValue? = nil) throws -> Data {
         let payload = JsonRpcError.ErrorInfo(code: code, message: message, data: data)
-        guard let encoded = try? encoder.encode(JsonRpcError(id: id, error: payload)) else {
-            return Data()
+        let errorValue = try jsonValue(payload)
+        let idValue: JsonValue
+        switch id {
+        case .int(let value):
+            idValue = .int(value)
+        case .string(let value):
+            idValue = .string(value)
+        case nil:
+            idValue = .null
         }
-        return encoded
+        let frame: JsonValue = .object([
+            "jsonrpc": .string("2.0"),
+            "id": idValue,
+            "error": errorValue
+        ])
+        return try makeEncoder().encode(frame)
     }
 
     /// 严格解析一行 JSON-RPC 帧；错误文案与校验优先级为协议契约。

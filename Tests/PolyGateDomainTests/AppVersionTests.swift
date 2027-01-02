@@ -24,7 +24,10 @@ final class AppVersionTests: XCTestCase {
     func testResolvedVersionStringCanonicalizesPlistVersion() {
         XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: "v0.1.3"), "0.1.3")
         XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: " 0.1.3 "), "0.1.3")
-        XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: "not-a-version"), "0.1.3")
+        // 存在但无法解析的 plist 原文保留下来以便诊断，不静默伪装成编译期默认版本。
+        XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: "not-a-version"), "not-a-version")
+        XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: ""), "0.1.3")
+        XCTAssertEqual(AppVersion.resolvedVersionString(plistVersion: "   "), "0.1.3")
     }
 
     func testVersionComparisonOrdersComponentsNumerically() {

@@ -54,6 +54,22 @@ public struct PermissionModePolicy: Sendable, Equatable {
         "acp-cline": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
         // OpenCodeReview：代码评审型 Agent，没有审批模式。
         "acp-opencodereview": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // Kimi Code：模式是工作流预设，不保证逐次人工审批，保持 Agent 默认模式。
+        "acp-kimi": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // Kilo：模式是工作流预设，不保证逐次人工审批，保持 Agent 默认模式。
+        "acp-kilo": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // Mistral Vibe：模式是工作流预设，不保证逐次人工审批，保持 Agent 默认模式。
+        "acp-mistral-vibe": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // Pi：模式是工作流预设，不保证逐次人工审批，保持 Agent 默认模式。
+        "acp-pi": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // DeepAgents：模式是工作流预设，不保证逐次人工审批，保持 Agent 默认模式。
+        "acp-deepagents": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // Crush：模式是工作流预设，不保证逐次人工审批，保持 Agent 默认模式。
+        "acp-crush": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // Codewhale：未公布逐次人工审批模式，保持 Agent 默认模式。
+        "acp-codewhale": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
+        // Hermes：未公布逐次人工审批模式，保持 Agent 默认模式。
+        "acp-hermes": PermissionModePolicy(configID: nil, modeID: nil, isSupported: false),
     ]
 
     /// 可执行文件/参数别名 → 策略标识，用于无 `libraryId` 的自定义配置识别。
@@ -68,6 +84,14 @@ public struct PermissionModePolicy: Sendable, Equatable {
         ("acp-amp", ["amp-acp"]),
         ("acp-qwen", ["qwen", "qwen-code", "@qwen-code/qwen-code"]),
         ("acp-opencodereview", ["ocr-acp"]),
+        ("acp-kimi", ["kimi", "@moonshot-ai/kimi-code"]),
+        ("acp-kilo", ["kilo", "kilocode", "@kilocode/cli"]),
+        ("acp-mistral-vibe", ["vibe-acp", "mistral-vibe"]),
+        ("acp-pi", ["pi-acp"]),
+        ("acp-deepagents", ["deepagents-acp"]),
+        ("acp-crush", ["crush"]),
+        ("acp-codewhale", ["codewhale"]),
+        ("acp-hermes", ["hermes-acp"]),
     ]
 
     /// 按 Agent 标识解析策略：优先 `libraryId` 精确匹配，其次可执行文件基名或包运行器的包名匹配。

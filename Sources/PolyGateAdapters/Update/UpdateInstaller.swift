@@ -48,9 +48,17 @@ public struct UpdateInstaller: Sendable {
         if fm.fileExists(atPath: logURL.path) {
             try? fm.removeItem(at: logURL)
         }
-        // 清理上次残留结果，保证结果文件只可能由本次安装脚本写入。
+        // 清理上次残留结果与确认标记，保证结果文件只可能由本次安装脚本写入。
         if fm.fileExists(atPath: workspace.resultURL.path) {
-            try? fm.removeItem(at: workspace.resultURL)
+            do {
+                try fm.removeItem(at: workspace.resultURL)
+            } catch {
+                try? fm.removeItem(at: scriptURL)
+                throw AppUpdateError.io("无法清理残留安装结果: \(error.localizedDescription)")
+            }
+        }
+        if fm.fileExists(atPath: workspace.confirmationURL.path) {
+            try? fm.removeItem(at: workspace.confirmationURL)
         }
         guard fm.createFile(atPath: logURL.path, contents: nil),
               let logHandle = try? FileHandle(forWritingTo: logURL) else {
@@ -118,12 +126,12 @@ public struct UpdateInstaller: Sendable {
         return nil
     }
 
-    /// 删除安装结果文件。
+    /// 删除安装结果文件；启动确认标记由安装脚本与下一次安装负责清理，避免与确认轮询竞态。
     public func clearInstallResult() {
         try? FileManager.default.removeItem(at: workspace.resultURL)
     }
 
-    /// 删除整个暂存目录（`updates/staging/`）。
+    /// 删除整个暂存目录（`updates/staging/`）；确认标记留给安装脚本判断，避免提前删除导致误回滚。
     public func discardPreparedUpdate() {
         workspace.removeStagingDirectory()
     }

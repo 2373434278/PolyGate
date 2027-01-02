@@ -1,12 +1,13 @@
 import Foundation
 import SwiftUI
 
-/// 实时调用拓扑：按调用者、PolyGate 中枢与目标 Agent 三列布局，每次调用绘制两条独立流动连线。
+/// 实时调用拓扑：按调用者、PolyGate 中枢与目标 Agent 三列布局；左侧每个调用者单线汇入，
+/// 右侧按目标 Agent 独立配色，圆形粒子沿调用路径循环流转。
 struct PipelineTopologyView: View {
     /// 共享应用状态。
     @Bindable var model: AppModel
 
-    /// 画布背景点阵间距。
+    /// 每行节点的垂直间距。
     static let rowHeight: CGFloat = 150
     /// 顶部与底部留白。
     static let verticalPadding: CGFloat = 56
@@ -14,8 +15,8 @@ struct PipelineTopologyView: View {
     static let horizontalPadding: CGFloat = 18
     /// 画布底部外边距。
     static let bottomPadding: CGFloat = 14
-    /// 最小画布宽度。
-    static let minCanvasWidth: CGFloat = 800
+    /// 最小画布宽度：三列 216pt 卡片各保留 20pt 连线空间。
+    static let minCanvasWidth: CGFloat = 760
     /// 顶部调用者列 x 坐标。
     static let callerX: CGFloat = 36
     /// 右侧 Agent 列宽度（卡片 216 + 右边距 36）。
@@ -25,8 +26,9 @@ struct PipelineTopologyView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let pipModel = model.topologyPipModel()
-            let graph = model.topologyGraph()
+            let pipModel = model.topologyPipModel(activeOnly: true)
+            let graph = model.topologyGraph(activeOnly: true)
+            let hasAnyCalls = !model.rows.isEmpty
             let visibleHeight = max(proxy.size.height - Self.bottomPadding, Self.minCanvasHeight)
             let width = max(proxy.size.width - Self.horizontalPadding * 2, Self.minCanvasWidth)
             let height = max(Self.contentHeight(for: pipModel), visibleHeight)
@@ -35,6 +37,7 @@ struct PipelineTopologyView: View {
                     model: model,
                     graph: graph,
                     pipModel: pipModel,
+                    hasAnyCalls: hasAnyCalls,
                     width: width,
                     height: height
                 )
@@ -61,9 +64,12 @@ private struct TopologyCanvas: View {
     @Bindable var model: AppModel
     let graph: TopologyGraph
     let pipModel: TopologyPipModel
+    let hasAnyCalls: Bool
     let width: CGFloat
     let height: CGFloat
 
+    /// 是否开启系统的“减弱动态效果”。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 节点在 "topoCanvas" 命名坐标系中的 frame，用于连线起止与点击命中。
     @State private var nodeFrames: [String: CGRect] = [:]
     /// 画布命名坐标系。
@@ -112,121 +118,99 @@ private struct TopologyCanvas: View {
 
     // MARK: Empty state
 
-    /// 无调用时居中展示的空态卡片。
+    /// 无调用或仅剩历史调用时居中展示的空态卡片。
     private var emptyState: some View {
-        PipelineEmptyCard(
-            title: PGI18n.t("no_calls_yet"),
-            message: PGI18n.t("after_a_call_starts_the_live_invocation_topology_centered")
+        let titleKey = hasAnyCalls ? "topology_no_active_calls" : "no_calls_yet"
+        let messageKey = hasAnyCalls
+            ? "completed_calls_appear_in_the_call_list_and_inspector"
+            : "after_a_call_starts_the_live_invocation_topology_centered"
+        return PipelineEmptyCard(
+            title: PGI18n.t(titleKey),
+            message: PGI18n.t(messageKey)
         )
         .frame(width: width, height: height, alignment: .center)
     }
 
     // MARK: Flow edges
 
-    /// 单次调用的一段可点击连线。
+    /// 拓扑中一段可点击连线：每个调用者一条入口段，每个 Agent 一条出口段。
     private struct FlowSegment: Identifiable {
         let id: String
         let invocationID: String
         let geometry: TopoFlowGeometry
         let color: Color
         let edgeClass: TopologyPipModel.EdgeClass
-        let number: Int
+        let direction: TopoFlowDirection
     }
 
-    /// 计算全部调用的入口段与出口段：同节点对按首次出现顺序分配轨道偏移。
+    /// 聚合生成入口段与出口段：左侧按调用者汇总为单线，右侧按 Agent 独立配色。
     private func flowSegments() -> [FlowSegment] {
-        let items = pipModel.items
-        var inboundGroups: [String: [Int]] = [:]
-        var outboundGroups: [String: [Int]] = [:]
-        for (index, item) in items.enumerated() {
-            inboundGroups["caller:\(item.callerKey)>hub", default: []].append(index)
-            outboundGroups["hub>agent:\(item.agentID)", default: []].append(index)
-        }
-        var inboundLanes: [String: (index: Int, count: Int)] = [:]
-        for (_, indices) in inboundGroups {
-            for (lane, itemIndex) in indices.enumerated() {
-                inboundLanes[items[itemIndex].id] = (lane, indices.count)
-            }
-        }
-        var outboundLanes: [String: (index: Int, count: Int)] = [:]
-        for (_, indices) in outboundGroups {
-            for (lane, itemIndex) in indices.enumerated() {
-                outboundLanes[items[itemIndex].id] = (lane, indices.count)
-            }
-        }
-
         guard let hubFrame = nodeFrames["hub"] else { return [] }
+        let itemsByCaller = Dictionary(grouping: pipModel.items, by: \.callerKey)
+        let itemsByAgent = Dictionary(grouping: pipModel.items, by: \.agentID)
         var segments: [FlowSegment] = []
-        for item in items {
-            guard let callerFrame = nodeFrames["caller:\(item.callerKey)"],
-                  let agentFrame = nodeFrames["agent:\(item.agentID)"] else {
+        for caller in pipModel.callers {
+            guard let callerFrame = nodeFrames["caller:\(caller.id)"],
+                  let representative = representativeInvocation(
+                      in: itemsByCaller[caller.id] ?? []
+                  ) else {
                 continue
             }
-            let color = TopologyPipPalette.callerColor(item.callerColorIndex)
-            let edgeClass = item.statusClass
-            let inLane = inboundLanes[item.id] ?? (0, 1)
-            let outLane = outboundLanes[item.id] ?? (0, 1)
-            let inbound = geometry(
-                from: callerFrame,
-                to: hubFrame,
-                laneIndex: inLane.index,
-                laneCount: inLane.count
-            )
-            let outbound = geometry(
-                from: hubFrame,
-                to: agentFrame,
-                laneIndex: outLane.index,
-                laneCount: outLane.count
-            )
             segments.append(
                 FlowSegment(
-                    id: "\(item.id)-in",
-                    invocationID: item.id,
-                    geometry: inbound,
-                    color: color,
-                    edgeClass: edgeClass,
-                    number: item.number
+                    id: "caller:\(caller.id)>hub",
+                    invocationID: representative.id,
+                    geometry: geometry(from: callerFrame, to: hubFrame),
+                    color: TopologyPipPalette.callerColor(caller.colorIndex),
+                    edgeClass: caller.edgeClass,
+                    direction: .inbound
                 )
             )
+        }
+        for agent in pipModel.agents {
+            guard let agentFrame = nodeFrames["agent:\(agent.id)"],
+                  let representative = representativeInvocation(
+                      in: itemsByAgent[agent.id] ?? []
+                  ) else {
+                continue
+            }
             segments.append(
                 FlowSegment(
-                    id: "\(item.id)-out",
-                    invocationID: item.id,
-                    geometry: outbound,
-                    color: color,
-                    edgeClass: edgeClass,
-                    number: item.number
+                    id: "hub>agent:\(agent.id)",
+                    invocationID: representative.id,
+                    geometry: geometry(from: hubFrame, to: agentFrame),
+                    color: TopologyPipPalette.agentColor(agent.order),
+                    edgeClass: agent.edgeClass,
+                    direction: .outbound
                 )
             )
         }
         return segments
     }
 
-    /// 两个节点之间的水平三次贝塞尔几何；端点按同组轨道数上下错开。
-    private func geometry(
-        from source: CGRect,
-        to target: CGRect,
-        laneIndex: Int,
-        laneCount: Int
-    ) -> TopoFlowGeometry {
+    /// 按活跃优先、等待、失败、其余的顺序，以及同状态下编号更大者优先，选取代表调用。
+    private func representativeInvocation(
+        in items: [TopologyPipModel.Item]
+    ) -> TopologyPipModel.Item? {
+        items.min { lhs, rhs in
+            let lhsPriority = lhs.category.representativePriority
+            let rhsPriority = rhs.category.representativePriority
+            if lhsPriority != rhsPriority { return lhsPriority < rhsPriority }
+            return lhs.number > rhs.number
+        }
+    }
+
+    /// 两个节点之间的水平三次贝塞尔几何，端点取节点垂直中心。
+    private func geometry(from source: CGRect, to target: CGRect) -> TopoFlowGeometry {
         TopoFlowGeometry(
             x1: source.maxX,
-            y1: laneY(in: source, laneIndex: laneIndex, laneCount: laneCount),
+            y1: source.midY,
             x2: target.minX,
-            y2: laneY(in: target, laneIndex: laneIndex, laneCount: laneCount)
+            y2: target.midY
         )
     }
 
-    /// 在同一节点侧边按轨道序号偏移：最大跨度 8pt 间隔，总跨度不超过节点高度减 22。
-    private func laneY(in rect: CGRect, laneIndex: Int, laneCount: Int) -> CGFloat {
-        let center = rect.midY
-        guard laneCount > 1 else { return center }
-        let maxSpan = max(8, rect.height - 22)
-        let step = min(8, maxSpan / CGFloat(laneCount - 1))
-        return center + (CGFloat(laneIndex) - CGFloat(laneCount - 1) / 2) * step
-    }
-
-    /// 绘制全部流动连线和调用编号徽标（不参与命中测试，由画布手势统一判定）。
+    /// 绘制全部聚合连线与沿路径滑动的圆点（不参与命中测试，由画布手势统一判定）。
     private var edgesLayer: some View {
         let segments = flowSegments()
         return ZStack(alignment: .topLeading) {
@@ -234,18 +218,58 @@ private struct TopologyCanvas: View {
                 TopoFlowSegmentView(
                     geometry: segment.geometry,
                     color: segment.color,
-                    edgeClass: segment.edgeClass,
-                    number: segment.number
+                    edgeClass: segment.edgeClass
                 )
             }
+            particleLayer(segments: segments)
         }
         .frame(width: width, height: height, alignment: .topLeading)
         .allowsHitTesting(false)
     }
 
+    /// 绘制沿虚线路径流转的圆形粒子；减弱动态效果时固定显示在各段中点。
+    @ViewBuilder
+    private func particleLayer(segments: [FlowSegment]) -> some View {
+        if segments.isEmpty {
+            EmptyView()
+        } else if reduceMotion {
+            Canvas { context, _ in
+                for segment in segments {
+                    TopologyPipCanvasSupport.drawParticle(
+                        at: segment.geometry.cubic.point(at: 0.5),
+                        color: segment.color,
+                        context: &context
+                    )
+                }
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+        } else {
+            TimelineView(.animation(minimumInterval: TopoFlowMotion.frameInterval)) { timeline in
+                let phase = TopoFlowMotion.phase(at: timeline.date)
+                Canvas { context, _ in
+                    for segment in segments {
+                        guard let point = TopoFlowMotion.point(
+                            on: segment.geometry.cubic,
+                            direction: segment.direction,
+                            phase: phase
+                        ) else {
+                            continue
+                        }
+                        TopologyPipCanvasSupport.drawParticle(
+                            at: point,
+                            color: segment.color,
+                            context: &context
+                        )
+                    }
+                }
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+        }
+    }
+
     // MARK: Tap handling
 
-    /// 先排除节点区域，再命中距离最近的连线（阈值 10pt，覆盖编号圆徽与曲线）。
+    /// 先排除节点区域，再命中距离最近的连线（阈值 10pt）。
     private func handleTap(at location: CGPoint) {
         guard !nodeFrames.values.contains(where: { $0.contains(location) }) else { return }
         let hit = flowSegments()
@@ -298,14 +322,14 @@ private struct TopologyCanvas: View {
                     color: TopologyPipPalette.callerColor(caller.colorIndex)
                 )
                 .background(TopoNodeFrameReader(nodeKey: "caller:\(caller.id)"))
-                .offset(
-                    x: PipelineTopologyView.callerX,
-                    y: centeredY(index: index, count: pipModel.callers.count) - 34
+                .position(
+                    x: PipelineTopologyView.callerX + TopoNodeMetrics.cardWidth / 2,
+                    y: centeredY(index: index, count: pipModel.callers.count)
                 )
             }
             TopoHubNode(port: model.displayPort)
                 .background(TopoNodeFrameReader(nodeKey: "hub"))
-                .offset(x: hubX, y: height / 2 - 40)
+                .position(x: hubX + TopoNodeMetrics.cardWidth / 2, y: height / 2)
             ForEach(Array(pipModel.agents.enumerated()), id: \.element.id) { index, agent in
                 if let graphAgent = graph.agents.first(where: { $0.id == agent.id }) {
                     TopoAgentNode(
@@ -318,9 +342,9 @@ private struct TopologyCanvas: View {
                         }
                     }
                     .background(TopoNodeFrameReader(nodeKey: "agent:\(agent.id)"))
-                    .offset(
-                        x: width - PipelineTopologyView.agentTrailingInset,
-                        y: centeredY(index: index, count: pipModel.agents.count) - 55
+                    .position(
+                        x: width - PipelineTopologyView.agentTrailingInset + TopoNodeMetrics.cardWidth / 2,
+                        y: centeredY(index: index, count: pipModel.agents.count)
                     )
                 }
             }
@@ -353,7 +377,7 @@ private struct TopologyCanvas: View {
                         .help(hidden.map(\.name).joined(separator: ", "))
                 }
             }
-            Text(PGI18n.t("color_caller_flow_in_progress_numbers_call_order_click_a_l"))
+            Text(PGI18n.t("topology_legend_hint"))
                 .font(.system(size: 11))
                 .foregroundStyle(PGTheme.faint)
                 .fixedSize(horizontal: false, vertical: true)

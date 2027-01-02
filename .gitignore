@@ -9,9 +9,14 @@ Thumbs.db
 # SwiftPM / build artifacts
 .build/
 .swiftpm/
-build/
-dist/
+/build/
+/dist/
 PolyGateWeb/
+node_modules/
+coverage/
+playwright-report/
+test-results/
+.vite/
 *.app
 DerivedData/
 xcuserdata/
@@ -38,6 +43,11 @@ xcuserdata/
 secrets/
 *.p12
 *.pem
+*.cer
+*.key
+*.mobileprovision
+*.provisionprofile
+*.keystore
 
 # AI coding agents — generated files & local configs
 .claude/
@@ -45,6 +55,7 @@ secrets/
 CLAUDE.md
 .codex/
 AGENTS.md
+AGENT_RUNNER.md
 .cursor/
 .cursorrules
 .cursorignore

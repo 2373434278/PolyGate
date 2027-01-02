@@ -13,7 +13,7 @@ public struct AppVersion: Sendable, Hashable, Comparable, CustomStringConvertibl
     /// `Support/Info.plist` 的 `CFBundleShortVersionString` 同步。
     public static var currentVersionString: String {
         let bundle = Bundle.main
-        let plistVersion = bundle.bundleURL.pathExtension == "app"
+        let plistVersion = bundle.bundleURL.pathExtension.lowercased() == "app"
             ? bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
             : nil
         return resolvedVersionString(plistVersion: plistVersion)
@@ -21,14 +21,18 @@ public struct AppVersion: Sendable, Hashable, Comparable, CustomStringConvertibl
 
     /// 由 Info.plist 版本原文解析对外声明的版本字符串，并规范化输出。
     ///
-    /// 无法解析或缺少版本原文时回退到编译期默认版本。
+    /// 缺少版本原文或仅空白时回退到编译期默认版本；原文存在但语义解析失败时保留去除首尾空白的原文，
+    /// 使损坏的 plist 可诊断而不是静默伪装成编译期默认版本。
     /// - Parameter plistVersion: `CFBundleShortVersionString` 原文；非应用 bundle 场景传 `nil`。
-    /// - Returns: 规范化后的 `major.minor.patch` 版本字符串。
+    /// - Returns: 规范化后的 `major.minor.patch` 版本字符串，或无法解析时的原始文本。
     static func resolvedVersionString(plistVersion: String?) -> String {
-        if let plistVersion, let parsed = AppVersion(plistVersion) {
+        guard let plistVersion else { return fallbackVersionString }
+        let trimmed = plistVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallbackVersionString }
+        if let parsed = AppVersion(trimmed) {
             return parsed.description
         }
-        return fallbackVersionString
+        return trimmed
     }
 
     /// 非应用 bundle 环境使用的编译期默认版本字符串。

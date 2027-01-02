@@ -199,7 +199,8 @@ struct LibraryCardView: View {
                 }
                 .buttonStyle(PGSoftButtonStyle(compact: true))
                 .help(PGI18n.t("register_in_local_agents"))
-            } else {
+            } else if item.installCommand?.isEmpty == false {
+                // 仅在有安装命令时提供复制按钮，否则不展示该操作（复制动作为空时会静默返回）。
                 Button(action: onCopy) {
                     HStack(spacing: 3) {
                         Image(systemName: "terminal")

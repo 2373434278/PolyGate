@@ -28,12 +28,13 @@ public struct PermissionRequest: Codable, Sendable, Equatable, Identifiable {
     public var invocationID: String
     /// 需要授权的工具调用标题。
     public var toolCallTitle: String
-    /// Agent 提供的可选解决选项。
+    /// Agent 提供的可选解决选项；构造时按 `optionId` 去重并丢弃空 id（保持首次出现顺序）。
+    /// 空列表表示 Agent 未提供任何可解决选项，调用方应拒绝此类请求而不是登记为待决。
     public var options: [PermissionOption]
     /// 发起请求的子会话 id；nil 表示根会话。
     public let sessionID: String?
 
-    /// 创建权限请求视图模型。
+    /// 创建权限请求视图模型；按 `optionId` 去重并丢弃空 id，保证 `Identifiable` 标识唯一且选项可精确回传。
     public init(
         id: String,
         invocationID: String,
@@ -44,8 +45,28 @@ public struct PermissionRequest: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.invocationID = invocationID
         self.toolCallTitle = toolCallTitle
-        self.options = options
+        var seen = Set<String>()
+        self.options = options.filter { option in
+            guard !option.optionId.isEmpty else { return false }
+            return seen.insert(option.optionId).inserted
+        }
         self.sessionID = sessionID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, invocationID, toolCallTitle, options, sessionID
+    }
+
+    /// 反序列化权限请求：与 `init` 一样对 `options` 去重并丢弃空 id。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(String.self, forKey: .id),
+            invocationID: try container.decode(String.self, forKey: .invocationID),
+            toolCallTitle: try container.decode(String.self, forKey: .toolCallTitle),
+            options: try container.decode([PermissionOption].self, forKey: .options),
+            sessionID: try container.decodeIfPresent(String.self, forKey: .sessionID)
+        )
     }
 
     /// 为 Agent 提供的某个选项构造解决结果；选项不在请求列表中时返回 nil。

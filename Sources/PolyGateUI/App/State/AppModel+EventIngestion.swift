@@ -15,6 +15,9 @@ extension AppModel {
             prunedTokenAuditIDs.formUnion(removed)
             tokenAudits.removeAll { removed.contains($0.id) }
         }
+        if case .cleared(let invocationIDs) = event.payload {
+            countedTerminalIDs.subtract(invocationIDs)
+        }
         store.apply(event)
         if case .invocationUpdated(let snapshot) = event.payload {
             noteTerminalSnapshot(snapshot)
@@ -38,7 +41,7 @@ extension AppModel {
         } else {
             stats.failures += 1
             if let error = snapshot.error {
-                stats.lastError = "\(error.code.rawValue): \(error.message)"
+                stats.lastError = "\(error.code.rawValue): \(SensitiveText.singleLineRedacted(error.message))"
             } else if snapshot.state == .cancelled {
                 stats.lastError = "CANCELLED"
             }
@@ -46,6 +49,7 @@ extension AppModel {
         let finished = snapshot.finishedAt ?? snapshot.updatedAt
         stats.totalSeconds += max(0, finished.timeIntervalSince(snapshot.createdAt))
         agentStats[snapshot.targetAgentID] = stats
+        scheduleHistoryRefresh()
     }
 
     /// 安排一次延迟文本合并刷新；已有待执行任务时不重复安排。
@@ -71,6 +75,7 @@ extension AppModel {
         if revisions.snapshots != syncedRevisions.snapshots {
             snapshots = store.snapshots
             rows = store.rows
+            rowsRevision += 1
             clearFinishedEnabled = store.clearFinishedEnabled
         }
         if revisions.timelines != syncedRevisions.timelines { timelines = store.timelines }
@@ -83,6 +88,9 @@ extension AppModel {
         if revisions.tokenAudits != syncedRevisions.tokenAudits {
             var mergedAudits = Dictionary(uniqueKeysWithValues: tokenAudits.map { ($0.id, $0) })
             for record in store.sortedTokenAudits {
+                if let existing = mergedAudits[record.id], existing.revokedAt != nil, record.revokedAt == nil {
+                    continue
+                }
                 mergedAudits[record.id] = record
             }
             let newAudits = mergedAudits.values.sorted { lhs, rhs in
@@ -111,9 +119,10 @@ extension AppModel {
         if let focus = focusInvocationID, store.snapshots[focus] == nil {
             focusInvocationID = nil
         }
-        if rows.isEmpty {
+        if rows.isEmpty && store.snapshots.isEmpty {
             didAutoSelect = false
-        } else if !didAutoSelect, selectedInvocationID == nil, let first = rows.first {
+        }
+        if !didAutoSelect, selectedInvocationID == nil, let first = rows.first {
             didAutoSelect = true
             selectedInvocationID = first.id
             inspectorOpen = true

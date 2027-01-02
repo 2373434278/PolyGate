@@ -5,10 +5,18 @@ enum PGI18nDynamicRules {
     /// 按顺序尝试的 `(正则模式, 英文替换模板)` 列表；模式匹配中文原文，模板中的 `$1`、`$2` 引用对应捕获组。
     /// 仅在精确键与函数式规则均未命中时由 `EnglishCatalog.translate` 逐条匹配并取首个命中。
     static let patterns: [(String, String)] = [
+        // 网关配置校验（GatewayLimitSettingsValidationError / GatewayConfigValidationError）
+        ("^maxConcurrent 必须在 (\\d+–\\d+) 之间（当前 (-?\\d+)）$", "maxConcurrent must be between $1 (current $2)"),
+        ("^maxDepth 必须在 (\\d+–\\d+) 之间（当前 (-?\\d+)）$", "maxDepth must be between $1 (current $2)"),
+        ("^(invocationTimeoutSeconds|permissionTimeoutSeconds) 必须在 (\\d+–\\d+) 秒之间（当前 (-?\\d+)）$", "$1 must be between $2 seconds (current $3)"),
+        ("^maxPromptBytes 必须在 (\\d+–\\d+) 字节之间（当前 (-?\\d+)）$", "maxPromptBytes must be between $1 bytes (current $2)"),
+        ("^maxOutputCharacters 必须在 (\\d+–\\d+) 字符之间（当前 (-?\\d+)）$", "maxOutputCharacters must be between $1 characters (current $2)"),
+        ("^端口必须在 (\\d+–\\d+) 之间（当前 (-?\\d+)）$", "Port must be between $1 (current $2)"),
+        ("^ingressToken 不能为空$", "ingressToken must not be empty"),
         ("^Agent 调用方 · (\\d+)$", "Agent caller · $1"),
         ("^模型不可用：(.+)（目标 Agent 未上报该模型）$", "Model unavailable: $1 (not reported by the target Agent)"),
-        ("^模型 (.+)$", "Model $1"),
         ("^模型 未上报$", "Model not reported"),
+        ("^模型 (.+)$", "Model $1"),
         ("^自调用与祖先循环均未命中；预计深度 (\\d+)\\/(\\d+)$", "No self-call or ancestor cycle; expected depth $1/$2"),
         ("^当前活动 (\\d+)\\/(\\d+)，预占 1 个名额$", "Currently active $1/$2, 1 slot reserved"),
         ("^「(.+)」已启用 · 模型 未上报 · prompt (.+) B$", "“$1” is enabled · model not reported · prompt $2 B"),
@@ -74,14 +82,15 @@ enum PGI18nDynamicRules {
         ("^短期 token (.+)：网关未就绪，无法发送 \\/mcp 请求$", "Short-lived token $1: gateway is not ready yet; cannot send /mcp request"),
         ("^短期 token (.+)：请求 \\/mcp 返回 HTTP (\\d+)$", "Short-lived token $1: /mcp request returned HTTP $2"),
         ("^短期 token (.+)：请求 \\/mcp 失败$", "Short-lived token $1: /mcp request failed"),
+        ("^短期 token (.+)：无效或已撤销，返回 401（无 WWW-Authenticate）$", "Short-lived token $1: invalid or revoked, 401 returned (no WWW-Authenticate)"),
         ("^短期 token (.+): 缺失或无效 token 返回 HTTP 401$", "Short-lived token $1: Missing or invalid token returns HTTP 401"),
         ("^(.+): 缺失或无效 token 返回 HTTP 401$", "$1: Missing or invalid token returns HTTP 401"),
         ("^(.+)：网关未就绪，无法发送 \\/mcp 请求$", "$1: gateway is not ready yet; cannot send /mcp request"),
-        ("^短期 token (.+)$", "Short-lived token $1"),
         ("^(.+)：网关未运行，无法发送 \\/mcp 请求$", "$1: gateway is not running; cannot send /mcp request"),
         ("^(.+)：无效或已撤销，返回 401（无 WWW-Authenticate）$", "$1: invalid or revoked, 401 returned (no WWW-Authenticate)"),
         ("^(.+)：请求 \\/mcp 返回 HTTP (\\d+)$", "$1: /mcp request returned HTTP $2"),
         ("^(.+)：请求 \\/mcp 失败$", "$1: /mcp request failed"),
+        ("^短期 token (.+)$", "Short-lived token $1"),
         ("^验票请求失败：(.+)$", "Token verification failed: $1"),
         // 检查器与管道列表
         ("^(.+) · 实时流式更新中…$", "$1 · live streaming…"),
@@ -98,6 +107,8 @@ enum PGI18nDynamicRules {
         ("^当前有效 (\\d+)$", "Currently active $1"),
         ("^显示全部 (\\d+) 条$", "Show all $1 entries"),
         ("^(\\d+) 秒$", "$1 seconds"),
+        ("(?m)^config\\.json 已损坏，已恢复为上次有效配置；原文件备份为：(.+)$", "config.json was corrupt; restored the last valid configuration; original backed up as: $1"),
+        ("(?m)^agents\\.json 已损坏，已恢复为上次有效配置；原文件备份为：(.+)$", "agents.json was corrupt; restored the last valid configuration; original backed up as: $1"),
         ("^文件损坏：(.+)$", "Corrupted file: $1"),
         ("^已接入「(.+)」$", "Connected “$1”"),
     ]

@@ -104,6 +104,23 @@ final class PipelineModelTests: XCTestCase {
         XCTAssertEqual(store.removableRootIDs, ["root-a"])
     }
 
+    func testOrphanTerminalChildWithoutParentSnapshotCountsAsRemovableRoot() {
+        var store = PipelineProjection()
+        store.apply(event(1, .invocationUpdated(
+            testSnapshot(
+                id: "orphan",
+                rootID: "missing-root",
+                parentID: "missing-root",
+                path: ["a", "b"],
+                state: .completed,
+                output: "orphan done"
+            )
+        )))
+        XCTAssertEqual(store.rows.map(\.id), ["orphan"])
+        XCTAssertTrue(store.clearFinishedEnabled)
+        XCTAssertEqual(store.removableRootIDs, ["orphan"])
+    }
+
     // MARK: - 权限出现 / 消失
 
     func testPermissionsAppearInOrderAndDisappearOnResolveOrTerminal() async {
@@ -401,7 +418,10 @@ final class PipelineModelTests: XCTestCase {
         await model.saveGatewayLimits()
         XCTAssertEqual(harness.configProvider.saves(), 0)
         XCTAssertEqual(applyCount, 0)
-        XCTAssertEqual(model.errorBanner, "gateway_limits_must_be_integers")
+        XCTAssertEqual(
+            model.errorBanner,
+            GatewayLimitsDraftError.notAnInteger(field: .maxConcurrent).errorDescription
+        )
 
         model.errorBanner = nil
         model.limitsDraft = GatewayLimitsDraft(settings: .default)

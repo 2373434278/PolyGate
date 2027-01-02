@@ -24,19 +24,54 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Select Xcode 26.3 (Swift 6.2)
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            .build/checkouts
+            .build/repositories
+          key: ${{ runner.os }}-swiftpm-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-swiftpm-
+
+      - name: Select Xcode (Swift 6.2+)
         shell: bash
         run: |
           set -euo pipefail
-          XCODE_APP="/Applications/Xcode_26.3.app"
-          if [[ ! -d "$XCODE_APP" ]]; then
-            echo "::error::$XCODE_APP is not installed on this runner. Installed Xcodes:"
-            ls -d /Applications/Xcode*.app || true
-            exit 1
+          PREFERRED_XCODE="/Applications/Xcode_26.3.app"
+          if [[ -d "$PREFERRED_XCODE" ]]; then
+            XCODE_APP="$PREFERRED_XCODE"
+          else
+            XCODE_APP=""
+            while IFS= read -r candidate; do
+              [[ -d "$candidate" ]] || continue
+              candidate_swift="$candidate/Contents/Developer/usr/bin/swift"
+              if [[ ! -x "$candidate_swift" ]]; then
+                candidate_swift="$candidate/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift"
+              fi
+              [[ -x "$candidate_swift" ]] || continue
+              candidate_version="$("$candidate_swift" --version 2>/dev/null | sed -n 's/.*Swift version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
+              if [[ -n "$candidate_version" ]] && awk -v v="$candidate_version" 'BEGIN { split(v, p, "."); exit !(p[1] > 6 || (p[1] == 6 && p[2] >= 2)) }'; then
+                XCODE_APP="$candidate"
+                break
+              fi
+            done < <(find /Applications -maxdepth 1 -type d -name 'Xcode*.app' -print0 | xargs -0 ls -dt 2>/dev/null || true)
+            if [[ -z "$XCODE_APP" ]]; then
+              echo "::error::no Xcode installation with Swift 6.2+ found under /Applications."
+              exit 1
+            fi
+            echo "::warning::$PREFERRED_XCODE is not installed on this runner; using $XCODE_APP"
           fi
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
           swift --version
+          SWIFT_VERSION="$(swift --version | sed -n 's/.*Swift version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)"
+          echo "Swift version: ${SWIFT_VERSION:-unknown}"
+          if [[ -z "$SWIFT_VERSION" ]] || ! awk -v v="$SWIFT_VERSION" 'BEGIN { split(v, p, "."); exit !(p[1] > 6 || (p[1] == 6 && p[2] >= 2)) }'; then
+            echo "::error::Swift 6.2 or later is required (found: ${SWIFT_VERSION:-unknown})."
+            exit 1
+          fi
 
       - name: Show toolchain
         run: |
@@ -66,14 +101,29 @@ jobs:
           case "$ARCHS" in *arm64*) ;; *) echo "missing arm64"; exit 1 ;; esac
           case "$ARCHS" in *x86_64*) ;; *) echo "missing x86_64"; exit 1 ;; esac
           codesign --verify --deep --strict "$APP"
-          plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist"
+          VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+          echo "Version: $VERSION"
+          ZIP="dist/PolyGate-${VERSION}-macos-universal.zip"
+          PKG="dist/PolyGate-${VERSION}-macos-universal.pkg"
+          test -f "$ZIP"
+          test -f "$PKG"
           test -f dist/SHA256SUMS.txt
           (cd dist && shasum -a 256 -c SHA256SUMS.txt)
 
-          PKG="$(ls dist/PolyGate-*-macos-universal.pkg | head -n 1)"
-          test -f "$PKG"
           EXPAND_DIR="$(mktemp -d)"
-          trap 'rm -rf "$EXPAND_DIR"' EXIT
+          ZIP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$EXPAND_DIR" "$ZIP_DIR"' EXIT
+
+          ditto -x -k "$ZIP" "$ZIP_DIR"
+          ZIP_APP="$ZIP_DIR/PolyGate.app"
+          test -d "$ZIP_APP"
+          test -x "$ZIP_APP/Contents/MacOS/PolyGate"
+          ZIP_ARCHS="$(lipo -archs "$ZIP_APP/Contents/MacOS/PolyGate")"
+          echo "Zip payload architectures: $ZIP_ARCHS"
+          case "$ZIP_ARCHS" in *arm64*) ;; *) echo "zip payload missing arm64"; exit 1 ;; esac
+          case "$ZIP_ARCHS" in *x86_64*) ;; *) echo "zip payload missing x86_64"; exit 1 ;; esac
+          codesign --verify --deep --strict "$ZIP_APP"
+
           pkgutil --expand-full "$PKG" "$EXPAND_DIR/expanded"
           PKG_APP="$(find "$EXPAND_DIR/expanded" -type d -name 'PolyGate.app' -print -quit)"
           test -n "$PKG_APP"

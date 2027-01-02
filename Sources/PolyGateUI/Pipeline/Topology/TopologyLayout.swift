@@ -63,10 +63,18 @@ struct TopoFlowLayout: Layout {
     private struct Row {
         /// 该行子视图在 subviews 中的索引。
         var indices: [Int] = []
+        /// 与 `indices` 一一对应的子视图测量尺寸，供 placeSubviews 复用避免二次测量。
+        var sizes: [CGSize] = []
         /// 该行累计宽度（含水平间距）。
         var width: CGFloat = 0
         /// 该行最高子视图高度。
         var height: CGFloat = 0
+    }
+
+    /// 将提案/边界宽度规范化为布局换行上限；非正宽度按 `maxWidth` 兜底。
+    private func clampedLimit(_ width: CGFloat?) -> CGFloat {
+        guard let width, width > 0 else { return maxWidth }
+        return min(maxWidth, width)
     }
 
     /// 按 maxWidth 贪心换行并测量每行尺寸，返回行列表与整体尺寸。
@@ -78,9 +86,10 @@ struct TopoFlowLayout: Layout {
             let addedWidth = current.indices.isEmpty ? size.width : horizontalSpacing + size.width
             if !current.indices.isEmpty, current.width + addedWidth > limit {
                 rows.append(current)
-                current = Row(indices: [index], width: size.width, height: size.height)
+                current = Row(indices: [index], sizes: [size], width: size.width, height: size.height)
             } else {
                 current.indices.append(index)
+                current.sizes.append(size)
                 current.width += addedWidth
                 current.height = max(current.height, size.height)
             }
@@ -95,19 +104,17 @@ struct TopoFlowLayout: Layout {
 
     /// 返回流式布局测量得到的整体尺寸。
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let limit = max(0, min(maxWidth, proposal.width ?? maxWidth))
-        return measure(subviews: subviews, limit: limit).size
+        measure(subviews: subviews, limit: clampedLimit(proposal.width)).size
     }
 
     /// 在 bounds 内逐行放置子视图，每个子视图在所在行内垂直居中。
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let limit = max(0, min(maxWidth, bounds.width))
-        let measured = measure(subviews: subviews, limit: limit)
+        let measured = measure(subviews: subviews, limit: clampedLimit(bounds.width))
         var y = bounds.minY
         for row in measured.rows {
             var x = bounds.minX
-            for index in row.indices {
-                let size = subviews[index].sizeThatFits(.unspecified)
+            for (offset, index) in row.indices.enumerated() {
+                let size = row.sizes[offset]
                 subviews[index].place(
                     at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
                     proposal: ProposedViewSize(size)

@@ -346,6 +346,25 @@ final class InvokeAgentChainTests: XCTestCase {
         await harness.coordinator.releaseReservation(ticket)
     }
 
+    func testExclusiveMutationDeferralBlocksAdmissionsUntilEnded() async throws {
+        let agentA = makeTestAgent(name: "Agent A")
+        let harness = await CoreHarness(agents: [agentA], behaviors: [agentA.id: .echo(prefix: "")])
+
+        await harness.coordinator.beginExclusiveMutationDeferral()
+        do {
+            _ = try await harness.coordinator.reserveSlot()
+            XCTFail("等待排空期间应拒绝预占名额")
+        } catch let error as GatewayError {
+            XCTAssertEqual(error.code, .busy)
+        }
+        await harness.coordinator.beginExclusiveMutation()
+        await harness.coordinator.endExclusiveMutation()
+        await harness.coordinator.endExclusiveMutationDeferral()
+
+        let ticket = try await harness.coordinator.reserveSlot()
+        await harness.coordinator.releaseReservation(ticket)
+    }
+
     // MARK: - 嵌套调用、token、级联取消
 
     private func delegateBehavior(
@@ -885,5 +904,41 @@ final class InvokeAgentChainTests: XCTestCase {
         }
         let snapshots = await harness.coordinator.allSnapshots()
         XCTAssertEqual(snapshots.first?.state, .cancelled)
+    }
+
+    func testRuntimeSwitchPrecheckReportsBusyWithoutReservingSlot() async throws {
+        let agentA = makeTestAgent(name: "Agent A")
+        let harness = await CoreHarness(agents: [agentA], behaviors: [agentA.id: .echo(prefix: "")])
+        _ = await harness.coordinator.beginRuntimeSwitch()
+
+        let report = await harness.invokeAgent.precheck(InvokeAgentCommand(
+            caller: .external,
+            targetAgentID: agentA.id,
+            prompt: "ping"
+        ))
+        XCTAssertFalse(report.ok)
+        XCTAssertEqual(report.code, .busy)
+        XCTAssertEqual(report.message, "运行时正在切换，请稍后重试")
+        let concurrencyStep = try XCTUnwrap(report.steps.first { $0.key == "concurrency" })
+        XCTAssertFalse(concurrencyStep.passed)
+        XCTAssertEqual(concurrencyStep.code, .busy)
+        XCTAssertEqual(concurrencyStep.detail, "运行时正在切换，请稍后重试")
+
+        do {
+            _ = try await harness.invokeAgent.call(InvokeAgentCommand(
+                caller: .external,
+                targetAgentID: agentA.id,
+                prompt: "ping"
+            ))
+            XCTFail("运行时切换期间调用应以 busy 拒绝")
+        } catch let error as GatewayError {
+            XCTAssertEqual(error.code, .busy)
+            XCTAssertEqual(error.message, "运行时正在切换，请稍后重试")
+        }
+        let reserved = await harness.coordinator.reservedSlotCount()
+        let active = await harness.coordinator.activeInvocationCount()
+        XCTAssertEqual(reserved, 0)
+        XCTAssertEqual(active, 0)
+        await harness.coordinator.endRuntimeSwitch()
     }
 }

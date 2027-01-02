@@ -75,13 +75,24 @@ struct PGPulseDot: View {
         }
         .frame(width: size * 2.4, height: size * 2.4)
         .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                pulsing = true
-            }
+            syncPulseAnimation(reduceMotion: reduceMotion)
+        }
+        .onChange(of: reduceMotion) { _, newValue in
+            syncPulseAnimation(reduceMotion: newValue)
         }
         .onDisappear {
             pulsing = false
+        }
+    }
+
+    /// 按当前“减少动态效果”设置启动或停止呼吸动画。
+    private func syncPulseAnimation(reduceMotion: Bool) {
+        if reduceMotion {
+            withAnimation(nil) { pulsing = false }
+        } else {
+            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
+                pulsing = true
+            }
         }
     }
 }

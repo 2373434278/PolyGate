@@ -45,6 +45,14 @@ extension LibraryItem {
         case "acp-amp": return ["amp-acp"]
         case "acp-qwen": return ["qwen"]
         case "acp-opencodereview": return ["ocr-acp"]
+        case "acp-kimi": return ["kimi"]
+        case "acp-kilo": return ["kilo", "kilocode"]
+        case "acp-mistral-vibe": return ["vibe-acp"]
+        case "acp-pi": return ["pi-acp"]
+        case "acp-deepagents": return ["deepagents-acp"]
+        case "acp-crush": return ["crush"]
+        case "acp-codewhale": return ["codewhale"]
+        case "acp-hermes": return ["hermes-acp"]
         default: return []
         }
     }
@@ -56,18 +64,32 @@ extension LibraryItem {
         case "acp-claude": return ["claude"]
         case "acp-codex": return ["codex"]
         case "acp-opencodereview": return ["ocr"]
+        case "acp-mistral-vibe": return ["vibe"]
+        case "acp-pi": return ["pi"]
+        case "acp-hermes": return ["hermes"]
         default: return []
         }
     }
 
-    /// 直接用检测到的适配器可执行文件拉起时需要的参数。
+    /// 是否要求同时探测到伴随 CLI 才视为完整安装（源码构建条目与 Pi 适配器）。
+    public var requiresRuntimeCLI: Bool {
+        sourceBuildSpec != nil || id == "acp-pi"
+    }
+
+    /// 直接用检测到的适配器可执行文件拉起时需要的参数；非空参数逐项显式列出，未知条目默认无参数。
     public var systemLaunchArguments: [String] {
         switch id {
         case "acp-gemini": return ["--acp"]
         case "acp-opencode": return ["acp"]
         case "acp-cline": return ["--acp"]
         case "acp-qwen": return ["--acp"]
-        default: return agentArgs
+        case "acp-cursor": return ["acp"]
+        case "acp-goose": return ["acp"]
+        case "acp-kimi": return ["acp"]
+        case "acp-kilo": return ["acp"]
+        case "acp-crush": return ["acp"]
+        case "acp-codewhale": return ["serve", "--acp"]
+        default: return []
         }
     }
 
@@ -81,28 +103,20 @@ extension LibraryItem {
 
     /// 需要本地源码构建的资源描述；目前仅 OpenCodeReview ACP 适配器使用。
     ///
-    /// 非空 `version` 时归档地址固定到对应 GitHub 发布标签（`refs/tags/v<version>`），解压目录为 `open-code-review-<version>`，同时把 `VERSION=v<version>` 传给构建；版本为空时才回退到 `main` 分支。`version` 由目录（及在线同步结果）提供，因此标签选择随条目版本更新。归档校验和验证依赖构建器侧支持，未在此处伪造约束。返回的步骤通过 `make` 构建 runtime 与适配器，实际下载与命令执行由调用方（`LibraryStore` / `SourceBuildInstaller`）负责。
+    /// 对规范化后的发布版本（规则见 `LibraryCatalog.normalizedReleaseVersion`）归档地址固定到对应 GitHub 发布标签（`refs/tags/v<version>`），解压目录为 `open-code-review-<version>`，同时把 `VERSION=v<version>` 传给构建。版本缺失或含非法字符时失败关闭返回 `nil`，不拼接标签、目录或下载地址。`version` 由目录（及在线同步结果）提供，因此标签选择随条目版本更新。归档校验和验证依赖构建器侧支持，未在此处伪造约束。返回的步骤通过 `make` 构建 runtime 与适配器，实际下载与命令执行由调用方（`LibraryStore` / `SourceBuildInstaller`）负责。
     public var sourceBuildSpec: LibrarySourceBuildSpec? {
         guard id == "acp-opencodereview" else { return nil }
-        let trimmedVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
-        var runtimeMakeArguments = ["build"]
-        let archiveRef: String
-        let sourceDirectoryName: String
-        if trimmedVersion.isEmpty {
-            archiveRef = "refs/heads/main"
-            sourceDirectoryName = "open-code-review-main"
-        } else {
-            runtimeMakeArguments.append("VERSION=v\(trimmedVersion)")
-            archiveRef = "refs/tags/v\(trimmedVersion)"
-            sourceDirectoryName = "open-code-review-\(trimmedVersion)"
-        }
+        guard let normalizedVersion = LibraryCatalog.normalizedReleaseVersion(version) else { return nil }
+        var runtimeMakeArguments = ["build", "VERSION=v\(normalizedVersion)"]
+        let archiveRef = "refs/tags/v\(normalizedVersion)"
+        let sourceDirectoryName = "open-code-review-\(normalizedVersion)"
         runtimeMakeArguments.append("GIT_COMMIT=PolyGate")
         return LibrarySourceBuildSpec(
             itemID: id,
             archiveURL: "https://codeload.github.com/alibaba/open-code-review/tar.gz/\(archiveRef)",
             sourceDirectoryName: sourceDirectoryName,
             repositoryURL: "https://github.com/alibaba/open-code-review/tree/main/acp",
-            version: trimmedVersion,
+            version: normalizedVersion,
             buildSteps: [
                 LibrarySourceBuildStep(
                     stage: .buildingRuntime,

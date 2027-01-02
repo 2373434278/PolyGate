@@ -19,6 +19,8 @@ public final class TokenProbeController {
     @ObservationIgnored private let agentName: (String) -> String
     @ObservationIgnored private let showToast: (String, ToastKind) -> Void
     @ObservationIgnored private let runtimeGeneration: () -> Int
+    /// 验票请求序号；仅最后一次发起的请求可以清除 `isProbing`。
+    @ObservationIgnored private var probeCounter = 0
 
     /// 依赖通过闭包注入，避免控制器直接持有 AppModel。
     public init(
@@ -39,12 +41,19 @@ public final class TokenProbeController {
         self.runtimeGeneration = runtimeGeneration
     }
 
-    /// 对指定短期 token 记录发起一次 `/mcp` initialize 验票。
+    /// 对指定短期 token 记录发起一次 `/mcp` initialize 验票；令牌仅存于审计记录而未保留在内存时直接提示不可验票。
     public func probeToken(_ record: TokenAuditRecord) async {
-        await probeBearer(
-            token: record.token,
-            label: "短期 token \(agentName(record.agentID)) / \(record.invocationID.prefix(8))"
-        )
+        let label = "短期 token \(agentName(record.agentID)) / \(record.invocationID.prefix(8))"
+        guard record.hasTokenInMemory else {
+            authProbe = AuthProbeResult(
+                statusCode: nil,
+                body: PGI18n.source("token_not_in_memory_cannot_verify"),
+                note: label
+            )
+            showToast(PGI18n.t("token_not_in_memory_cannot_verify"), .warning)
+            return
+        }
+        await probeBearer(token: record.token, label: label)
     }
 
     /// 对当前 ingressToken 发起一次 `/mcp` initialize 验票。
@@ -77,8 +86,14 @@ public final class TokenProbeController {
             return
         }
         let generation = runtimeGeneration()
+        probeCounter += 1
+        let probeID = probeCounter
         isProbing = true
-        defer { isProbing = false }
+        defer {
+            if probeCounter == probeID {
+                isProbing = false
+            }
+        }
         let outcome = await currentRuntime.gatewayProbe.probe(token: token, url: url)
         guard !Task.isCancelled, runtimeGeneration() == generation, runtime() != nil else { return }
         if let failure = outcome.failureMessage {

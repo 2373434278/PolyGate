@@ -59,15 +59,7 @@ public final class InvokeFlowController {
     /// 打开「发起调用」弹窗：`replay` 时复制草稿（清空预检结果），否则创建新草稿并选择默认目标。
     public func open(targetAgentID: String? = nil, replay: InvokeDraft? = nil) {
         if let replay {
-            let fresh = InvokeDraft(
-                targetAgentID: replay.targetAgentID,
-                modelId: replay.modelId,
-                approvalMode: replay.approvalMode,
-                caller: replay.caller,
-                prompt: replay.prompt,
-                cwd: replay.cwd
-            )
-            draft = fresh
+            draft = replay.replayCopy()
             return
         }
         let preferred = targetAgentID

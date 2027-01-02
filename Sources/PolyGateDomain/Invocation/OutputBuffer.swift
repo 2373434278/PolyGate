@@ -29,19 +29,19 @@ public struct OutputBuffer: Sendable, Equatable {
             cachedCount += deltaCount
             return true
         }
-        // 上界已超限时再精确计数，兼容组合字符与字素簇合并。
-        let currentCount = text.count
-        let remaining = limit - currentCount
-        if deltaCount <= remaining {
-            text.append(contentsOf: delta)
-            cachedCount = currentCount + deltaCount
+        // 上界已超限时按合并后的真实字素簇计数判断，兼容组合字符与字素簇合并在边界处的合并。
+        var combined = text
+        combined.append(contentsOf: delta)
+        let combinedCount = combined.count
+        if combinedCount <= limit {
+            text = combined
+            cachedCount = combinedCount
             return true
         }
-        if remaining > 0 {
-            text.append(contentsOf: delta.prefix(remaining))
-        }
+        text = String(combined.prefix(limit)) + truncationMarker
         isTruncated = true
-        text.append(truncationMarker)
+        // 同步缓存为实际字符数，保持“cachedCount 是真实字符数上界”的不变量。
+        cachedCount = text.count
         return true
     }
 

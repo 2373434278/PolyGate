@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - Per-call flow edges
 
-/// 单次调用某一段（调用方 → 枢纽，或枢纽 → 目标 Agent）的贝塞尔连线几何。
+/// 拓扑中一段（调用方 → 枢纽，或枢纽 → 目标 Agent）的贝塞尔连线几何。
 struct TopoFlowGeometry: Equatable {
     /// 起点 x（来源节点右缘）。
     let x1: CGFloat
@@ -16,26 +16,16 @@ struct TopoFlowGeometry: Equatable {
 
     /// 两个控制点共用的横向中点。
     var midX: CGFloat { (x1 + x2) / 2 }
-    /// 曲线中点（调用编号徽标位置）。
-    var midPoint: CGPoint { CGPoint(x: midX, y: (y1 + y2) / 2) }
-
-    /// 返回参数 t（0...1）处曲线上的点。
+    /// 返回参数 t（0...1）处曲线上的点；与 `TopologyPipCubic.point(at:)` 共享同一求值公式。
     func point(at t: CGFloat) -> CGPoint {
-        let u = 1 - t
-        let c1 = CGPoint(x: midX, y: y1)
-        let c2 = CGPoint(x: midX, y: y2)
-        let p0 = CGPoint(x: x1, y: y1)
-        let p3 = CGPoint(x: x2, y: y2)
-        let x = u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x
-        let y = u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y
-        return CGPoint(x: x, y: y)
+        let point = cubic.point(at: t)
+        return CGPoint(x: point.x, y: point.y)
     }
 
     /// 点到曲线的最近距离（按约每 4pt 一段采样），用于点击命中测试。
     func distance(to point: CGPoint) -> CGFloat {
-        let chord = hypot(midX - x1, y1 - y1)
-            + hypot(midX - midX, y2 - y1)
-            + hypot(x2 - midX, y2 - y2)
+        // 控制多边形三边长度：|midX - x1| + |y2 - y1| + |x2 - midX|，用作采样密度依据。
+        let chord = abs(midX - x1) + abs(y2 - y1) + abs(x2 - midX)
         let steps = max(32, min(160, Int(ceil(chord / 4))))
         var minimum = CGFloat.greatestFiniteMagnitude
         for index in 0...steps {
@@ -43,6 +33,62 @@ struct TopoFlowGeometry: Equatable {
             minimum = min(minimum, hypot(point.x - sample.x, point.y - sample.y))
         }
         return minimum
+    }
+}
+
+extension TopoFlowGeometry {
+    /// 转换为拓扑共享粒子路径使用的三次贝塞尔曲线，控制点位于横向中点。
+    var cubic: TopologyPipCubic {
+        TopologyPipCubic(
+            start: TopologyPipPoint(x1, y1),
+            control1: TopologyPipPoint(midX, y1),
+            control2: TopologyPipPoint(midX, y2),
+            end: TopologyPipPoint(x2, y2)
+        )
+    }
+}
+
+/// 连线在调用路径中的方向。
+enum TopoFlowDirection: Equatable {
+    /// 调用方 → 网关枢纽。
+    case inbound
+    /// 网关枢纽 → 目标 Agent。
+    case outbound
+}
+
+/// 拓扑连线上滑动圆点的相位、尺寸与位置计算。
+enum TopoFlowMotion {
+    /// 完整调用路径（入口段 + 出口段）的流转周期，单位秒。
+    static let cycleDuration: TimeInterval = 4
+    /// 拓扑粒子动画的统一帧间隔（30 fps）。
+    static let frameInterval: TimeInterval = 1.0 / 30.0
+    /// 流转圆形直径。
+    static let particleDiameter: CGFloat = 11
+    /// 流转圆形描边宽度。
+    static let particleLineWidth: CGFloat = 1.5
+
+    /// 返回 0..<2 的循环相位：0..<1 位于入口段，1..<2 位于出口段。
+    static func phase(at date: Date) -> CGFloat {
+        let seconds = date.timeIntervalSinceReferenceDate
+        let remainder = seconds.truncatingRemainder(dividingBy: cycleDuration)
+        let normalized = remainder >= 0 ? remainder : remainder + cycleDuration
+        return CGFloat(normalized / cycleDuration) * 2
+    }
+
+    /// 计算连线在当前相位下的圆点位置；不在该段显示区间时返回 nil。
+    static func point(
+        on cubic: TopologyPipCubic,
+        direction: TopoFlowDirection,
+        phase: CGFloat
+    ) -> TopologyPipPoint? {
+        switch direction {
+        case .inbound:
+            guard phase >= 0, phase < 1 else { return nil }
+            return cubic.point(at: phase)
+        case .outbound:
+            guard phase >= 1, phase < 2 else { return nil }
+            return cubic.point(at: phase - 1)
+        }
     }
 }
 
@@ -63,16 +109,14 @@ struct TopoFlowCurveShape: Shape {
     }
 }
 
-/// 一次调用的一段连线：调用者色底轨 + 状态语义流动虚线 + 调用编号徽标。
+/// 拓扑中的一段连线：分配色底轨 + 状态语义流动虚线。
 struct TopoFlowSegmentView: View {
     /// 连线几何。
     let geometry: TopoFlowGeometry
-    /// 调用者分配色。
+    /// 连线分配色。
     let color: Color
     /// 调用状态分类（运行/等待/失败/其余）。
     let edgeClass: TopologyPipModel.EdgeClass
-    /// 调用序号（从 1 开始）。
-    let number: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dashPhase: CGFloat = 0
 
@@ -94,29 +138,9 @@ struct TopoFlowSegmentView: View {
                         dashPhase: dashPhase
                     )
                 )
-            badge
-                .position(x: geometry.midPoint.x, y: geometry.midPoint.y)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear { startFlow() }
-        .onChange(of: edgeClass) { _, _ in startFlow() }
-        .onChange(of: reduceMotion) { _, _ in startFlow() }
-    }
-
-    /// 调用编号圆徽：表面色填充、调用者色描边与数字。
-    private var badge: some View {
-        ZStack {
-            Circle()
-                .fill(PGTheme.surface)
-            Circle()
-                .strokeBorder(color, lineWidth: 1.4)
-            Text(verbatim: "\(number)")
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(color)
-                .monospacedDigit()
-        }
-        .frame(width: 16, height: 16)
-        .allowsHitTesting(false)
+        .task(id: flowTaskID) { await startFlow() }
     }
 
     private var baseOpacity: Double {
@@ -145,16 +169,22 @@ struct TopoFlowSegmentView: View {
         }
     }
 
+    /// 驱动动画重启的任务标识：状态类或减弱动态效果变化时重新执行。
+    private var flowTaskID: String {
+        "\(edgeClass)-\(reduceMotion)"
+    }
+
     /// 按状态类启动或停止虚线流动；运行 0.85s、等待 1.7s 线性循环。
-    private func startFlow() {
-        guard !reduceMotion, edgeClass == .running || edgeClass == .waiting else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { dashPhase = 0 }
-            return
-        }
+    /// 先以禁用动画的事务把相位复位到 0，待下一主线程 tick 再提交循环动画，
+    /// 避免运行↔等待（虚线周期相同）时同步净变化为零导致新时长不生效。
+    private func startFlow() async {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { dashPhase = 0 }
+        guard !reduceMotion, edgeClass == .running || edgeClass == .waiting else { return }
+        await Task.yield()
+        guard !Task.isCancelled else { return }
         let duration: TimeInterval = edgeClass == .running ? 0.85 : 1.7
-        dashPhase = 0
         withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
             dashPhase = -(flowDash.reduce(0, +))
         }

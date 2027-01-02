@@ -1,10 +1,15 @@
 import Darwin
 import Foundation
+import os
+import PolyGateCore
+import PolyGateDomain
 
 /// 低层文件持久化：目录 0700、文件 0600、临时文件 + fsync + 原子改名、损坏文件备份。
 enum AtomicFileStore {
     /// 过期临时文件的清理阈值（秒）。
     private static let staleTempFileAge: TimeInterval = 3600
+    /// 追加回滚等无法向上抛出的持久化异常日志器。
+    private static let logger = Logger(subsystem: "dev.polygate.app", category: "atomic-file-store")
 
     /// 确保目录存在；仅对本次新建的目录收紧到 0700，不改动已存在目录的权限。
     static func ensureDirectory(_ directory: URL) throws {
@@ -33,6 +38,18 @@ enum AtomicFileStore {
 
     /// 临时文件（创建即 0600）+ 完整同步 + 原子替换；文件权限 0600。
     static func atomicWrite(_ data: Data, to url: URL) throws {
+        try writeAtomic(data, to: url, durable: true)
+    }
+
+    /// 供 last-good 快照使用的轻量原子写：临时文件（0600）+ 回读校验 + 原子替换，跳过 fsync。
+    ///
+    /// 快照可由主文件重新生成，避免在主线程保存配置时叠加第二次全量落盘同步。
+    static func writeSnapshotAtomic(_ data: Data, to url: URL) throws {
+        try writeAtomic(data, to: url, durable: false)
+    }
+
+    /// 原子写入实现；`durable` 为 true 时对临时文件与父目录执行同步，false 时仅保证 0600、回读一致与原子替换。
+    private static func writeAtomic(_ data: Data, to url: URL, durable: Bool) throws {
         let directory = url.deletingLastPathComponent()
         try ensureDirectory(directory)
         let fileManager = FileManager.default
@@ -50,7 +67,9 @@ enum AtomicFileStore {
         do {
             try writeAll(data, to: fd, file: url.lastPathComponent)
             _ = fchmod(fd, 0o600)
-            try synchronize(fd, file: url.lastPathComponent)
+            if durable {
+                try synchronize(fd, file: url.lastPathComponent)
+            }
             try verifyReadBack(data, fd: fd, file: url.lastPathComponent)
         } catch let error as ConfigStoreError {
             close(fd)
@@ -61,7 +80,15 @@ enum AtomicFileStore {
             try? fileManager.removeItem(at: tempURL)
             throw ConfigStoreError.io(file: url.lastPathComponent, reason: error.localizedDescription)
         }
-        close(fd)
+        let closeResult = close(fd)
+        guard closeResult == 0 else {
+            let code = errno
+            try? fileManager.removeItem(at: tempURL)
+            throw ConfigStoreError.io(
+                file: url.lastPathComponent,
+                reason: String(cString: strerror(code))
+            )
+        }
         let result = tempURL.path.withCString { source in
             url.path.withCString { destination in
                 rename(source, destination)
@@ -75,20 +102,95 @@ enum AtomicFileStore {
                 reason: String(cString: strerror(code))
             )
         }
-        let dirFD = open(directory.path, O_RDONLY)
-        guard dirFD >= 0 else {
+        if durable {
+            do {
+                try synchronizeDirectory(directory, file: url.lastPathComponent)
+            } catch {
+                // rename 已提交，目录同步失败不应把成功写入报告为失败；记录后由调用方继续。
+                Self.logger.error(
+                    "原子写入已提交但目录同步失败（\(directory.path, privacy: .private)）：\(SensitiveText.errorDescription(error), privacy: .public)"
+                )
+            }
+        }
+    }
+
+    /// 追加一行数据到目标文件：不存在时以 0600 创建，追加后 `fsync`、同步父目录再关闭文件描述符。
+    ///
+    /// 目录必须已存在（由调用方 `ensureDirectory`）。写入失败时回退到写入前的文件长度，
+    /// 避免留下无法解码的半行；任何阶段失败都会关闭已打开的
+    /// 描述符并抛出 `ConfigStoreError.io`。
+    ///
+    /// - Parameters:
+    ///   - data: 待追加的完整字节（通常包含结尾换行）。
+    ///   - url: 目标文件 URL；文件不存在时创建为 0600。
+    static func appendLine(_ data: Data, to url: URL) throws {
+        let fd = url.path.withCString { open($0, O_CREAT | O_WRONLY | O_APPEND, 0o600) }
+        guard fd >= 0 else {
             let code = errno
             throw ConfigStoreError.io(
                 file: url.lastPathComponent,
                 reason: String(cString: strerror(code))
             )
         }
+        var statBuffer = stat()
+        guard fstat(fd, &statBuffer) == 0 else {
+            let code = errno
+            close(fd)
+            throw ConfigStoreError.io(
+                file: url.lastPathComponent,
+                reason: String(cString: strerror(code))
+            )
+        }
+        let originalSize = statBuffer.st_size
+        do {
+            try writeAll(data, to: fd, file: url.lastPathComponent)
+            guard fchmod(fd, 0o600) == 0 else {
+                let code = errno
+                throw ConfigStoreError.io(
+                    file: url.lastPathComponent,
+                    reason: String(cString: strerror(code))
+                )
+            }
+            try synchronize(fd, file: url.lastPathComponent)
+            try synchronizeDirectory(url.deletingLastPathComponent(), file: url.lastPathComponent)
+        } catch {
+            // 回滚到写入前长度；回滚失败不覆盖原始错误，描述符仍会关闭。
+            if ftruncate(fd, originalSize) != 0 {
+                let rollbackErrno = errno
+                Self.logger.error(
+                    "追加写入回滚失败（\(url.path, privacy: .private)）：\(String(cString: strerror(rollbackErrno)), privacy: .public)"
+                )
+            } else {
+                _ = fsync(fd)
+            }
+            _ = close(fd)
+            throw error
+        }
+        guard close(fd) == 0 else {
+            let code = errno
+            throw ConfigStoreError.io(
+                file: url.lastPathComponent,
+                reason: String(cString: strerror(code))
+            )
+        }
+    }
+
+    /// 同步目录项（文件创建或改名后保证元数据持久化）。
+    private static func synchronizeDirectory(_ directory: URL, file: String) throws {
+        let dirFD = open(directory.path, O_RDONLY)
+        guard dirFD >= 0 else {
+            let code = errno
+            throw ConfigStoreError.io(
+                file: file,
+                reason: String(cString: strerror(code))
+            )
+        }
         let dirSyncResult = fsync(dirFD)
         let dirErrno = errno
         close(dirFD)
-        guard dirSyncResult == 0 else {
+        guard dirSyncResult == 0 || dirErrno == ENOTSUP || dirErrno == EINVAL else {
             throw ConfigStoreError.io(
-                file: url.lastPathComponent,
+                file: file,
                 reason: String(cString: strerror(dirErrno))
             )
         }

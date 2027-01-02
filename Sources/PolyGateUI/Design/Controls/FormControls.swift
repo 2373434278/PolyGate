@@ -10,6 +10,7 @@ struct StatusBadge: View {
     let state: InvocationState
     /// 紧凑模式使用更小字号与内边距；默认 `false`。
     var compact: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
@@ -24,7 +25,7 @@ struct StatusBadge: View {
         .padding(.horizontal, compact ? 6.5 : 8)
         .padding(.vertical, compact ? 2.5 : 3)
         .background(Capsule().fill(pipelineStatusSoftColor(state)))
-        .animation(PGMotion.fade, value: state)
+        .animation(reduceMotion ? nil : PGMotion.fade, value: state)
     }
 }
 
@@ -78,7 +79,7 @@ struct PGKeyValuePill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
             .foregroundStyle(PGTheme.softCaption)
             .lineLimit(1)
             .padding(.horizontal, 7)
@@ -102,6 +103,7 @@ struct PGSearchField: View {
     /// 是否使用工具栏紧凑样式（26pt 高、无边框、浅填充）。
     let compact: Bool
     @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 创建搜索框；默认使用常规 29pt 样式，工具栏可开启紧凑样式。
     init(placeholder: String, text: Binding<String>, compact: Bool = false) {
@@ -129,8 +131,10 @@ struct PGSearchField: View {
                         .foregroundStyle(PGTheme.faint)
                 }
                 .buttonStyle(.plain)
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
                 .accessibilityLabel(PGI18n.t("clear_search"))
-                .transition(.scale.combined(with: .opacity))
+                .transition(reduceMotion ? .identity : .scale.combined(with: .opacity))
             }
         }
         .padding(.horizontal, compact ? 8 : 9)
@@ -152,8 +156,8 @@ struct PGSearchField: View {
                 .padding(-2.5)
                 .allowsHitTesting(false)
         )
-        .animation(PGMotion.quick, value: focused)
-        .animation(PGMotion.quick, value: text.isEmpty)
+        .animation(reduceMotion ? nil : PGMotion.quick, value: focused)
+        .animation(reduceMotion ? nil : PGMotion.quick, value: text.isEmpty)
     }
 }
 
@@ -163,13 +167,14 @@ struct PGFilterChips<Value: Hashable>: View {
     let options: [(Value, String)]
     /// 当前选中值的双向绑定；点击选项时带动画更新。
     @Binding var selection: Value
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 1) {
             ForEach(options, id: \.0) { value, title in
                 let active = selection == value
                 Button {
-                    withAnimation(PGMotion.quick) {
+                    withAnimation(reduceMotion ? nil : PGMotion.quick) {
                         selection = value
                     }
                 } label: {
@@ -212,10 +217,13 @@ struct PGStatTile: View {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 从展示文本中宽松提取数值（忽略千分位、单位等非数值字符），用于数字过渡动画。
+    /// 从展示文本中提取首个合法数值（支持正负号、千分位与小数，忽略单位等非数值字符），用于数字过渡动画。
     private var numericValue: Double {
-        let filtered = value.filter { $0.isNumber || $0 == "." || $0 == "-" || $0 == "+" }
-        return Double(filtered) ?? 0
+        guard let range = value.range(of: #"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"#, options: .regularExpression) else {
+            return 0
+        }
+        let normalized = value[range].replacingOccurrences(of: ",", with: "")
+        return Double(normalized) ?? 0
     }
 
     var body: some View {

@@ -25,10 +25,11 @@ public struct CallerContext: Codable, Sendable, Equatable, Hashable {
     public var source: CallerSource
     /// 父调用 id；外部调用与根调用为 nil。
     public var parentInvocationID: String?
-    /// 祖先链路（不含本次调用的目标）；外部调用为空。
+    /// 含调用者自身在内的祖先调用链（不含待调用的下一个目标）；外部调用为空。
+    /// `source` 为 `.agent(id)` 时 `path.last` 应等于该 `id`，`RecursionGuard` 的环检测与深度计算依赖该约定。
     public var path: [String]
 
-    /// 创建调用者上下文；默认无父调用且祖先链路为空。
+    /// 创建调用者上下文；默认无父调用且祖先链路为空。Agent 来源调用方需保证 `path.last == source.agentID`。
     public init(source: CallerSource, parentInvocationID: String? = nil, path: [String] = []) {
         self.source = source
         self.parentInvocationID = parentInvocationID

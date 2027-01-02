@@ -10,7 +10,10 @@ public enum GatewayTeardown {
     public static let terminateWaitSeconds = 1
     /// 发送 SIGKILL 后等待进程退出的毫秒数。
     public static let sigkillWaitMilliseconds = 300
-    /// App 退出时等待全部根调用收尾的秒数；严格大于各阶段等待之和（含 SIGKILL 余量），
-    /// 确保优雅收尾阶梯能在硬杀兜底前走完。
-    public static let appShutdownSeconds = cancelWaitSeconds + stdinCloseWaitSeconds + terminateWaitSeconds + 1
+    /// SIGKILL 等待按整秒向上取整的秒数。
+    private static let sigkillWaitSeconds = (sigkillWaitMilliseconds + 999) / 1000
+    /// App 退出时等待全部根调用收尾的秒数；由四个阶段等待（SIGKILL 向上取整）加 1 秒余量派生，
+    /// 确保优雅收尾阶梯能在硬杀兜底前走完，调整任一阶段常量时该关系自动保持。
+    public static let appShutdownSeconds =
+        cancelWaitSeconds + stdinCloseWaitSeconds + terminateWaitSeconds + sigkillWaitSeconds + 1
 }

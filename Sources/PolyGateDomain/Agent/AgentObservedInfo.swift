@@ -54,11 +54,11 @@ public struct AgentObservedInfo: Codable, Sendable, Equatable {
     public var agentVersion: String?
     /// 当前模型 id；未观测到时为 nil。
     public var currentModel: String?
-    /// 可用模型 id 列表；未观测到时为 nil。
+    /// 可用模型 id 列表；nil 表示本次未观测到，`[]` 表示已观测到空列表（会覆盖旧值）。
     public var models: [String]?
     /// `configOptions` 里模型项的完整选项（含显示名与简介），供调用弹窗与检查器展示。
     public var modelOptions: [ModelInfo]?
-    /// 可用模式 id 列表；未观测到时为 nil。
+    /// 可用模式 id 列表；nil 表示本次未观测到，`[]` 表示已观测到空列表（会覆盖旧值）。
     public var modes: [String]?
     /// 可用模式选项（含展示名），供审批模式选择器展示；未观测到时为 nil。
     public var modeOptions: [ApprovalModeOption]?
@@ -122,11 +122,8 @@ public struct AgentObservedInfo: Codable, Sendable, Equatable {
         return copy
     }
 
-    /// 是否至少有一个能力字段被观测到。
+    /// 是否至少有一个能力字段被观测到；借助合成的 `Equatable` 覆盖全部存储属性，避免新增字段时清单漂移。
     private var hasObservedFields: Bool {
-        supportsHTTPMCP != nil || promptImage != nil || embeddedContext != nil
-            || loadSession != nil || protocolVersion != nil || agentName != nil
-            || agentVersion != nil || currentModel != nil || models != nil
-            || modelOptions != nil || modes != nil || modeOptions != nil || currentMode != nil
+        self != AgentObservedInfo(updatedAt: updatedAt)
     }
 }

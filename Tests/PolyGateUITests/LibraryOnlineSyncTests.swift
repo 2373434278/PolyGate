@@ -14,6 +14,44 @@ private struct StubOnlineFetcher: LibraryOnlineFetching {
     }
 }
 
+/// 可在抓取中途暂停的在线来源桩，用于确定性验证并发同步守卫（不依赖 sleep/时钟）。
+private actor GatedOnlineFetcher: LibraryOnlineFetching {
+    let result: LibraryOnlineFetchResult
+    private(set) var callCount = 0
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuations: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+
+    init(result: LibraryOnlineFetchResult = LibraryOnlineFetchResult()) {
+        self.result = result
+    }
+
+    /// 等待首次抓取开始；届时同步控制器已持有 `syncing == true`。
+    func waitUntilStarted() async {
+        if callCount > 0 { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    /// 放行挂起的抓取。
+    func release() {
+        released = true
+        let continuations = releaseContinuations
+        releaseContinuations.removeAll()
+        for continuation in continuations { continuation.resume() }
+    }
+
+    func fetchLatestReleases(for items: [LibraryOnlineItem]) async -> LibraryOnlineFetchResult {
+        callCount += 1
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+        if !released {
+            await withCheckedContinuation { releaseContinuations.append($0) }
+        }
+        return result
+    }
+}
+
 private actor RecordingOnlineFetcher: LibraryOnlineFetching {
     let result: LibraryOnlineFetchResult
     private(set) var callCount = 0
@@ -126,6 +164,31 @@ final class LibraryOnlineSyncTests: XCTestCase {
         XCTAssertNil(LibraryOnlineFetcher.acpRelease(for: try item("acp-amp"), registryData: empty))
         let invalid = Data("not-json".utf8)
         XCTAssertNil(LibraryOnlineFetcher.acpRelease(for: try item("acp-amp"), registryData: invalid))
+    }
+
+    /// 注册表二进制命令若为常见包/脚本运行器，必须拒绝解析；合法二进制仍正常生成命令。
+    func testACPRegistryRejectsDisallowedBinaryCommands() throws {
+        for command in ["npx", "npm", "bun", "deno", "sudo", "curl"] {
+            let registry = """
+            {
+              "agents": [{
+                "id": "amp-acp",
+                "version": "0.15.0",
+                "distribution": {
+                  "binary": {
+                    "darwin-aarch64": { "archive": "amp.tar.gz", "cmd": "\(command)", "args": ["--acp"] },
+                    "darwin-x86_64": { "archive": "amp.tar.gz", "cmd": "\(command)", "args": ["--acp"] }
+                  }
+                }
+              }]
+            }
+            """
+            let release = LibraryOnlineFetcher.acpRelease(
+                for: try item("acp-amp"),
+                registryData: Data(registry.utf8)
+            )
+            XCTAssertNil(release?.installCommand, "命令 \(command) 不应被接受为二进制发布命令")
+        }
     }
 
     func testMCPRegistryPicksHighestNumericVersionForExactServerName() throws {
@@ -309,18 +372,26 @@ final class LibraryOnlineSyncTests: XCTestCase {
     }
 
     func testAlreadySyncingGuardSkipsFetch() async throws {
-        let fetcher = RecordingOnlineFetcher(result: LibraryOnlineFetchResult(releases: [
+        let fetcher = GatedOnlineFetcher(result: LibraryOnlineFetchResult(releases: [
             "acp-amp": LibraryOnlineRelease(version: "0.15.0")
         ]))
         let store = makeLibraryStore(catalog: [try item("acp-amp")], onlineFetcher: fetcher)
-        store.syncing = true
-        let outcome = await store.syncOnlineIndex()
+        let first = Task { await store.syncOnlineIndex() }
+        await fetcher.waitUntilStarted()
+        XCTAssertTrue(store.syncing)
 
-        XCTAssertNil(outcome)
-        let calls = await fetcher.callCount
-        XCTAssertEqual(calls, 0)
-        XCTAssertTrue(store.syncing, "守卫返回时不应重置外部持有的同步状态")
+        let second = await store.syncOnlineIndex()
+        XCTAssertNil(second, "已处于同步中时守卫应直接返回 nil")
+        let callsWhileSyncing = await fetcher.callCount
+        XCTAssertEqual(callsWhileSyncing, 1)
+        XCTAssertTrue(store.syncing, "守卫返回时不应重置进行中的同步状态")
         XCTAssertEqual(store.catalog.first?.version, "0.14.0")
+
+        await fetcher.release()
+        let firstOutcome = await first.value
+        XCTAssertEqual(firstOutcome?.updatedIDs, ["acp-amp"])
+        XCTAssertFalse(store.syncing)
+        XCTAssertEqual(store.catalog.first?.version, "0.15.0")
     }
 
     func testSyncPassesCatalogSnapshotInOrderToFetcher() async throws {
@@ -332,7 +403,7 @@ final class LibraryOnlineSyncTests: XCTestCase {
         let ids = await fetcher.receivedIDs
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(ids, LibraryCatalog.items.map(\.id))
-        XCTAssertEqual(ids.count, 23)
+        XCTAssertEqual(ids.count, 31)
     }
 
     func testUnknownReleaseIDsAreIgnored() async throws {
@@ -350,5 +421,88 @@ final class LibraryOnlineSyncTests: XCTestCase {
         XCTAssertEqual(outcome?.checkedCount, 1)
         XCTAssertEqual(store.catalog.map(\.id), ["acp-amp"])
         XCTAssertEqual(store.catalog.first?.version, "0.16.0")
+    }
+
+    func testThirdPartyEntryReleaseParsingAndCatalogMerge() throws {
+        let registryData = Data("""
+        {
+          "agents": [
+            {
+              "id": "kilo",
+              "version": "v7.9.0",
+              "distribution": {
+                "npx": { "package": "@kilocode/cli" }
+              }
+            },
+            {
+              "id": "deepagents",
+              "version": "0.2.0",
+              "distribution": {
+                "npx": { "package": "deepagents-acp" }
+              }
+            }
+          ]
+        }
+        """.utf8)
+
+        let kilo = try XCTUnwrap(
+            LibraryOnlineFetcher.acpRelease(for: try item("acp-kilo"), registryData: registryData)
+        )
+        XCTAssertEqual(kilo.version, "7.9.0")
+        XCTAssertEqual(kilo.installCommand, "npm install -g @kilocode/cli@7.9.0")
+
+        let deepagents = try XCTUnwrap(
+            LibraryOnlineFetcher.acpRelease(for: try item("acp-deepagents"), registryData: registryData)
+        )
+        XCTAssertEqual(deepagents.version, "0.2.0")
+        XCTAssertEqual(deepagents.installCommand, "npm install -g deepagents-acp@0.2.0")
+
+        let kimi = try XCTUnwrap(
+            LibraryOnlineFetcher.npmRelease(
+                for: try item("acp-kimi"),
+                package: "@moonshot-ai/kimi-code",
+                packageData: Data(#"{"name":"@moonshot-ai/kimi-code","version":"2.13.0"}"#.utf8)
+            )
+        )
+        XCTAssertEqual(kimi.version, "2.13.0")
+        XCTAssertNil(kimi.installCommand, "npm 源只更新版本，保持无版本安装命令")
+
+        let pi = try XCTUnwrap(
+            LibraryOnlineFetcher.npmRelease(
+                for: try item("acp-pi"),
+                package: "pi-acp",
+                packageData: Data(#"{"name":"pi-acp","version":"0.0.37"}"#.utf8)
+            )
+        )
+        XCTAssertEqual(pi.version, "0.0.37")
+        XCTAssertNil(pi.installCommand, "npm 源只更新版本，保持无版本安装命令")
+
+        let vibe = try XCTUnwrap(
+            LibraryOnlineFetcher.githubRelease(
+                for: try item("acp-mistral-vibe"),
+                repo: "mistralai/mistral-vibe",
+                releaseData: Data(#"{"tag_name":"v3.2.10"}"#.utf8)
+            )
+        )
+        XCTAssertEqual(vibe.version, "3.2.10")
+        XCTAssertNil(vibe.installCommand, "GitHub Release 源只更新版本，保持无版本安装命令")
+
+        let crush = try XCTUnwrap(
+            LibraryOnlineFetcher.githubRelease(
+                for: try item("acp-crush"),
+                repo: "charmbracelet/crush",
+                releaseData: Data(#"{"tag_name":"v1.2.1"}"#.utf8)
+            )
+        )
+        XCTAssertEqual(crush.version, "1.2.1")
+        XCTAssertNil(crush.installCommand, "GitHub Release 源只更新版本，保持无版本安装命令")
+
+        let store = makeLibraryStore(catalog: LibraryCatalog.items)
+        store.applyOnlineReleases([
+            "acp-kilo": LibraryOnlineRelease(version: kilo.version, installCommand: kilo.installCommand)
+        ])
+        let merged = try XCTUnwrap(store.catalog.first { $0.id == "acp-kilo" })
+        XCTAssertEqual(merged.version, "7.9.0")
+        XCTAssertEqual(merged.installCommand, "npm install -g @kilocode/cli@7.9.0")
     }
 }

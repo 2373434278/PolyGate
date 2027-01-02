@@ -3,45 +3,14 @@ import SwiftUI
 // MARK: - 按钮
 
 /// 主操作按钮：macOS 实心蓝按钮（7–8pt 圆角、顶部微高光、按下回弹）。
+/// 渲染委托给 `AnyButtonStyle` 的共享视图，避免各样式维护重复的按钮外观逻辑。
 struct PGPrimaryButtonStyle: ButtonStyle {
     /// 是否使用紧凑尺寸（更小字号/内边距与 25pt 最小高度）；默认 `false`。
     var compact: Bool = false
 
-    /// 返回主按钮的渲染主体，将 `compact` 传入内部 `ButtonBody`。
+    /// 返回主按钮的渲染主体，由 `AnyButtonStyle` 统一渲染。
     func makeBody(configuration: Configuration) -> some View {
-        ButtonBody(configuration: configuration, compact: compact)
-    }
-
-    /// 主按钮的实际渲染视图：根据按下状态做缩放、透明度与阴影变化，禁用时整体降低透明度。
-    struct ButtonBody: View {
-        /// SwiftUI 提供的按钮配置，用于读取 `isPressed` 与标签。
-        let configuration: PGPrimaryButtonStyle.Configuration
-        /// 是否紧凑模式。
-        let compact: Bool
-        @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: compact ? 12 : 13, weight: .semibold))
-                .lineLimit(1)
-                .padding(.horizontal, compact ? 10.5 : 14)
-                .frame(minHeight: compact ? 25 : 29)
-                .foregroundStyle(Color.white)
-                .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .fill(PGTheme.accentGradient)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
-                        )
-                )
-                .shadow(color: PGTheme.accent.opacity(configuration.isPressed ? 0.10 : 0.26), radius: 3, x: 0, y: 1.5)
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.965 : 1)
-                .opacity(isEnabled ? (configuration.isPressed ? 0.92 : 1) : 0.42)
-                .animation(reduceMotion ? nil : PGMotion.quick, value: configuration.isPressed)
-                .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-        }
+        AnyButtonStyle(self).makeBody(configuration: configuration)
     }
 }
 
@@ -52,44 +21,9 @@ struct PGSoftButtonStyle: ButtonStyle {
     /// 可选前景色；为 `nil` 时使用 `PGTheme.ink`。
     var tint: Color? = nil
 
-    /// 返回次要按钮的渲染主体，将 `compact` 与 `tint` 传入内部 `ButtonBody`。
+    /// 返回次要按钮的渲染主体，由 `AnyButtonStyle` 统一渲染。
     func makeBody(configuration: Configuration) -> some View {
-        ButtonBody(configuration: configuration, compact: compact, tint: tint)
-    }
-
-    /// 次要按钮的实际渲染视图：卡片表面 + 发丝描边，按下时背景变为 `PGTheme.neutralSoft` 并轻微缩放。
-    struct ButtonBody: View {
-        /// SwiftUI 提供的按钮配置，用于读取 `isPressed` 与标签。
-        let configuration: PGSoftButtonStyle.Configuration
-        /// 是否紧凑模式。
-        let compact: Bool
-        /// 可选前景色；为 `nil` 时使用 `PGTheme.ink`。
-        let tint: Color?
-        @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            let foreground = tint ?? PGTheme.ink
-            configuration.label
-                .font(.system(size: compact ? 12 : 13, weight: .medium))
-                .lineLimit(1)
-                .padding(.horizontal, compact ? 9.5 : 12)
-                .frame(minHeight: compact ? 25 : 29)
-                .foregroundStyle(foreground)
-                .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .fill(configuration.isPressed ? PGTheme.neutralSoft : PGTheme.card)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .strokeBorder(PGTheme.border, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(configuration.isPressed ? 0 : 0.05), radius: 1.5, x: 0, y: 1)
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.965 : 1)
-                .opacity(isEnabled ? 1 : 0.42)
-                .animation(reduceMotion ? nil : PGMotion.quick, value: configuration.isPressed)
-                .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-        }
+        AnyButtonStyle(self).makeBody(configuration: configuration)
     }
 }
 
@@ -98,40 +32,9 @@ struct PGDangerButtonStyle: ButtonStyle {
     /// 是否使用紧凑尺寸（更小字号/内边距与 25pt 最小高度）；默认 `false`。
     var compact: Bool = false
 
-    /// 返回危险操作按钮的渲染主体，将 `compact` 传入内部 `ButtonBody`。
+    /// 返回危险操作按钮的渲染主体，由 `AnyButtonStyle` 统一渲染。
     func makeBody(configuration: Configuration) -> some View {
-        ButtonBody(configuration: configuration, compact: compact)
-    }
-
-    /// 危险操作按钮的实际渲染视图：红色文字与轻描边，按下时填充 `PGTheme.dangerSoft` 并轻微缩放。
-    struct ButtonBody: View {
-        /// SwiftUI 提供的按钮配置，用于读取 `isPressed` 与标签。
-        let configuration: PGDangerButtonStyle.Configuration
-        /// 是否紧凑模式。
-        let compact: Bool
-        @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: compact ? 12 : 13, weight: .medium))
-                .lineLimit(1)
-                .padding(.horizontal, compact ? 9.5 : 12)
-                .frame(minHeight: compact ? 25 : 29)
-                .foregroundStyle(PGTheme.danger)
-                .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .fill(configuration.isPressed ? PGTheme.dangerSoft : PGTheme.card)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .strokeBorder(PGTheme.danger.opacity(configuration.isPressed ? 0.55 : 0.32), lineWidth: 1)
-                )
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.965 : 1)
-                .opacity(isEnabled ? 1 : 0.42)
-                .animation(reduceMotion ? nil : PGMotion.quick, value: configuration.isPressed)
-                .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-        }
+        AnyButtonStyle(self).makeBody(configuration: configuration)
     }
 }
 

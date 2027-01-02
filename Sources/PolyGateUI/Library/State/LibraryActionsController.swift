@@ -28,6 +28,8 @@ final class LibraryActionsController {
     private var installInFlight: Set<String> = []
     /// 资源库联网同步任务。
     private var syncTask: Task<Void, Never>?
+    /// 同步任务代次：每轮同步自增，用于让被取代的旧任务退出时不误清空新任务引用。
+    private var syncGeneration: Int = 0
 
     /// 创建资源库动作控制器。
     init(
@@ -129,18 +131,14 @@ final class LibraryActionsController {
             return
         }
         let name = item.agentName ?? item.name
-        let restored = item.seedAgentId != nil
         Task { [weak self] in
             guard let self else { return }
             defer { self.installInFlight.remove(item.id) }
             do {
                 _ = try await self.addAgent(name, adapter.path, item.systemLaunchArguments, item.agentIcon, item.id)
-                self.showToast(
-                    restored ? PGI18n.t("已接入「\(item.name)」：已恢复并启用在 Agents 中的登记") : PGI18n.t("已接入「\(item.name)」并登记到 Agents"),
-                    .success
-                )
+                self.showToast(PGI18n.t("已接入「\(item.name)」并登记到 Agents"), .success)
             } catch {
-                self.showToast(error.localizedDescription, .error)
+                self.showToast(SensitiveText.errorDescription(error), .error)
             }
         }
     }
@@ -170,7 +168,7 @@ final class LibraryActionsController {
                 try await self.updateAgent(updated)
                 self.showToast(PGI18n.t("已接入「\(item.name)」：Agents 中的「\(existingName)」已启用"), .success)
             } catch {
-                self.showToast(error.localizedDescription, .error)
+                self.showToast(SensitiveText.errorDescription(error), .error)
             }
         }
     }
@@ -247,7 +245,7 @@ final class LibraryActionsController {
                     .success
                 )
             } catch {
-                showToast(error.localizedDescription, .error)
+                showToast(SensitiveText.errorDescription(error), .error)
             }
             return
         }
@@ -260,7 +258,7 @@ final class LibraryActionsController {
                 .success
             )
         } catch {
-            showToast(error.localizedDescription, .error)
+            showToast(SensitiveText.errorDescription(error), .error)
         }
     }
 
@@ -294,38 +292,47 @@ final class LibraryActionsController {
             showToast(PGI18n.t("「\(agent.name)」存在活动调用，暂不能移除接入"), .error)
             return
         }
+        installInFlight.insert(item.id)
         if item.seedAgentId != nil, agent.id == item.seedAgentId {
             var updated = agent
             updated.enabled = false
             Task { [weak self] in
                 guard let self else { return }
+                defer { self.installInFlight.remove(item.id) }
                 do {
                     try await self.updateAgent(updated)
                     self.showToast(PGI18n.t("已移除「\(item.name)」接入：Agents 中的「\(agent.name)」已停用"), .info)
                 } catch {
-                    self.showToast(error.localizedDescription, .error)
+                    self.showToast(SensitiveText.errorDescription(error), .error)
                 }
             }
             return
         }
         Task { [weak self] in
             guard let self else { return }
+            defer { self.installInFlight.remove(item.id) }
             do {
                 try await self.deleteAgent(agent.id)
                 self.showToast(PGI18n.t("已移除「\(item.name)」接入"), .info)
             } catch {
-                self.showToast(error.localizedDescription, .error)
+                self.showToast(SensitiveText.errorDescription(error), .error)
             }
         }
     }
 
-    /// 取消旧的联网同步任务并在后台启动新的同步，完成后提示结果。
+    /// 取消旧的联网同步任务并在后台启动新的同步，等待旧任务退出后再开始抓取（避免并发守卫误吞新一轮），完成后提示结果。
     private func syncLibraryIndex() {
-        guard !libraryStore.syncing else { return }
-        syncTask?.cancel()
+        syncGeneration &+= 1
+        let generation = syncGeneration
+        let previous = syncTask
+        previous?.cancel()
         syncTask = Task { [weak self] in
+            _ = await previous?.value
             guard let self else { return }
-            defer { self.syncTask = nil }
+            defer {
+                if self.syncGeneration == generation { self.syncTask = nil }
+            }
+            guard !Task.isCancelled else { return }
             guard let outcome = await self.libraryStore.syncOnlineIndex() else { return }
             guard !Task.isCancelled else { return }
             self.announceLibrarySync(outcome)

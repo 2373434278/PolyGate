@@ -190,6 +190,7 @@ public struct PipelineProjection: Sendable {
         case .sessionItem(let item):
             var list = sessionItems[item.invocationID] ?? []
             if let index = list.firstIndex(where: { $0.id == item.id }) {
+                guard list[index] != item else { return }
                 list[index] = item
             } else {
                 list.append(item)
@@ -242,7 +243,9 @@ public struct PipelineProjection: Sendable {
 
         case .agentObserved(let agentID, let info):
             if let existing = observedAgents[agentID] {
-                observedAgents[agentID] = existing.merging(info)
+                let merged = existing.merging(info)
+                guard merged != existing else { return }
+                observedAgents[agentID] = merged
             } else {
                 observedAgents[agentID] = info
             }
@@ -262,7 +265,10 @@ public struct PipelineProjection: Sendable {
             }
 
         case .permissionRequested(let request):
-            pendingPermissions.removeAll { $0.id == request.id }
+            if let index = pendingPermissions.firstIndex(where: { $0.id == request.id }) {
+                guard pendingPermissions[index] != request else { return }
+                pendingPermissions.remove(at: index)
+            }
             pendingPermissions.append(request)
             revisions.permissions += 1
 
@@ -421,7 +427,9 @@ public struct PipelineProjection: Sendable {
             activeRoots.insert(snapshot.rootID)
         }
         var result = Set<String>()
-        for snapshot in snapshots.values where snapshot.parentID == nil && snapshot.isTerminal {
+        for snapshot in snapshots.values where snapshot.isTerminal {
+            let hasParentSnapshot = snapshot.parentID.map { snapshots[$0] != nil } ?? false
+            guard !hasParentSnapshot else { continue }
             if !activeRoots.contains(snapshot.rootID) {
                 result.insert(snapshot.id)
             }

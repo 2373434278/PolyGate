@@ -36,10 +36,18 @@ public enum GatewayErrorCode: String, Codable, Sendable, Equatable, CaseIterable
     case protocolError = "PROTOCOL_ERROR"
     /// Agent 返回错误或 `session/prompt` 以错误结束。
     case agentError = "AGENT_ERROR"
+    /// 插件绑定 Agent 被调用，但托管 Bun 运行时未安装或已损坏。
+    case runtimeNotInstalled = "RUNTIME_NOT_INSTALLED"
+    /// 插件未安装、已卸载或安装状态损坏。
+    case pluginNotInstalled = "PLUGIN_NOT_INSTALLED"
+    /// 插件入口缺失、真实路径越界或状态与目录不一致。
+    case pluginIntegrityFailed = "PLUGIN_INTEGRITY_FAILED"
+    /// 插件运行时约束与当前托管 Bun 版本不满足。
+    case pluginIncompatible = "PLUGIN_INCOMPATIBLE"
 
     /// MCP `CallToolResult` 的唯一文本格式：`<CODE>: <可读消息>`。
     public func mcpText(message: String) -> String {
-        "\(rawValue): \(message)"
+        "\(rawValue): \(SensitiveText.singleLineRedacted(message))"
     }
 }
 
@@ -59,14 +67,17 @@ public struct GatewayError: Error, Codable, Sendable, Equatable, LocalizedError,
         self.stderrTail = stderrTail
     }
 
-    /// `LocalizedError` 描述，格式为 `<CODE>: <message>`。
-    public var errorDescription: String? { "\(code.rawValue): \(message)" }
+    /// `LocalizedError` 描述，格式为 `<CODE>: <单行脱敏 message>`；与 `mcpMessage` 共用同一脱敏规则，避免
+    /// `error.localizedDescription` 把外部文本中的密钥或终端控制序列直接带到 UI/日志。
+    public var errorDescription: String? { code.mcpText(message: message) }
 
-    /// 调试/日志描述，格式为 `<CODE>: <message>`。
-    public var description: String { "\(code.rawValue): \(message)" }
+    /// 调试/日志描述，格式为 `<CODE>: <单行脱敏 message>`。
+    public var description: String { code.mcpText(message: message) }
 
-    /// 给 MCP 工具结果与 UI 检查器使用的可读文本。
-    public var mcpMessage: String { code.mcpText(message: message) }
+    /// 给 MCP 工具结果与 UI 检查器使用的可读文本；消息已脱敏并去除终端控制内容。
+    public var mcpMessage: String {
+        code.mcpText(message: message)
+    }
 }
 
 

@@ -2,6 +2,8 @@ import SwiftUI
 
 /// 浮层内的 316pt 宽拓扑大图：Canvas 绘制连线与节点，SwiftUI 渲染可截断标签。
 struct TopologyPipPanelMap: View {
+    /// 节点标签固定宽度（点），超出尾部截断。
+    private static let labelFrameWidth: CGFloat = 64
     /// 拓扑小窗模型。
     let model: TopologyPipModel
     /// 网关非运行时的置灰状态。
@@ -11,15 +13,12 @@ struct TopologyPipPanelMap: View {
 
     var body: some View {
         let drawing = TopologyPipGeometryBuilder.panel(model: model)
-        let animated = TopologyPipCanvasSupport.isAnimated(
-            edges: drawing.edges,
-            agentNodes: drawing.agentNodes
-        )
+        let animated = TopologyPipCanvasSupport.isAnimated(edges: drawing.edges)
         ZStack(alignment: .topLeading) {
             TimelineView(
                 .animation(
-                    minimumInterval: 1.0 / 30.0,
-                    paused: reduceMotion || !animated
+                    minimumInterval: TopoFlowMotion.frameInterval,
+                    paused: reduceMotion || !animated || isOff
                 )
             ) { timeline in
                 Canvas { context, _ in
@@ -61,6 +60,12 @@ struct TopologyPipPanelMap: View {
                 reduceMotion: reduceMotion,
                 context: &context
             )
+            TopologyPipCanvasSupport.drawParticles(
+                drawing.edges,
+                date: date,
+                reduceMotion: reduceMotion,
+                context: &context
+            )
             TopologyPipCanvasSupport.drawPanelHub(drawing.hubRect, context: &context)
             let callerDots = drawing.callerNodes.map { node in
                 TopologyPipDot(
@@ -68,6 +73,7 @@ struct TopologyPipPanelMap: View {
                     center: node.dotCenter,
                     radius: node.dotRadius,
                     callerColorIndex: node.callerColorIndex,
+                    agentColorIndex: nil,
                     statusClass: nil
                 )
             }
@@ -77,6 +83,7 @@ struct TopologyPipPanelMap: View {
                     center: node.dotCenter,
                     radius: node.dotRadius,
                     callerColorIndex: nil,
+                    agentColorIndex: node.agentColorIndex,
                     statusClass: node.statusClass
                 )
             }
@@ -90,9 +97,9 @@ struct TopologyPipPanelMap: View {
         }
     }
 
-    /// 节点标签固定 64pt 宽，超出尾部截断；左侧右对齐、右侧左对齐。
+    /// 节点标签使用固定宽度，超出尾部截断；左侧右对齐、右侧左对齐。
     private func label(_ node: TopologyPipLabeledNode) -> some View {
-        let frameWidth: CGFloat = 64
+        let frameWidth = Self.labelFrameWidth
         let centerX = node.labelIsTrailing
             ? node.labelPoint.x - frameWidth / 2
             : node.labelPoint.x + frameWidth / 2

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// 拓扑小窗的纯几何数据：曲线、节点与命中测试。
+/// 拓扑小窗与浮层大图的纯几何数据：尺寸、曲线与节点位置。
 enum TopologyPipGeometry {
     /// 浮层大图空态尺寸。
     static let emptyPanelSize = CGSize(width: 316, height: 128)
@@ -35,20 +35,41 @@ struct TopologyPipCubic: Equatable {
     var control2: TopologyPipPoint
     /// 终点。
     var end: TopologyPipPoint
+
+    /// 返回参数 `t`（0...1）处曲线上的点。
+    func point(at t: CGFloat) -> TopologyPipPoint {
+        let u = 1 - t
+        let a = u * u * u
+        let b = 3 * u * u * t
+        let c = 3 * u * t * t
+        let d = t * t * t
+        return TopologyPipPoint(
+            a * start.x + b * control1.x + c * control2.x + d * end.x,
+            a * start.y + b * control1.y + c * control2.y + d * end.y
+        )
+    }
 }
 
-/// 一条路由对应的两段连线（调用者 → 枢纽 → Agent）。
+/// 连线颜色来源：调用者调色板或目标 Agent 调色板。
+enum TopologyPipEdgeColor: Equatable {
+    /// 调用者调色板索引。
+    case caller(Int)
+    /// 目标 Agent 调色板索引。
+    case agent(Int)
+}
+
+/// 单段拓扑连线（调用者 → 枢纽 或 枢纽 → Agent）。
 struct TopologyPipEdgeDrawing: Identifiable, Equatable {
-    /// 路由键 `callerKey>agentID`。
+    /// 连线标识：入口为 `caller:<id>>hub`，出口为 `hub>agent:<id>`。
     let id: String
-    /// 进入枢纽的左段曲线。
-    let left: TopologyPipCubic
-    /// 离开枢纽的右段曲线。
-    let right: TopologyPipCubic
-    /// 调用者颜色索引。
-    let callerColorIndex: Int
+    /// 单段三次贝塞尔曲线。
+    let curve: TopologyPipCubic
+    /// 颜色来源。
+    let color: TopologyPipEdgeColor
     /// 路由视觉分类。
     let edgeClass: TopologyPipModel.EdgeClass
+    /// 完整调用路径中的方向，决定粒子相位区间。
+    let direction: TopoFlowDirection
 }
 
 /// 空态骨架连线。
@@ -67,8 +88,10 @@ struct TopologyPipDot: Identifiable, Equatable {
     let center: TopologyPipPoint
     /// 半径。
     let radius: CGFloat
-    /// 调色板索引；Agent 状态点不使用调色板。
+    /// 调用者调色板索引；Agent 节点不使用。
     let callerColorIndex: Int?
+    /// Agent 调色板索引；调用者节点不使用。
+    let agentColorIndex: Int?
     /// 状态点分类；调用者点不使用状态色。
     let statusClass: TopologyPipModel.EdgeClass?
 }
@@ -83,8 +106,10 @@ struct TopologyPipLabeledNode: Identifiable, Equatable {
     let dotCenter: TopologyPipPoint
     /// 圆点半径。
     let dotRadius: CGFloat
-    /// 圆点颜色索引或状态分类；二者按角色二选一。
+    /// 调用者调色板索引；Agent 节点为 nil。
     let callerColorIndex: Int?
+    /// Agent 调色板索引；调用者节点为 nil。
+    let agentColorIndex: Int?
     /// Agent 状态点分类。
     let statusClass: TopologyPipModel.EdgeClass?
     /// 文字锚点位置。
@@ -117,9 +142,10 @@ struct TopologyPipPanelDrawing: Equatable {
 enum TopologyPipGeometryBuilder {
     /// 构造浮层大图；空态高 128，实数据高度 `max(callers,agents,2)*30+40`，最多显示 5×5 节点。
     static func panel(model: TopologyPipModel) -> TopologyPipPanelDrawing {
-        let width: CGFloat = 316
+        let width = TopologyPipGeometry.emptyPanelSize.width
         let hubLeft: CGFloat = 140
         let hubRight: CGFloat = 176
+        let hubHeight: CGFloat = 36
 
         if model.total == 0 {
             let size = TopologyPipGeometry.emptyPanelSize
@@ -150,6 +176,7 @@ enum TopologyPipGeometryBuilder {
                         center: TopologyPipPoint(28, y),
                         radius: 4,
                         callerColorIndex: nil,
+                        agentColorIndex: nil,
                         statusClass: nil
                     )
                 )
@@ -159,6 +186,7 @@ enum TopologyPipGeometryBuilder {
                         center: TopologyPipPoint(288, y),
                         radius: 4,
                         callerColorIndex: nil,
+                        agentColorIndex: nil,
                         statusClass: nil
                     )
                 )
@@ -170,21 +198,18 @@ enum TopologyPipGeometryBuilder {
                 callerNodes: [],
                 agentNodes: [],
                 ghostDots: ghostDots,
-                hubRect: CGRect(x: 140, y: centerY - 18, width: 36, height: 36),
+                hubRect: CGRect(
+                    x: hubLeft,
+                    y: centerY - hubHeight / 2,
+                    width: hubRight - hubLeft,
+                    height: hubHeight
+                ),
                 isEmpty: true
             )
         }
 
         let callers = Array(model.callers.prefix(TopologyPipGeometry.panelCallerLimit))
         let agents = Array(model.agents.prefix(TopologyPipGeometry.panelAgentLimit))
-        var callerIndices: [String: Int] = [:]
-        for (index, caller) in callers.enumerated() {
-            callerIndices[caller.id] = index
-        }
-        var agentIndices: [String: Int] = [:]
-        for (index, agent) in agents.enumerated() {
-            agentIndices[agent.id] = index
-        }
 
         let rows = max(callers.count, agents.count, 2)
         let rowHeight: CGFloat = 30
@@ -195,28 +220,37 @@ enum TopologyPipGeometryBuilder {
         let xAgent: CGFloat = 242
 
         var edges: [TopologyPipEdgeDrawing] = []
-        for edge in model.edges {
-            guard let callerIndex = callerIndices[edge.callerKey],
-                  let agentIndex = agentIndices[edge.agentID] else { continue }
-            let y1 = panelRowY(callerIndex, count: callers.count, centerY: centerY, rowHeight: rowHeight)
-            let y2 = panelRowY(agentIndex, count: agents.count, centerY: centerY, rowHeight: rowHeight)
+        for (callerIndex, caller) in callers.enumerated() {
+            let y = panelRowY(callerIndex, count: callers.count, centerY: centerY, rowHeight: rowHeight)
             edges.append(
                 TopologyPipEdgeDrawing(
-                    id: edge.id,
-                    left: TopologyPipCubic(
-                        start: TopologyPipPoint(xCaller + 5, y1),
-                        control1: TopologyPipPoint(xCaller + 38, y1),
+                    id: "caller:\(caller.id)>hub",
+                    curve: TopologyPipCubic(
+                        start: TopologyPipPoint(xCaller + 5, y),
+                        control1: TopologyPipPoint(xCaller + 38, y),
                         control2: TopologyPipPoint(hubLeft - 30, centerY),
                         end: TopologyPipPoint(hubLeft, centerY)
                     ),
-                    right: TopologyPipCubic(
+                    color: .caller(caller.colorIndex),
+                    edgeClass: caller.edgeClass,
+                    direction: .inbound
+                )
+            )
+        }
+        for (agentIndex, agent) in agents.enumerated() {
+            let y = panelRowY(agentIndex, count: agents.count, centerY: centerY, rowHeight: rowHeight)
+            edges.append(
+                TopologyPipEdgeDrawing(
+                    id: "hub>agent:\(agent.id)",
+                    curve: TopologyPipCubic(
                         start: TopologyPipPoint(hubRight, centerY),
                         control1: TopologyPipPoint(hubRight + 30, centerY),
-                        control2: TopologyPipPoint(xAgent - 38, y2),
-                        end: TopologyPipPoint(xAgent - 5, y2)
+                        control2: TopologyPipPoint(xAgent - 38, y),
+                        end: TopologyPipPoint(xAgent - 5, y)
                     ),
-                    callerColorIndex: edge.callerColorIndex,
-                    edgeClass: edge.edgeClass
+                    color: .agent(agent.order),
+                    edgeClass: agent.edgeClass,
+                    direction: .outbound
                 )
             )
         }
@@ -229,6 +263,7 @@ enum TopologyPipGeometryBuilder {
                 dotCenter: TopologyPipPoint(xCaller, y),
                 dotRadius: 3.6,
                 callerColorIndex: caller.colorIndex,
+                agentColorIndex: nil,
                 statusClass: nil,
                 labelPoint: TopologyPipPoint(xCaller - 10, y),
                 labelIsTrailing: true
@@ -242,6 +277,7 @@ enum TopologyPipGeometryBuilder {
                 dotCenter: TopologyPipPoint(xAgent, y),
                 dotRadius: 3.8,
                 callerColorIndex: nil,
+                agentColorIndex: agent.order,
                 statusClass: agent.edgeClass,
                 labelPoint: TopologyPipPoint(xAgent + 10, y),
                 labelIsTrailing: false
@@ -255,7 +291,12 @@ enum TopologyPipGeometryBuilder {
             callerNodes: callerNodes,
             agentNodes: agentNodes,
             ghostDots: [],
-            hubRect: CGRect(x: 140, y: centerY - 18, width: 36, height: 36),
+            hubRect: CGRect(
+                x: hubLeft,
+                y: centerY - hubHeight / 2,
+                width: hubRight - hubLeft,
+                height: hubHeight
+            ),
             isEmpty: false
         )
     }
@@ -269,4 +310,5 @@ enum TopologyPipGeometryBuilder {
     ) -> CGFloat {
         centerY + (CGFloat(index) - CGFloat(count - 1) / 2) * rowHeight
     }
+
 }

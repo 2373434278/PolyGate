@@ -34,7 +34,7 @@ public struct InvocationSnapshot: Codable, Sendable, Equatable, Identifiable {
     public var createdAt: Date
     /// 快照最近一次更新时间。
     public var updatedAt: Date
-    /// 进入终态的时间；未结束为 nil。
+    /// 进入终态的时间；未结束恒为 nil，终态必有值（构造时缺失回退 `updatedAt`）。
     public var finishedAt: Date?
 
     /// 创建初始快照；默认状态为 `.starting`、输出为空、无结束时间。
@@ -73,7 +73,8 @@ public struct InvocationSnapshot: Codable, Sendable, Equatable, Identifiable {
         self.error = error
         self.createdAt = createdAt
         self.updatedAt = updatedAt
-        self.finishedAt = finishedAt
+        // 维持“终态 ⇔ 有结束时间”不变量：非终态忽略传入值，终态缺失时回退 updatedAt。
+        self.finishedAt = state.isTerminal ? (finishedAt ?? updatedAt) : nil
     }
 
     /// 将快照状态与已执行迁移的状态机同步，并更新 `updatedAt`；首次进入终态时记录 `finishedAt`。

@@ -2,16 +2,18 @@ import Foundation
 
 /// TokenVault 的审计记录：只用于本机设置页展示与验票，不持久化到磁盘。
 public struct TokenAuditRecord: Codable, Sendable, Equatable, Identifiable {
-    /// 显式相等性：`token` 不参与编码且反序列化后恒为空串，故价值比较只考察其余持久化字段。
+    /// 显式相等性：覆盖全部实际值字段（含 `token`），确保同一 id 重铸新令牌时变化检测能识别，
+    /// 且新增持久化字段时不会因手写清单遗漏而静默失效。
     public static func == (lhs: TokenAuditRecord, rhs: TokenAuditRecord) -> Bool {
         lhs.id == rhs.id
+            && lhs.token == rhs.token
             && lhs.agentID == rhs.agentID
             && lhs.path == rhs.path
             && lhs.invocationID == rhs.invocationID
             && lhs.createdAt == rhs.createdAt
             && lhs.revokedAt == rhs.revokedAt
     }
-    /// 审计记录 id（小写 UUID）。
+    /// 审计记录 id；实际等于 `invocationID`（同一调用重铸令牌时覆盖旧记录）。
     public var id: String
     /// 短期 bearer 令牌明文，仅保留在内存中；不写入编码输出，反序列化时置为空串。
     public var token: String
@@ -47,6 +49,10 @@ public struct TokenAuditRecord: Codable, Sendable, Equatable, Identifiable {
 
     /// 令牌是否仍有效（尚未撤销）。
     public var isActive: Bool { revokedAt == nil }
+
+    /// 内存中是否保留可用的 bearer 凭证；反序列化得到的记录为 false。
+    /// 验票前应据此拒绝发送空 `Authorization: Bearer` 请求。
+    public var hasTokenInMemory: Bool { !token.isEmpty }
 
     private enum CodingKeys: String, CodingKey {
         case id, agentID, path, invocationID, createdAt, revokedAt

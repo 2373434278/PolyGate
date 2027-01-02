@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PolyGateCore
 
@@ -55,6 +56,7 @@ private final class ProcessCancellationState: @unchecked Sendable {
     private var launched = false
     private var cancelled = false
     private var terminated = false
+    private var exited = false
 
     init(process: Process, logURL: URL) {
         self.process = process
@@ -65,6 +67,7 @@ private final class ProcessCancellationState: @unchecked Sendable {
     func launch(continuation: CheckedContinuation<SourceBuildCommandResult, Error>) {
         process.terminationHandler = { [weak self] finished in
             let output = self?.readOutputTail() ?? ""
+            self?.markExited()
             continuation.resume(returning: SourceBuildCommandResult(
                 exitCode: finished.terminationStatus,
                 output: output
@@ -97,7 +100,7 @@ private final class ProcessCancellationState: @unchecked Sendable {
         let shouldTerminate = cancelled && !terminated
         if shouldTerminate { terminated = true }
         lock.unlock()
-        if shouldTerminate { Self.terminate(process) }
+        if shouldTerminate { terminateProcess() }
     }
 
     func cancel() {
@@ -106,13 +109,32 @@ private final class ProcessCancellationState: @unchecked Sendable {
         let shouldTerminate = launched && !terminated
         if shouldTerminate { terminated = true }
         lock.unlock()
-        if shouldTerminate { Self.terminate(process) }
+        if shouldTerminate { terminateProcess() }
     }
 
-    private static func terminate(_ process: Process) {
-        if process.isRunning {
-            process.terminate()
+    /// 进程终止回调运行后记录已退出，避免 SIGKILL 定时器误伤后续复用 PID。
+    private func markExited() {
+        lock.lock()
+        exited = true
+        lock.unlock()
+    }
+
+    /// 先发送 SIGTERM，若超时仍存活则升级 SIGKILL，保证 terminationHandler 一定触发并唤醒 continuation。
+    private func terminateProcess() {
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(3)) { [weak self] in
+            self?.escalateToKillIfNeeded()
         }
+    }
+
+    /// 仅在已发送终止且进程尚未退出时发送 SIGKILL。
+    private func escalateToKillIfNeeded() {
+        lock.lock()
+        let shouldKill = terminated && !exited
+        lock.unlock()
+        guard shouldKill, process.isRunning else { return }
+        _ = kill(process.processIdentifier, SIGKILL)
     }
 
     /// 只读取日志末尾若干 KB，避免把冗长的构建输出整个读入内存；仍返回最后 4000 个字符。
@@ -193,6 +215,15 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
         // 1. 下载 codeload tar.gz（GitHub 归档接口，比 git clone 更稳定）。
         await onPhase(.running(.downloading))
         let archiveURL = workRoot.appendingPathComponent("source.tar.gz")
+        guard let archiveURLValue = URL(string: spec.archiveURL),
+              archiveURLValue.scheme?.lowercased() == "https",
+              archiveURLValue.host != nil else {
+            throw LibrarySourceBuildFailure.commandFailed(
+                stage: .downloading,
+                exitCode: -1,
+                output: "archiveURL 必须是合法的 HTTPS 地址"
+            )
+        }
         try await runTool(
             "curl",
             executable: tools["curl"] ?? "",
@@ -200,7 +231,7 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
                 "-L", "--fail", "--silent", "--show-error",
                 "--retry", "2", "--retry-delay", "2",
                 "--connect-timeout", "20", "--max-time", "600",
-                "-o", archiveURL.path, spec.archiveURL
+                "-o", archiveURL.path, "--url", spec.archiveURL
             ],
             workingDirectory: workRoot,
             environment: environment,
@@ -219,7 +250,11 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
             environment: environment,
             stage: .extracting
         )
-        let repoRoot = extractDirectory.appendingPathComponent(spec.sourceDirectoryName, isDirectory: true)
+        let repoRoot = try Self.resolvedRelativePath(
+            spec.sourceDirectoryName,
+            under: extractDirectory,
+            stage: .extracting
+        )
         var repoIsDirectory: ObjCBool = false
         guard fm.fileExists(atPath: repoRoot.path, isDirectory: &repoIsDirectory),
               repoIsDirectory.boolValue else {
@@ -241,7 +276,7 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
                 stage: step.stage
             )
             if let artifact = step.artifactRelativePath {
-                let artifactURL = repoRoot.appendingPathComponent(artifact)
+                let artifactURL = try Self.resolvedRelativePath(artifact, under: repoRoot, stage: step.stage)
                 var artifactIsDirectory: ObjCBool = false
                 guard fm.fileExists(atPath: artifactURL.path, isDirectory: &artifactIsDirectory),
                       !artifactIsDirectory.boolValue else {
@@ -251,28 +286,47 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
         }
 
         // 4. 原子替换式安装到托管目录。
-        let runtimeSource = repoRoot.appendingPathComponent(spec.runtimeRelativePath)
-        let adapterSource = repoRoot.appendingPathComponent(spec.adapterRelativePath)
-        guard fm.fileExists(atPath: runtimeSource.path) else {
+        let runtimeSource = try Self.resolvedRelativePath(
+            spec.runtimeRelativePath,
+            under: repoRoot,
+            stage: .buildingRuntime
+        )
+        let adapterSource = try Self.resolvedRelativePath(
+            spec.adapterRelativePath,
+            under: repoRoot,
+            stage: .buildingAdapter
+        )
+        func isRegularFile(_ url: URL) -> Bool {
+            var isDirectory: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }
+        guard isRegularFile(runtimeSource) else {
             throw LibrarySourceBuildFailure.missingArtifact(stage: .buildingRuntime, path: spec.runtimeRelativePath)
         }
-        guard fm.fileExists(atPath: adapterSource.path) else {
+        guard isRegularFile(adapterSource) else {
             throw LibrarySourceBuildFailure.missingArtifact(stage: .buildingAdapter, path: spec.adapterRelativePath)
         }
 
         await onPhase(.running(.installing))
-        let adapterDestination = managedDirectory.appendingPathComponent(spec.adapterExecutableName)
-        let runtimeDestination = managedDirectory.appendingPathComponent(spec.runtimeExecutableName)
+        try Task.checkCancellation()
+        try Self.validateExecutableName(spec.adapterExecutableName)
+        try Self.validateExecutableName(spec.runtimeExecutableName)
+        let adapterDestination = managedDirectory.appendingPathComponent(spec.adapterExecutableName, isDirectory: false)
+        let runtimeDestination = managedDirectory.appendingPathComponent(spec.runtimeExecutableName, isDirectory: false)
         do {
-            try Self.installExecutablesAtomically(
-                [
-                    (source: adapterSource, destination: adapterDestination),
-                    (source: runtimeSource, destination: runtimeDestination)
-                ],
-                fileManager: fm
-            )
+            try await Self.withManagedDirectoryLock(managedDirectory, fileManager: fm) {
+                try Self.installExecutablesAtomically(
+                    [
+                        (source: adapterSource, destination: adapterDestination),
+                        (source: runtimeSource, destination: runtimeDestination)
+                    ],
+                    fileManager: fm
+                )
+            }
         } catch let failure as LibrarySourceBuildFailure {
             throw failure
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw LibrarySourceBuildFailure.commandFailed(
                 stage: .installing,
@@ -332,6 +386,82 @@ public struct SourceBuildInstaller: LibrarySourceBuilding {
                 exitCode: result.exitCode,
                 output: result.output
             )
+        }
+    }
+
+    /// 校验相对路径不含绝对/上级分量且解析后仍位于根目录内，防止读取根目录之外的文件。
+    private static func resolvedRelativePath(
+        _ relativePath: String,
+        under root: URL,
+        stage: LibrarySourceBuildStage
+    ) throws -> URL {
+        guard !relativePath.isEmpty, !relativePath.hasPrefix("/") else {
+            throw LibrarySourceBuildFailure.missingArtifact(stage: stage, path: relativePath)
+        }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw LibrarySourceBuildFailure.missingArtifact(stage: stage, path: relativePath)
+        }
+        let rootPath = root.resolvingSymlinksInPath().path
+        let resolved = root.appendingPathComponent(relativePath).standardizedFileURL.resolvingSymlinksInPath()
+        guard resolved.path.hasPrefix(rootPath + "/") else {
+            throw LibrarySourceBuildFailure.missingArtifact(stage: stage, path: relativePath)
+        }
+        return resolved
+    }
+
+    /// 校验安装目标文件名是单个非空路径分量，防止写到托管目录之外。
+    private static func validateExecutableName(_ name: String) throws {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+            throw LibrarySourceBuildFailure.missingArtifact(stage: .installing, path: name)
+        }
+    }
+
+    /// 等待跨进程安装锁的最长时间。
+    private static let managedDirectoryLockTimeout: Duration = .seconds(30)
+
+    /// 对托管目录的安装操作加跨进程文件锁（非阻塞重试、可取消、有上限），避免并发安装交错替换与回滚互相覆盖。
+    private static func withManagedDirectoryLock<T>(
+        _ directory: URL,
+        fileManager fm: FileManager,
+        body: () throws -> T
+    ) async throws -> T {
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let lockURL = directory.appendingPathComponent(".install.lock")
+        let fd = lockURL.path.withCString { open($0, O_CREAT | O_RDWR | O_CLOEXEC, 0o600) }
+        guard fd >= 0 else {
+            throw LibrarySourceBuildFailure.commandFailed(
+                stage: .installing,
+                exitCode: -1,
+                output: "无法创建安装锁：\(String(cString: strerror(errno)))"
+            )
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        let deadline = ContinuousClock.now.advanced(by: Self.managedDirectoryLockTimeout)
+        while true {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+                return try body()
+            }
+            let code = errno
+            if code != EWOULDBLOCK && code != EAGAIN {
+                throw LibrarySourceBuildFailure.commandFailed(
+                    stage: .installing,
+                    exitCode: -1,
+                    output: "无法获取安装锁：\(String(cString: strerror(code)))"
+                )
+            }
+            if Task.isCancelled { throw CancellationError() }
+            if ContinuousClock.now >= deadline {
+                throw LibrarySourceBuildFailure.commandFailed(
+                    stage: .installing,
+                    exitCode: -1,
+                    output: "等待安装锁超时（\(Self.managedDirectoryLockTimeout)）"
+                )
+            }
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
 

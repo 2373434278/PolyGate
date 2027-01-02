@@ -33,8 +33,11 @@ public enum UpdateChecksums {
 
     /// 在专用队列中分块哈希文件；每块读取前检查取消标记，取消时原样抛出 `CancellationError`。
     private static func hashFile(at fileURL: URL, isCancelled: () -> Bool) throws -> String {
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
-            throw AppUpdateError.io("无法打开文件计算校验值: \(fileURL.path)")
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: fileURL)
+        } catch {
+            throw AppUpdateError.io("无法打开文件计算校验值: \(fileURL.path) (\(error.localizedDescription))")
         }
         defer { try? handle.close() }
         var hasher = SHA256()

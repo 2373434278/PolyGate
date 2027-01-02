@@ -27,7 +27,7 @@ PolyGate 是一个 macOS 原生 SwiftUI 应用，也是本机 Agent-to-Agent 网
 
 ### 实时管道：拓扑与调用检查器
 
-拓扑图按调用者着色并以编号表示调用顺序，展示 `外部 MCP 客户端 → PolyGate → Claude Agent` 的完整链路；右侧调用检查器展示模型 `default`、时间线事件与 `end_turn` 结束原因：
+实时拓扑仅展示进行中的调用：左侧调用方到 PolyGate 为单线并按调用者着色，右侧按目标 Agent 独立配色，圆形粒子沿调用链路滑动；右侧调用检查器展示模型 `default`、时间线事件与 `end_turn` 结束原因：
 
 ![实时管道与时间线](docs/screenshots/pipeline.png)
 
@@ -45,7 +45,7 @@ Agent 发出 `session/request_permission` 后，工作台在拓扑与调用检�
 
 ### 联网资源库
 
-内置 23 项资源（10 个 ACP Agent、8 个 MCP Server、5 篇文档），支持在线同步、搜索与源码构建：
+内置 31 项资源（18 个 ACP Agent、8 个 MCP Server、5 篇文档），支持在线同步、搜索与源码构建：
 
 ![联网资源库](docs/screenshots/library.png)
 
@@ -68,14 +68,16 @@ Agent 发出 `session/request_permission` 后，工作台在拓扑与调用检�
 - **可选择的审批模式**：每个 Agent 可配置 `approvalMode`（默认 `manual`，对策略表内的 Agent 在 `session/new` 之后、模型配置与 `session/prompt` 之前切换到手动审批模式；`agent-default` 沿用 Agent 自身默认；`mode:<id>` 切换到会话公布的模式），每次调用可通过 `approval_mode` 覆盖；`session/request_permission` 转成审批卡片，`selected(optionId)` 原样回传，超时取消调用。
 - **调用安全链**：`TargetValidation → RecursionGuard → ConcurrencyGate → Execute`。拒绝调用自身、循环递归与超过 `maxDepth` 的调用；达到 `maxConcurrent` 时返回 `BUSY`（不排队）。
 - **凭证隔离**：`TokenVault` 管理短期调用凭证；每次调用生成 32 字节随机 token 并注入该会话的 `mcpServers` 配置，使子 Agent 能回调 PolyGate 发起嵌套调用，终态自动撤销；设置页提供审计记录与验票。
-- **可观测流水线**：拓扑图/调用列表、调用会话、时间线、工具调用卡片、ACP 协议帧检查器、上下文与权限请求进度。
-- **菜单栏拓扑面板**：macOS 系统菜单栏常驻应用图标，仅显示图标不显示文字，当前主路由链 `调用方 → PolyGate → 目标 Agent` 写入图标无障碍标签。悬停或点击图标弹出居中于状态项下方、无标题栏的拓扑面板（悬停预览不抢焦点，点击固定后可键盘操作，Escape 关闭），展示网关状态、当前调用计数摘要（总调用数、运行中、待授权）、缩略拓扑、调用者图例与可定位调用列表；点击路线或「在实时管道中查看」一键进入完整拓扑，选中对应调用并展开检查器，或关闭检查器定位到完整拓扑画布。
-- **配置热重载与可调限额**：`ConfigDirectoryWatcher` 300 ms 防抖同步 `config.json` 与 `agents.json`；前 6 项 GatewayLimits 可在设置页「可调限额」修改，保存后重建运行时生效；调用进行中时配置文件变更延迟应用，非法外部修改被拒绝，损坏文件重命名备份后回退默认值。
+- **可观测流水线**：实时拓扑（仅展示进行中的调用，调用方单线汇入、目标 Agent 独立配色与流转粒子）、调用列表、调用会话、时间线、工具调用卡片、ACP 协议帧检查器、上下文与权限请求进度。
+- **调用历史与累计使用统计**：每次进入终态（completed / failed / cancelled）的调用在终态事件发布前写入数据目录的 `history.jsonl`（元数据、提示词、输出全文与 token 用量，单行 UTF-8 JSON，原子追加/重写）；落盘前会把规则可识别的密钥（供应商 API key、PEM 私钥、JWT、URL 密码与敏感赋值）替换为不可逆占位符 `[REDACTED:<KIND>:<n>]`，实时流水线不受影响；旧历史在首次加载时按同样规则原地脱敏重写。MCP 错误载荷、界面错误/致命横幅与日志共用同一套脱敏规则，并先移除 ANSI/CSI/OSC 序列、控制字符及 bidi/零宽不可见字符，输出单行安全文本。重启后自动恢复最近 5000 条记录，超出后裁剪最旧记录并以原子替换重写。侧边栏「调用历史」页展示累计调用、成功率、累计耗时与使用过的 Agent 数，按 Agent 汇总调用次数/成功率/平均耗时/最近调用，并支持状态筛选、Agent 筛选、全文搜索与记录详情查看。
+- **菜单栏拓扑面板**：macOS 系统菜单栏常驻应用图标，仅显示图标不显示文字，当前主路由链 `调用方 → PolyGate → 目标 Agent` 写入图标无障碍标签。悬停或点击图标弹出居中于状态项下方、无标题栏的拓扑面板（悬停预览不抢焦点，点击固定后可键盘操作，Escape 关闭），展示网关状态、当前调用计数摘要（总调用数、运行中、待授权）、带多色连线与滑动圆圈且仅显示进行中调用的缩略拓扑、调用者图例与默认展示 3 行、超出后仅在列表内部上下滚动的可定位调用列表；点击路线或「在实时管道中查看」一键进入完整拓扑，选中对应调用并展开检查器，或关闭检查器定位到完整拓扑画布。
+- **配置热重载与可调限额**：`ConfigDirectoryWatcher` 300 ms 防抖同步 `config.json` 与 `agents.json`；前 6 项 GatewayLimits 可在设置页「可调限额」修改，保存后重建运行时生效；调用进行中时配置文件变更延迟应用，非法外部修改被拒绝并保留当前配置。每次成功写入或加载合法内容后同目录保存 `<name>.last-good`（0600）；仅启动阶段遇到数据损坏且 last-good 有效时，才先备份损坏文件为 `<name>.corrupt-<timestamp>`，再用 last-good 原子恢复并继续启动，同时显示可关闭的错误提示；last-good 缺失/无效或 I/O/权限错误仍保持阻断且不覆盖原文件。
 - **ACP 协议层**：ACP JSON-RPC 类型与 Codable 语义来自 vendored `ACPModel`（[`aptove/swift-sdk`](https://github.com/aptove/swift-sdk) v0.2.5，Apache-2.0）；严格 stdio 传输、进程监管、权限审批、发送帧脱敏与顺序保证仍由 PolyGate 自有实现保留。
 - **子代理可观测性**：支持 ACP v1 Subagent Sessions opt-in，展示子代理层级、标题/描述/状态、能力与上下文用量、子会话时间线与 `session_message` 会话消息；支持子代理权限审批与定向取消。
 - **Agents 管理**：添加/编辑/删除本机 Agent，探测版本、能力与模型列表，提供 `发起调用测试`；活动调用期间锁定命令编辑与删除。
-- **联网资源库**：内置 10 个 ACP Agent、8 个 MCP Server、5 篇文档目录，支持在线同步、在线配置与源码构建安装流程。
-- **桌面体验**：SwiftUI 单窗口工作台，简体中文 / English 双语，自动 / 浅色 / 深色外观，可折叠侧栏。
+- **联网资源库**：内置 18 个 ACP Agent、8 个 MCP Server、5 篇文档目录，支持在线同步、在线配置与源码构建安装流程。
+- **托管 Bun 运行时与插件市场**：应用内按当前架构下载并校验固定版本的 Bun（断点续传、SHA-256、解压、`lipo` 架构校验、覆盖 `node:fs`/`node:async_hooks`/`fetch` 的离线自检），支持修复、更新、回退、卸载与启动对账；资源库新增「插件市场」分类，展示内置清单与 Ed25519 验签的远端索引，可按 npm 精确版本安装/更新/卸载 JS/TS ACP 插件并登记为 Agent（安装前检查冷静期、弃用与 npm 安全公告），缺失或损坏的运行时/插件在调用前以 `RUNTIME_NOT_INSTALLED` / `PLUGIN_NOT_INSTALLED` / `PLUGIN_INTEGRITY_FAILED` / `PLUGIN_INCOMPATIBLE` 拒绝，绝不回退宿主 `bun` / `node` / `npx`。
+- **桌面体验**：SwiftUI 单窗口工作台，简体中文 / English 双语，自动 / 浅色 / 深色外观，可折叠侧栏，窄窗口下页头、统计卡与工具栏自适应压缩以保持检查器与顶栏控件完整可见。
 - **应用更新**：打包应用启动后及每 24 小时查询 GitHub 最新正式 Release，发现新版本后自动下载、校验、原位替换并重启；仅在无进行中调用时重启，设置页提供当前版本、自动更新开关与「检查更新」。
 
 ## 架构与流程
@@ -87,6 +89,8 @@ Agent 发出 `session/request_permission` 后，工作台在拓扑与调用检�
 入口组合根见 `Sources/PolyGateApp/AppContainer.swift`：`ConfigStore → JSONAgentRegistry → TokenVault / EventBus / PermissionBroker / GatewayEndpoint / ACPAgentSessionFactory / InvocationCoordinator / InvokeAgent / MCPServerHost / IngressAuthenticator / GatewayHost → AppRuntime → AppModel`。
 
 应用内自动更新位于 `Sources/PolyGateAdapters/Update/` 与 `Sources/PolyGateUI/App/Controllers/UpdateController*.swift`：`GitHubAppUpdater` / `UpdateController` 查询最新正式 Release，`UpdateChecksums`、`UpdatePackageVerifier` 与 `UpdateWorkspace` 校验并暂存下载包，随后由 `UpdateInstaller` / `UpdateInstallHelperScript` 在目标应用同目录备份、替换、验签、重启或回滚；`AppContainer` 同时装配 `ConfigDirectoryWatcher` 以支持配置热重载与运行期重建。
+
+托管运行时与插件由 `Sources/PolyGateCore/Runtime/ManagedRuntimeCoordinator*.swift` 统一负责状态机与单飞操作：`BunRuntimeInstaller`（固定版本 plan、HTTPS `github.com` 白名单、流式 SHA-256、`ditto` 解压、`lipo` 架构校验、自检）、`BunRuntimeFileStore`（`runtimes/` 与 `plugins/` 目录原子提交与启动清理）、`BunPluginMaterializer`（`bun add --exact --ignore-scripts`、入口真实路径校验）与 `PluginMarketplaceClient`（Ed25519 验签与已验签缓存）；`ACPAgentSessionFactory` 通过 `AgentLaunchResolving` 将绑定插件的 Agent 启动计划解析为托管 Bun 与插件入口，权限策略仍按原始 `AgentConfig.libraryId` 匹配，token 仍只在 `session/new` 注入。
 
 ### 一次调用的时序（含审批模式选择）
 
@@ -121,6 +125,7 @@ Agent 发出 `session/request_permission` 后，工作台在拓扑与调用检�
 | Cursor（`acp-cursor`） | `mode` / — | 策略标记为不支持，`manual` 下不切换 |
 | Amp（`acp-amp`） | `permission` / — | 策略标记为不支持，`manual` 下不切换 |
 | OpenCode / Cline / OpenCodeReview | — | 策略标记为不支持，`manual` 下不切换 |
+| Kimi Code / Kilo / Mistral Vibe / Pi / DeepAgents / Crush | — | 策略标记为不支持，`manual` 下不切换 |
 
 审批模式由两层决定：Agent 配置 `approvalMode` 提供默认值，调用参数 `approval_mode`（或调用面板的「审批模式」选择器）可逐次覆盖。省略调用参数时继承目标 Agent 的配置：
 
@@ -169,7 +174,7 @@ curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh
 POLYGATE_INSTALL_DIR="$HOME/Applications" curl -fsSL https://raw.githubusercontent.com/2373434278/PolyGate/main/install.sh | bash
 ```
 
-脚本会校验 `SHA256SUMS.txt`（Release 中存在时）与应用代码签名，安装到 `/Applications/PolyGate.app`（无写权限时回退到 `~/Applications`），并移除隔离属性。`install.sh --help` 列出全部选项；也可用 `POLYGATE_REPO`、`POLYGATE_VERSION`、`POLYGATE_INSTALL_DIR` 覆盖默认值。Release 使用 ad-hoc 签名，未经 Apple Developer ID 公证；如从浏览器下载被 Gatekeeper 拦截，请右键「打开」或执行 `xattr -dr com.apple.quarantine /Applications/PolyGate.app`。
+脚本强制校验 `SHA256SUMS.txt`（缺失或校验失败即中止）与应用代码签名，安装到 `/Applications/PolyGate.app`（无写权限时回退到 `~/Applications`），不会自动移除隔离属性。Release 默认使用 ad-hoc 签名，未经 Apple Developer ID 公证，脚本会显式告警；设置 `POLYGATE_TEAM_ID` 可要求 Developer ID 团队签名并通过 Gatekeeper 校验。`install.sh --help` 列出全部选项；也可用 `POLYGATE_REPO`、`POLYGATE_VERSION`、`POLYGATE_INSTALL_DIR` 覆盖默认值。如从浏览器下载被 Gatekeeper 拦截，请右键「打开」或手动执行 `xattr -dr com.apple.quarantine /Applications/PolyGate.app`。
 
 ### 从源码构建并运行
 
@@ -199,7 +204,7 @@ swift run -c release PolyGate
 # 可选参数：--version 0.1.3 --build 1 --output dist --skip-build
 ```
 
-脚本会分别以 `arm64-apple-macosx14.0` / `x86_64-apple-macosx14.0` 构建 release，用 `lipo` 合并为通用二进制，收集 SwiftPM 生成的 `*.bundle`，写入 `Support/Info.plist` 的版本信息并做 ad-hoc 签名；随后用 `pkgbuild` 生成组件包、用 `productbuild` 组装带欢迎页/许可协议/完成页的 `.pkg`（默认安装到 `/Applications`），输出：
+脚本会分别以 `arm64-apple-macosx14.0` / `x86_64-apple-macosx14.0` 构建 release，用 `lipo` 合并为通用二进制，收集 SwiftPM 生成的 `*.bundle`，写入 `Support/Info.plist` 的版本信息并默认做 ad-hoc 签名；随后用 `pkgbuild` 生成组件包、用 `productbuild` 组装带欢迎页/许可协议/完成页的 `.pkg`（默认安装到 `/Applications`）。可用环境变量 `POLYGATE_CODESIGN_IDENTITY`（默认 `-`，ad-hoc）、`POLYGATE_PKG_SIGN_IDENTITY`（默认不签名 pkg）与 `POLYGATE_NOTARY_PROFILE`（设置后执行公证与装订）覆盖签名配置。输出：
 
 - `dist/PolyGate.app`
 - `dist/PolyGate-0.1.3-macos-universal.zip`
@@ -231,13 +236,14 @@ swift run -c release PolyGate
 
 ### 数据目录与便携运行
 
-- 默认数据目录：`~/.polygate/`（隐藏目录）；首次启动若只存在旧目录 `~/Library/Application Support/PolyGate/`，会自动整体迁移。`ConfigDirectoryWatcher` 以 300 ms 防抖监听目录变化；非法外部修改被拒绝并保留当前配置，损坏的 `config.json` / `agents.json` 会以 `<name>.corrupt-<timestamp>` 备份后替换为默认值或重写。
+- 默认数据目录：`~/.polygate/`（隐藏目录）；首次启动若只存在旧目录 `~/Library/Application Support/PolyGate/`，会自动整体迁移。`ConfigDirectoryWatcher` 以 300 ms 防抖监听目录变化；非法外部修改被拒绝并保留当前配置与磁盘现状。每次成功写入或加载合法配置后同目录保存 `<name>.last-good`；仅启动阶段主文件损坏且 last-good 有效时，先备份为 `<name>.corrupt-<timestamp>`、用 last-good 原子恢复主文件并继续启动；last-good 缺失/无效或 I/O、权限错误时失败关闭，不覆盖主文件，运行期间的热重载非法修改也不会自动恢复。
 - 可通过环境变量 `POLYGATE_DATA_DIR=/path/to/dir` 覆盖，用于测试、演示或隔离数据。例如：
   ```bash
   POLYGATE_DATA_DIR=/tmp/polygate-data swift run PolyGate
   ```
 - 目录权限为 `0700`，文件权限为 `0600`；`config.json` 保存 `port`、`ingressToken` 与可调限额 `limits`，`agents.json` 保存已登记的 Agent 数组（含 `approvalMode`）。配置文件通过临时文件原子替换并回读校验；调用进行中时 `config.json` 的变更会延迟处理，空闲后重建运行时并保留网关运行状态。
 - `updates/` 保存更新暂存目录、辅助安装脚本、安装日志与安装结果文件。
+- 托管运行时与插件数据位于同一目录：`runtimes/state.json`、`runtimes/bun/<version>/bun`（`0700`）、`plugins/state.json`、`plugins/<pluginID>/<version>/`（含精确版 `package.json`、`bun.lock`、禁用自动安装的 `bunfig.toml` 与 `node_modules/`）、`runtime-cache/bun/` 与 `marketplace/index.json`（已验签索引缓存）。`runtimes/.staging`、`.trash` 与对应插件临时目录在启动时清理，元数据通过 `AtomicFileStore` 原子写并回读。
 
 ### 应用更新
 
@@ -245,7 +251,7 @@ swift run -c release PolyGate
 
 - 仅使用正式稳定版，资产固定为 `PolyGate-<version>-macos-universal.zip` 与 `SHA256SUMS.txt`，资产 URL 必须为 `https://github.com/...`。
 - 下载后依次校验：zip 的 SHA-256 与 `SHA256SUMS.txt` 条目、`/usr/bin/ditto` 解压后包内 `PolyGate.app` 的 bundle id（`dev.polygate.app`）、`CFBundleShortVersionString`、`LSMinimumSystemVersion`、`lipo` 当前架构与 `codesign --verify --deep --strict`；校验过程不执行下载包中的代码。
-- 校验通过后，仅当没有进行中的调用时启动辅助脚本：等待旧进程退出（最长 60 秒），在目标 `.app` 同目录备份原应用、复制新应用并再次验签、原位替换并自动重启；失败时回滚并保留原应用，重启后设置页显示失败原因。结果记录在数据目录 `updates/install-result.txt`，成功结果由新版本读取后删除，失败结果保留以抑制同一版本的自动重试。
+- 校验通过后，仅当没有进行中的调用时启动辅助脚本：等待旧进程退出（最长 60 秒），在目标 `.app` 同目录备份原应用、复制新应用并再次验签、原位替换并自动重启；失败时回滚并保留原应用，重启后设置页显示失败原因。新应用启动完成后写入 `updates/startup-confirmed.txt`（内容 `<version>\n`，权限 `0600`），辅助脚本最长等待 60 秒确认后才标记成功并清理旧应用备份；未确认、新进程提前退出或 3 秒内未观察到进程会写入 `startup-failed` / `launch-failed`，回滚并重启旧应用。结果记录在数据目录 `updates/install-result.txt`，成功结果由新版本读取后删除，失败结果保留以抑制同一版本的自动重试。
 - 更新包保留数据目录（包括 `POLYGATE_DATA_DIR` 覆盖值）。应用必须位于当前用户可写目录（如 `/Applications` 或 `~/Applications`），且不能是开发构建；只读位置或开发构建会禁用自动更新并显示原因，不会请求管理员权限或提权安装。
 - 设置页「检查更新」会立即执行同一流程，无论自动更新开关是否开启，发现新版本都会下载、校验、安装并重启；自动检查发现安装失败过的同一版本会跳过，手动检查会清除失败标记后重试。
 - 当前 `v0.1.2` 起内置自动更新器；`v0.1.1` 及更早版本不包含更新器，需先通过 `.pkg`/`.zip` 手动安装一次带更新器的版本（例如 `v0.1.2`），之后才能自动更新。更新完整性依赖 HTTPS、Release 同源 `SHA256SUMS.txt` 与本地签名校验，不引入 Sparkle 与 Apple Developer ID；发布者身份依赖 GitHub 仓库权限与 TLS。
@@ -301,6 +307,7 @@ swift run -c release PolyGate
   - `ingressToken`：外部 MCP 客户端访问 PolyGate 的静态入口凭证，保存在本机 `config.json`，界面默认掩码显示。
   - 短期调用 Token：每次会话创建时由 `TokenVault` 铸造（32 字节随机值，base64url 编码），绑定 `CallerContext(source: .agent, parentInvocationID, depth)`，注入 ACP 会话的 MCP `headers.Authorization`，在调用终态撤销；审计记录可见于设置页。
 - **审批模式**：Agent 默认 `manual`（支持的 Agent 在 prompt 前切换到手动审批模式）；用户可在 Agent 配置（`agents.json` 的 `approvalMode`）或单次调用（`approval_mode` / 调用面板）中显式选择 `agent-default` 或 `mode:<id>`。无论何种模式，`session/request_permission` 都不会被自动允许；超时和取消都会取消调用并把结果回传 `cancelled`。
+- **托管运行时与插件供应链**：托管 Bun 的信任锚为应用内固定 plan（版本、每架构资产 URL、SHA-256 与大小），资产只允许 `https://github.com/...`；持久化在状态文件或安装标记中的运行时计划不构成信任锚，仅当与内置固定计划完全一致时复用，否则回退内置固定计划；下载（支持断点续传与重试）、校验、解压、架构或离线自检任一步失败都会删除暂存并失败关闭；运行时更新只接受已过 48 小时冷静期的 GitHub 正式 Release，并保留上一版本用于回退或损坏自动回退，更新检查失败附带结构化诊断。插件只接受已验签市场索引（受信任公钥来自 Info.plist，缺失即失败关闭）或内置清单中的 npm 精确版本，安装前检查发布冷静期、弃用标记与 npm advisories，安装时禁用依赖生命周期脚本并校验安装版本与锁文件，入口必须是插件根目录内的普通文件；运行时与插件的安装/更新/卸载只能由显式用户操作触发，状态提交与卸载在独占变更许可下进行，存在活动调用时最多等待 60 秒排空，超时仍占用则拒绝且不无限排队；不存在宿主 `bun` / `node` / `npx` 回退路径。启动对账会清理过期的依赖缓存与续传缓存。
 - **资源限额**（`GatewayLimits` 默认值；前 6 项可在设置页「可调限额」直接修改并写入 `config.json` 的 `limits`，保存后重建运行时生效；其余内部限额固定）：
 
 | 配置项 | 默认值 | 含义 |
@@ -319,6 +326,7 @@ swift run -c release PolyGate
 ### 已知限制
 
 - 仅提供 macOS 桌面应用与 SwiftPM 工程；不提供 Windows / Linux 版本。
+- 插件市场当前只收录经 Bun 1.5.0 实际验证的 npm ACP 包；依赖原生模块、安装期脚本或宿主 CLI 的条目保留原有探测/安装路径。内置清单与远端签名索引的发布托管、签名私钥由仓库外发布配置管理；受信任公钥通过 `Support/Info.plist` 的 `PolyGateMarketplaceTrustedKeys` 注入，缺失时远端市场失败关闭。
 - 网关为明文 HTTP 且仅监听回环地址，不适用于跨主机访问。
 - 策略标记为不支持的 ACP Agent 在 `manual` 下不会被强制切换手动审批模式，其权限行为取决于 Agent 自身实现；选择 `agent-default` 时所有 Agent 都不切换，权限行为完全由 Agent 自身默认配置决定。选择 `mode:<id>` 时模式 id 必须由目标会话公布，否则调用在 prompt 前以 `PERMISSION_MODE_UNAVAILABLE` 失败；受手动审批策略保护的 Agent 通过 MCP 覆盖时仍受策略表约束。
 - Release 提供的 `.pkg` 与 `.app` 使用 ad-hoc 签名，未进行 Apple Developer ID 签名与公证；如遇 Gatekeeper 提示，需右键「打开」、在「隐私与安全性」中允许，或移除隔离属性。
@@ -434,9 +442,9 @@ PolyGate/
 
 - **`config.json`**：`{ "port": 7432, "ingressToken": "<随机 token>", "limits": { "maxConcurrent": 16, "maxDepth": 4, "invocationTimeoutSeconds": 300, "permissionTimeoutSeconds": 120, "maxPromptBytes": 64000, "maxOutputCharacters": 32000 } }`。端口范围 `1024...65535`，`ingressToken` 非空；`limits` 缺失时回退默认值，并在设置页「可调限额」中直接修改保存。
 - **`agents.json`**：`AgentConfig` 数组，每项含 `id`（UUID，创建后不可变）、`name`、`command`、`arguments`、`environment`、`enabled`、`icon`、`libraryId`、`approvalMode`（`manual` 默认 / `agent-default` / `mode:<id>`；非法值解码回退 `manual`，受策略保护的 Agent 通过 MCP 覆盖受策略表约束）。
-- 数据目录可通过 `POLYGATE_DATA_DIR` 覆盖；写入采用临时文件 + 原子替换，并回读校验；`ConfigDirectoryWatcher` 300 ms 防抖校验并热加载外部修改，非法内容会被拒绝并保留当前配置，损坏文件先以 `<name>.corrupt-<timestamp>` 备份再替换为默认值（`agents.json` 同样备份后重写）；调用进行中时 `config.json` 变更延迟应用，随后重建运行时并保留网关运行状态。
-- 联网资源库目录快照包含 23 项：10 个 ACP Agent、8 个 MCP Server、5 篇文档；Agent 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），详见 `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`。
-- **`updates/`**：`staging/v<version>/` 暂存下载包与解压应用，`install-helper-<UUID>.sh`、`install.log` 与 `install-result.txt` 由辅助安装脚本创建；`install-result.txt` 记录上次安装的 `success`/`failure` 结果，成功由新版本读取后删除，失败保留以抑制同一版本的自动重试。
+- 数据目录可通过 `POLYGATE_DATA_DIR` 覆盖；写入采用临时文件 + 原子替换，并回读校验；每次成功写入或加载合法内容后同目录保存 `<name>.last-good`（0600）。`ConfigDirectoryWatcher` 300 ms 防抖校验并热加载外部修改，非法内容会被拒绝并保留当前配置与磁盘现状，不自动恢复；仅进程启动阶段遇到损坏的 `config.json`/`agents.json` 且 last-good 有效时，才会将损坏文件备份为 `<name>.corrupt-<timestamp>`、用 last-good 原子恢复主文件并继续启动。last-good 缺失/无效或 I/O/权限错误仍显示致命横幅、不覆盖原文件。调用进行中时 `config.json` 变更延迟应用，随后重建运行时并保留网关运行状态。
+- 联网资源库目录快照包含 31 项：18 个 ACP Agent、8 个 MCP Server、5 篇文档；Agent 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），详见 `Sources/PolyGateUI/Resources/AgentIcons/ATTRIBUTION.txt`。
+- **`updates/`**：`staging/v<version>/` 暂存下载包与解压应用，`install-helper-<UUID>.sh`、`install.log`、`install-result.txt` 与 `startup-confirmed.txt` 由辅助安装脚本创建；新应用启动并完成初始化后写入 `startup-confirmed.txt`（内容 `<version>\n`，权限 0600），脚本最长等待 60 秒确认后才判定成功并清理旧应用备份；未确认、新进程提前退出或 30 秒内从未观察到进程时，脚本终止本次启动的新进程、恢复并重新启动旧应用，分别写回 `startup-failed` 或 `launch-failed`。`install-result.txt` 记录上次安装结果，成功由新版本读取后删除；失败保留以抑制同一版本的自动重试，手动检查更新会清除失败标记后重试。
 
 ## 测试
 
@@ -447,6 +455,7 @@ PolyGate/
 swift test
 
 # 关键子集
+swift test --filter SensitiveTextTests
 swift test --filter GatewayErrorTests
 swift test --filter ACPModeConfigurationTests
 swift test --filter PermissionModeTests
@@ -458,6 +467,7 @@ swift test --filter ACPSubagentTransportTests
 swift test --filter SubagentSessionTests
 swift test --filter SubagentPresentationTests
 swift test --filter AppVersionTests
+swift test --filter UpdateStartupConfirmationTests
 swift test --filter UpdateControllerTests
 swift test --filter GitHubReleaseClientTests
 swift test --filter UpdatePackageVerifierTests

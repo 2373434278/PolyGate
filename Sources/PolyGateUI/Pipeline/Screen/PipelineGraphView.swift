@@ -22,6 +22,7 @@ struct PipelineGraphView: View {
         } else {
             let pipModel = model.topologyPipModel()
             let graph = model.topologyGraph()
+            let lookup = GraphLookup(pipModel: pipModel, graph: graph)
             graphCanvas {
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -29,8 +30,7 @@ struct PipelineGraphView: View {
                             GraphChainRow(
                                 model: model,
                                 chain: chain,
-                                pipModel: pipModel,
-                                graph: graph
+                                lookup: lookup
                             )
                         }
                     }
@@ -98,12 +98,24 @@ private struct GraphChain: Identifiable {
     var id: String { rootID }
 }
 
+/// 单次渲染共享的 id 索引：把行内对 pip 条目、调用方与图 Agent 的线性扫描降为 O(1) 查表。
+private struct GraphLookup {
+    let pipItems: [String: TopologyPipModel.Item]
+    let pipCallers: [String: TopologyPipModel.Caller]
+    let graphAgents: [String: TopologyGraph.Agent]
+
+    init(pipModel: TopologyPipModel, graph: TopologyGraph) {
+        pipItems = Dictionary(pipModel.items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        pipCallers = Dictionary(pipModel.callers.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        graphAgents = Dictionary(graph.agents.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+    }
+}
+
 /// 单条链路行：调用者节点、网关节点与每个目标节点之间由流动连线连接。
 private struct GraphChainRow: View {
     @Bindable var model: AppModel
     let chain: GraphChain
-    let pipModel: TopologyPipModel
-    let graph: TopologyGraph
+    let lookup: GraphLookup
     @State private var hovering = false
 
     private var isSelectedRow: Bool {
@@ -124,7 +136,7 @@ private struct GraphChainRow: View {
 
     private var caller: GraphCallerInfo {
         let root = rootRow
-        let item: TopologyPipModel.Item? = pipModel.items.first { $0.id == root.snapshot.id }
+        let item: TopologyPipModel.Item? = lookup.pipItems[root.snapshot.id]
         let fallbackKey: String
         if let agentID = root.snapshot.callerAgentID {
             fallbackKey = "agent:\(agentID)"
@@ -132,7 +144,7 @@ private struct GraphChainRow: View {
             fallbackKey = "external"
         }
         let callerKey: String = item?.callerKey ?? fallbackKey
-        let pipCaller: TopologyPipModel.Caller? = pipModel.callers.first { $0.id == callerKey }
+        let pipCaller: TopologyPipModel.Caller? = lookup.pipCallers[callerKey]
         let isAgent: Bool = pipCaller?.isAgent ?? (root.snapshot.callerAgentID != nil)
         let fallbackName: String = model.callerName(for: root.snapshot)
         let name: String = item?.callerName ?? fallbackName
@@ -142,7 +154,7 @@ private struct GraphChainRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
-            GraphCallerNode(info: caller, pipCaller: pipModel.callers.first { $0.id == caller.id })
+            GraphCallerNode(info: caller, pipCaller: lookup.pipCallers[caller.id])
             PipeLinkView(live: isLive)
             GraphGatewayNode(port: model.displayPort, isLive: isLive)
             ForEach(chain.rows) { row in
@@ -150,8 +162,8 @@ private struct GraphChainRow: View {
                 GraphTargetNode(
                     model: model,
                     row: row,
-                    pipItem: pipModel.items.first { $0.id == row.snapshot.id },
-                    graphAgent: graph.agents.first { $0.id == row.snapshot.targetAgentID }
+                    pipItem: lookup.pipItems[row.snapshot.id],
+                    graphAgent: lookup.graphAgents[row.snapshot.targetAgentID]
                 )
             }
         }
@@ -202,7 +214,7 @@ private struct GraphCallerNode: View {
                 .foregroundStyle(PGTheme.ink)
                 .lineLimit(1)
             Text(info.isAgent
-                ? "\(PGI18n.t("agent_caller"))\(pipCaller.map { " · \($0.count)" } ?? "")"
+                ? (pipCaller.map { PGI18n.t("Agent 调用方 · \($0.count)") } ?? PGI18n.t("agent_caller"))
                 : PGI18n.t("external_mcp_client"))
                 .font(.system(size: 11))
                 .foregroundStyle(PGTheme.muted)
@@ -359,7 +371,7 @@ private struct GraphTargetNode: View {
             return PGI18n.t("waiting_for_approval")
         case .failed:
             if let error = snapshot.error {
-                return "\(error.code.rawValue): \(PGI18n.t(error.message))"
+                return "\(error.code.rawValue): \(SensitiveText.singleLineRedacted(PGI18n.t(error.message)))"
             }
             return PGI18n.t("failed")
         case .cancelled:
@@ -390,8 +402,10 @@ private struct GraphTargetNode: View {
     }
 
     private var contextUsage: (percent: Int, caption: String)? {
-        guard let usage = model.contextUsage(for: snapshot.id), usage.size > 0 else { return nil }
-        let percent = Int((usage.fraction * 100).rounded())
+        guard let usage = model.contextUsage(for: snapshot.id), let fraction = usage.fraction else {
+            return nil
+        }
+        let percent = Int((fraction * 100).rounded())
         return (percent, PGI18n.t("上下文 \(percent)% · 剩余 \(max(0, 100 - percent))%"))
     }
 }

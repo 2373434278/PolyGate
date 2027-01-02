@@ -2,19 +2,54 @@ import Foundation
 
 /// 发起调用弹窗的预检步骤结果。
 public struct PrecheckStep: Codable, Sendable, Equatable, Identifiable {
+    /// 预检步骤状态：尚未执行、已通过或失败（携带错误码）。
+    public enum Status: Sendable, Equatable {
+        /// 尚未执行。
+        case pending
+        /// 已通过。
+        case passed
+        /// 失败，关联网关错误码。
+        case failed(GatewayErrorCode)
+    }
+
     /// 步骤稳定标识（如 targetValidation/recursionGuard/concurrencyGate）。
     public var key: String
     /// 步骤展示标题。
     public var title: String
     /// 步骤展示副标题。
     public var subtitle: String
-    /// 本步骤是否通过；尚未执行的步骤为 false 且 `code` 为 nil。设为 true 会清空 `code`。
+    /// 显式状态，保证 `passed` 与 `code` 始终一致、不出现顺序相关的互相覆盖。
+    public var status: Status
+    /// 本步骤是否通过；尚未执行的步骤与失败步骤为 false。设为 true 仅在当前不是失败状态时生效，
+    /// 失败步骤不能被静默改写为通过；设为 false 在失败状态保留原错误码。
     public var passed: Bool {
-        didSet { if passed { code = nil } }
+        get { status == .passed }
+        set {
+            switch (newValue, status) {
+            case (true, .failed):
+                return
+            case (true, _):
+                status = .passed
+            case (false, .failed):
+                return
+            case (false, _):
+                status = .pending
+            }
+        }
     }
-    /// 失败时对应的网关错误码；通过或尚未执行时为 nil。设为非 nil 会令 `passed` 为 false。
+    /// 失败时对应的网关错误码；通过或尚未执行时为 nil。设为非 nil 进入失败状态，设为 nil 清除失败状态。
     public var code: GatewayErrorCode? {
-        didSet { if code != nil { passed = false } }
+        get {
+            if case .failed(let code) = status { return code }
+            return nil
+        }
+        set {
+            if let newValue {
+                status = .failed(newValue)
+            } else if case .failed = status {
+                status = .pending
+            }
+        }
     }
     /// 失败详情或补充说明；默认为空串。
     public var detail: String
@@ -22,7 +57,7 @@ public struct PrecheckStep: Codable, Sendable, Equatable, Identifiable {
     /// `Identifiable` id，等于 `key`。
     public var id: String { key }
 
-    /// 创建预检步骤；默认通过步骤不带错误码。
+    /// 创建预检步骤；`passed` 为 true 时归一化为通过（忽略 `code`），否则有 `code` 为失败、无 `code` 为未执行。
     public init(
         key: String,
         title: String,
@@ -34,8 +69,13 @@ public struct PrecheckStep: Codable, Sendable, Equatable, Identifiable {
         self.key = key
         self.title = title
         self.subtitle = subtitle
-        self.passed = passed
-        self.code = passed ? nil : code
+        if passed {
+            self.status = .passed
+        } else if let code {
+            self.status = .failed(code)
+        } else {
+            self.status = .pending
+        }
         self.detail = detail
     }
 
@@ -43,17 +83,37 @@ public struct PrecheckStep: Codable, Sendable, Equatable, Identifiable {
         case key, title, subtitle, passed, code, detail
     }
 
-    /// 反序列化预检步骤：同样归一化 `passed`/`code`，拒绝通过步骤携带错误码。
+    /// 反序列化预检步骤：保持 JSON 形状 `{passed, code}`；拒绝通过步骤携带错误码（抛 `DecodingError.dataCorrupted`）。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let passed = try container.decode(Bool.self, forKey: .passed)
+        let code = try container.decodeIfPresent(GatewayErrorCode.self, forKey: .code)
+        if passed, code != nil {
+            throw DecodingError.dataCorruptedError(
+                forKey: .code,
+                in: container,
+                debugDescription: "通过步骤不得携带错误码"
+            )
+        }
         self.init(
             key: try container.decode(String.self, forKey: .key),
             title: try container.decode(String.self, forKey: .title),
             subtitle: try container.decode(String.self, forKey: .subtitle),
-            passed: try container.decode(Bool.self, forKey: .passed),
-            code: try container.decodeIfPresent(GatewayErrorCode.self, forKey: .code),
+            passed: passed,
+            code: code,
             detail: try container.decodeIfPresent(String.self, forKey: .detail) ?? ""
         )
+    }
+
+    /// 编码为 `{key, title, subtitle, passed, code, detail}`，与旧版字段形状兼容。
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(key, forKey: .key)
+        try container.encode(title, forKey: .title)
+        try container.encode(subtitle, forKey: .subtitle)
+        try container.encode(passed, forKey: .passed)
+        try container.encodeIfPresent(code, forKey: .code)
+        try container.encode(detail, forKey: .detail)
     }
 }
 

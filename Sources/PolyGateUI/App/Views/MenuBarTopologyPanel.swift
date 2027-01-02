@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// macOS 系统菜单栏面板：承载调用拓扑小窗，展示缩略拓扑、调用列表与完整拓扑入口。
+/// macOS 系统菜单栏面板：承载实时调用拓扑小窗，展示实时缩略拓扑、实时调用列表与完整拓扑入口。
 public struct MenuBarTopologyPanel: View {
     /// 面板固定宽度（点）；菜单栏控制器按同一宽度定位面板。
     public static let panelWidth: CGFloat = TopologyPipPopover.width
@@ -24,7 +24,8 @@ public struct MenuBarTopologyPanel: View {
 
     public var body: some View {
         TopologyPipPopover(
-            pipModel: model.topologyPipModel(),
+            model: model.topologyPipModel(activeOnly: true),
+            hasAnyCalls: !model.rows.isEmpty,
             isOff: !model.isGatewayRunning,
             selectedInvocationID: model.selectedInvocationID,
             onSelectInvocation: { invocationID in

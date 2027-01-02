@@ -12,10 +12,7 @@ extension ACPAgentSession {
         protocolFrameHandler = handler
     }
 
-    /// 执行 ACP v1 `initialize` 握手，声明 PolyGate 客户端信息并协商协议版本。
-    /// - Returns: 协议版本为 1 且包含是否支持 HTTP MCP 的 `AgentCapabilities`。
-    /// - Throws: 响应非对象、缺少 `protocolVersion` 或版本不为 1 时抛出 `.protocolError`；
-    ///   同时会把观察到的 Agent 信息合并进 `observedInfo` 并发出 `.observed` 事件。
+    /// ACP v1 `initialize` 请求参数。
     /// 显式声明 v1 与 subagents opt-in；不声明 fs/terminal，也不使用会补默认 `terminal:false` 的 SDK 类型。
     static let initializeParams: JsonValue = .object([
         "protocolVersion": .int(1),
@@ -28,6 +25,10 @@ extension ACPAgentSession {
         ])
     ])
 
+    /// 执行 ACP v1 `initialize` 握手，声明 PolyGate 客户端信息并协商协议版本。
+    /// - Returns: 协议版本为 1 且包含是否支持 HTTP MCP 的 `AgentCapabilities`。
+    /// - Throws: 响应非对象、缺少 `protocolVersion` 或版本不为 1 时抛出 `.protocolError`；
+    ///   同时会把观察到的 Agent 信息合并进 `observedInfo` 并发出 `.observed` 事件。
     public func initialize() async throws -> PolyGateDomain.AgentCapabilities {
         let result = try await requestResult(method: "initialize", params: Self.initializeParams)
         guard let dict = result.objectValue else {
@@ -67,7 +68,7 @@ extension ACPAgentSession {
     /// - Returns: 非空的 ACP `sessionId`。
     /// - Throws: 响应缺少或为空 `sessionId` 时抛出 `.protocolError`；成功后解析 modes/模型配置并发布 `.observed`。
     public func newSession(cwd: String, mcpServers: [MCPServerConfig]) async throws -> String {
-        let serverValues: [JsonValue] = mcpServers.map { server in
+        let serverValues: [JsonValue] = try mcpServers.map { server in
             let sortedHeaders = server.headers.sorted { $0.key < $1.key }
             if server.type == "http" {
                 let httpServer = McpServer.http(HttpMcpServer(
@@ -75,7 +76,7 @@ extension ACPAgentSession {
                     url: server.url,
                     headers: sortedHeaders.map { HttpHeader(name: $0.key, value: $0.value) }
                 ))
-                return ACPWireCodec.jsonValue(httpServer)
+                return try ACPWireCodec.jsonValue(httpServer)
             }
             // 非 http 类型保持既有域契约允许的原始对象编码。
             return .object([
@@ -100,9 +101,20 @@ extension ACPAgentSession {
               !sessionID.isEmpty else {
             throw protocolFailureNow("session/new 响应缺少 sessionId")
         }
-        currentSessionID = sessionID
+        // 新会话开始时清空会话级配置并保留 initialize 学到的 Agent 级能力，避免复用旧会话的模式/模型快照。
+        modeConfiguration = nil
+        modelConfigID = "model"
+        observedInfo = AgentObservedInfo(
+            supportsHTTPMCP: observedInfo?.supportsHTTPMCP,
+            promptImage: observedInfo?.promptImage,
+            embeddedContext: observedInfo?.embeddedContext,
+            loadSession: observedInfo?.loadSession,
+            protocolVersion: observedInfo?.protocolVersion,
+            agentName: observedInfo?.agentName,
+            agentVersion: observedInfo?.agentVersion
+        )
         subagentOwnership.setRootSessionID(sessionID)
-        let dict = ACPWireCodec.foundationObject(from: result) as? [String: Any] ?? [:]
+        let dict = (try? ACPWireCodec.foundationObject(from: result)) as? [String: Any] ?? [:]
         let modesDict = dict["modes"] as? [String: Any]
         let modeObserved: AgentObservedInfo?
         if ACPModeConfigurationParser.allowsModeConfigurationParsing(policy: permissionModePolicy),
@@ -125,7 +137,8 @@ extension ACPAgentSession {
             modelOptions: modelInfo?.info.modelOptions
         )
         if let modeObserved {
-            observed = observed.merging(modeObserved)
+            // `merging` 只接受 `updatedAt` 不早于接收者的入参，必须把较晚构造的模型段合并进较早构造的模式段。
+            observed = modeObserved.merging(observed)
         }
         let merged = (observedInfo ?? AgentObservedInfo()).merging(observed)
         observedInfo = merged
@@ -142,12 +155,12 @@ extension ACPAgentSession {
         )
         let result = try await requestResult(
             method: "session/set_config_option",
-            params: ACPWireCodec.jsonValue(request),
+            params: try ACPWireCodec.jsonValue(request),
             rpcErrorCode: .modelUnavailable
         )
         let expectedModelID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let dict = result.objectValue.flatMap {
-            ACPWireCodec.foundationObject(from: .object($0)) as? [String: Any]
+            (try? ACPWireCodec.foundationObject(from: .object($0))) as? [String: Any]
         }
         guard let dict,
               let modelInfo = ACPModeConfigurationParser.parseModelConfig(dict) else {
@@ -173,8 +186,11 @@ extension ACPAgentSession {
     /// 写回模式配置并生成观测信息；传入配置缺少当前模式时沿用已知值，避免被清空。
     func applyModeConfiguration(_ configuration: ACPModeConfiguration) -> AgentObservedInfo {
         var effective = configuration
-        if effective.currentModeID == nil {
-            effective.currentModeID = modeConfiguration?.currentModeID
+        if effective.currentModeID == nil, let retained = modeConfiguration?.currentModeID {
+            // 仅当新配置仍包含该模式（或本次未上报选项列表）时才沿用，避免发布不属于当前选项集的当前模式。
+            if effective.options.isEmpty || effective.options.contains(where: { $0.id == retained }) {
+                effective.currentModeID = retained
+            }
         }
         modeConfiguration = effective
         let options = effective.options.map { ApprovalModeOption(id: $0.id, name: $0.name) }
@@ -256,14 +272,14 @@ extension ACPAgentSession {
         let params: JsonValue
         if let configID = configuration.configID, !configID.isEmpty {
             method = "session/set_config_option"
-            params = ACPWireCodec.jsonValue(SetSessionConfigOptionRequest(
+            params = try ACPWireCodec.jsonValue(SetSessionConfigOptionRequest(
                 sessionId: SessionId(value: sessionID),
                 configId: SessionConfigId(value: configID),
                 value: .string(selected.id)
             ))
         } else {
             method = "session/set_mode"
-            params = ACPWireCodec.jsonValue(SetSessionModeRequest(
+            params = try ACPWireCodec.jsonValue(SetSessionModeRequest(
                 sessionId: SessionId(value: sessionID),
                 modeId: SessionModeId(value: selected.id)
             ))
@@ -275,7 +291,7 @@ extension ACPAgentSession {
         )
         let expectedConfigID = configuration.configID ?? policy?.configID
         let responseConfig = try ACPModeConfigurationParser.validateModeSwitchResponse(
-            result: ACPWireCodec.foundationObject(from: result),
+            result: try ACPWireCodec.foundationObject(from: result),
             method: method,
             expectedConfigID: expectedConfigID,
             expectedModeID: selected.id
@@ -316,7 +332,7 @@ extension ACPAgentSession {
         )
         let result = try await requestResult(
             method: "session/prompt",
-            params: ACPWireCodec.jsonValue(request)
+            params: try ACPWireCodec.jsonValue(request)
         )
         guard let stopReason = result.objectValue?["stopReason"]?.stringValue else {
             throw protocolFailureNow("session/prompt 响应缺少 stopReason")
@@ -341,11 +357,15 @@ extension ACPAgentSession {
             outcome = .cancelled
         }
         let response = RequestPermissionResponse(outcome: outcome)
-        let frame = ACPWireCodec.encodeResponse(
-            id: originalID,
-            result: ACPWireCodec.jsonValue(response)
-        )
-        _ = thenWriteFrameLocked(frame)
+        do {
+            let frame = try ACPWireCodec.encodeResponse(
+                id: originalID,
+                result: try ACPWireCodec.jsonValue(response)
+            )
+            _ = thenWriteFrameLocked(frame)
+        } catch {
+            protocolViolation("无法编码权限响应：\(SensitiveText.errorDescription(error))")
+        }
     }
 
     /// 标记调用已取消，并尽力发送 `session/cancel` 通知。
@@ -363,10 +383,15 @@ extension ACPAgentSession {
     }
 
     private func sendCancelNotificationLocked(sessionID: String) -> Bool {
-        let params = ACPWireCodec.jsonValue(
-            CancelNotification(sessionId: SessionId(value: sessionID))
-        )
-        let frame = ACPWireCodec.encodeNotification(method: "session/cancel", params: params)
-        return thenWriteFrameLocked(frame)
+        do {
+            let params = try ACPWireCodec.jsonValue(
+                CancelNotification(sessionId: SessionId(value: sessionID))
+            )
+            let frame = try ACPWireCodec.encodeNotification(method: "session/cancel", params: params)
+            return thenWriteFrameLocked(frame)
+        } catch {
+            protocolViolation("无法编码 session/cancel 通知：\(SensitiveText.errorDescription(error))")
+            return false
+        }
     }
 }

@@ -1,3 +1,4 @@
+import Observation
 import PolyGateDomain
 import SwiftUI
 
@@ -14,8 +15,8 @@ struct ProtocolPane: View {
     @State private var filter: ProtocolFilter = .all
     /// 搜索关键字，忽略大小写匹配摘要与 payload。
     @State private var query: String = ""
-    /// 按帧 id 缓存小写检索串，避免每次按键或渲染重复拼接并小写化全部 payload。
-    @State private var searchCache = ProtocolFrameSearchCache()
+    /// 按帧 id 缓存小写检索串；索引在渲染之外更新，避免在 body 中修改状态。
+    @State private var searchIndex = ProtocolFrameSearchIndex()
 
     /// 协议帧通道过滤维度。
     private enum ProtocolFilter: String, CaseIterable, Identifiable {
@@ -32,13 +33,28 @@ struct ProtocolPane: View {
         var title: String { self == .all ? PGI18n.t("all") : self.rawValue.uppercased() }
     }
 
-    /// 按当前通道过滤与关键词筛选协议帧。
+    /// 当前帧用于忽略大小写检索的拼接文本。
+    private static func searchText(for frame: ProtocolFrame) -> String {
+        (frame.summary + " " + frame.payload).lowercased()
+    }
+
+    /// 检索索引任务标识：仅在关键词激活或帧集合变化时重建索引，避免空查询时为每帧小写化 payload。
+    private static func indexTaskID(query: String, frames: [ProtocolFrame]) -> String {
+        let queryActive = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "0" : "1"
+        return "\(queryActive)|\(frames.count)|\(frames.first?.id ?? "")|\(frames.last?.id ?? "")"
+    }
+
+    /// 按当前通道过滤与关键词筛选协议帧；命中索引时复用缓存检索串，未命中时仅即时计算不写回状态。
     private func filteredFrames(from all: [ProtocolFrame]) -> [ProtocolFrame] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let index = searchIndex
         return all.filter { frame in
             if filter == .mcp && frame.channel != .mcp { return false }
             if filter == .acp && frame.channel != .acp { return false }
-            if !q.isEmpty, !searchCache.haystack(for: frame).contains(q) { return false }
+            if !q.isEmpty {
+                let haystack = index.cachedHaystack(for: frame.id) ?? Self.searchText(for: frame)
+                if !haystack.contains(q) { return false }
+            }
             return true
         }
     }
@@ -87,6 +103,10 @@ struct ProtocolPane: View {
                     .padding(11)
                 }
             }
+        }
+        .task(id: Self.indexTaskID(query: query, frames: allFrames)) {
+            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            searchIndex.update(frames: allFrames)
         }
     }
 }
@@ -168,23 +188,24 @@ private struct ProtocolFrameCard: View {
 
 }
 
-/// 协议帧检索串缓存：帧 id 唯一且捕获后不再修改，按 id 复用已小写化的摘要与 payload。
-private final class ProtocolFrameSearchCache {
+/// 协议帧检索串索引：帧 id 唯一且捕获后不再修改；索引由视图在 `.task` 中同步到当前帧集合，
+/// 容量随当前帧集合（受 `PipelineProjection.protocolFrameLimit` 约束）变化并裁剪已移除帧，避免固定小容量反复淘汰。
+@MainActor
+@Observable
+private final class ProtocolFrameSearchIndex {
     private var haystacks: [String: String] = [:]
-    private var order: [String] = []
 
-    /// 返回该帧用于忽略大小写搜索的拼接文本。
-    func haystack(for frame: ProtocolFrame) -> String {
-        if let cached = haystacks[frame.id] {
-            return cached
+    /// 返回已缓存的检索串；未命中时返回 nil，由渲染路径即时计算而不写回。
+    func cachedHaystack(for frameID: String) -> String? {
+        haystacks[frameID]
+    }
+
+    /// 在渲染之外同步索引：仅小写化新帧，并裁剪已不在当前帧集合中的旧帧。
+    func update(frames: [ProtocolFrame]) {
+        let ids = Set(frames.map(\.id))
+        haystacks = haystacks.filter { ids.contains($0.key) }
+        for frame in frames where haystacks[frame.id] == nil {
+            haystacks[frame.id] = (frame.summary + " " + frame.payload).lowercased()
         }
-        let value = (frame.summary + " " + frame.payload).lowercased()
-        haystacks[frame.id] = value
-        order.append(frame.id)
-        if order.count > 256 {
-            let oldest = order.removeFirst()
-            haystacks.removeValue(forKey: oldest)
-        }
-        return value
     }
 }

@@ -4,6 +4,8 @@ import Foundation
 public enum SidebarPage: String, CaseIterable, Identifiable, Sendable {
     /// 实时管道页（调用拓扑与检查器）。
     case pipeline
+    /// 调用历史页（本地持久化记录与累计使用统计）。
+    case history
     /// 联网资源库页（Agent / MCP / 文档目录）。
     case library
     /// Agent 管理页。
@@ -18,6 +20,7 @@ public enum SidebarPage: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .pipeline: return PGI18n.t("live_pipeline")
+        case .history: return PGI18n.t("call_history")
         case .library: return PGI18n.t("resource_library")
         case .agents: return PGI18n.t("agents")
         case .settings: return PGI18n.t("settings")
@@ -28,6 +31,7 @@ public enum SidebarPage: String, CaseIterable, Identifiable, Sendable {
     public var systemImage: String {
         switch self {
         case .pipeline: return "waveform.path.ecg"
+        case .history: return "clock.arrow.circlepath"
         case .library: return "globe"
         case .agents: return "cpu"
         case .settings: return "gearshape"

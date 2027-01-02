@@ -29,14 +29,14 @@ public enum LibraryKind: String, Codable, Sendable {
 
 /// 资源分类筛选（对应原型 `CAT_ORDER` / `CAT_META`）。
 public enum LibraryCategory: String, CaseIterable, Sendable, Identifiable {
-    /// 筛选分类：`all` 全部、`acp` 智能体、`mcp` 服务、`doc` 官方文档、`installed` 已接入；声明顺序与 `displayOrder` 一致。
-    case all, acp, mcp, doc, installed
+    /// 筛选分类：`all` 全部、`acp` 智能体、`mcp` 服务、`plugins` 插件市场、`doc` 官方文档、`installed` 已接入。
+    case all, acp, mcp, plugins, doc, installed
 
     /// 分类的稳定标识（即 `rawValue`），用于 SwiftUI 列表身份。
     public var id: String { rawValue }
 
-    /// 原型筛选条的顺序：全部 → ACP → MCP → 文档 → 已接入（与 `CaseIterable.allCases` 一致）。
-    public static let displayOrder: [LibraryCategory] = [.all, .acp, .mcp, .doc, .installed]
+    /// 原型筛选条的顺序：全部 → ACP → MCP → 插件市场 → 文档 → 已接入（与 `allCases` 声明顺序一致）。
+    public static let displayOrder: [LibraryCategory] = allCases
 
     /// 界面筛选条文案，随当前界面语言变化。
     public var label: String {
@@ -45,6 +45,7 @@ public enum LibraryCategory: String, CaseIterable, Sendable, Identifiable {
         case .installed: return PGI18n.t("已接入")
         case .acp: return PGI18n.t("ACP 智能体")
         case .mcp: return PGI18n.t("MCP 服务")
+        case .plugins: return PGI18n.t("plugin_market")
         case .doc: return PGI18n.t("官方文档")
         }
     }
@@ -62,14 +63,17 @@ public struct LibraryCounts: Equatable, Sendable {
     public var doc: Int
     /// 已接入条目数（按 `LibraryStore.isInstalled` 口径统计）。
     public var installed: Int
+    /// 插件市场可用插件数（内置清单 + 已验签市场索引）。
+    public var plugins: Int
 
     /// 创建分类计数快照；未指定的分类默认为 0。
-    public init(total: Int = 0, acp: Int = 0, mcp: Int = 0, doc: Int = 0, installed: Int = 0) {
+    public init(total: Int = 0, acp: Int = 0, mcp: Int = 0, doc: Int = 0, installed: Int = 0, plugins: Int = 0) {
         self.total = total
         self.acp = acp
         self.mcp = mcp
         self.doc = doc
         self.installed = installed
+        self.plugins = plugins
     }
 
     /// 按筛选分类读取对应计数；`all` 返回 `total`，`installed` 返回 `installed`。
@@ -79,6 +83,7 @@ public struct LibraryCounts: Equatable, Sendable {
         case .installed: return installed
         case .acp: return acp
         case .mcp: return mcp
+        case .plugins: return plugins
         case .doc: return doc
         }
     }
@@ -86,8 +91,8 @@ public struct LibraryCounts: Equatable, Sendable {
 
 /// 详情页「来源与链接」中的一行。
 public struct LibraryLink: Identifiable, Sendable, Equatable {
-    /// 链接身份：由标签与 URL 组合而成，同一列表内标签不重复时即使 URL 相同也不会冲突。
-    public var id: String { "\(label)|\(url)" }
+    /// 链接身份：URL（`links` 已按 URL 去重，同一 URL 不会重复出现）。
+    public var id: String { url }
     /// 链接显示名称（例如“上游仓库”“官方网站”）。
     public var label: String
     /// 链接副标题，通常为去掉协议头与末尾斜杠的 URL。

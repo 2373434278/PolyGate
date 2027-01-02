@@ -59,7 +59,7 @@ final class SystemAgentProbeTests: XCTestCase {
             searchPaths: [loginDir.path, extraDir.path]
         )
 
-        XCTAssertEqual(results.count, 10, "10 个 ACP 条目都应有探测结果")
+        XCTAssertEqual(results.count, 18, "18 个 ACP 条目都应有探测结果")
         let claude = try XCTUnwrap(results["acp-claude"])
         XCTAssertEqual(claude.status, .installed)
         XCTAssertEqual(claude.adapter?.path, claudeURL.standardizedFileURL.path)
@@ -103,6 +103,28 @@ final class SystemAgentProbeTests: XCTestCase {
         XCTAssertEqual(item.systemCLIExecutables, ["ocr"])
         XCTAssertEqual(item.runtimeLaunchArguments(runtimePath: cliURL.path), ["--ocr-binary", cliURL.path])
         XCTAssertEqual(item.runtimeLaunchArguments(runtimePath: cliURL.path).first, item.sourceBuildSpec?.runtimeArgumentFlag)
+    }
+
+    func testPiAdapterRequiresPiRuntimeCLI() throws {
+        let directory = try makeDirectory()
+        let adapterURL = try makeFile(in: directory, named: "pi-acp", executable: true)
+        let item = try XCTUnwrap(LibraryCatalog.find("acp-pi"))
+
+        var results = SystemAgentProbe.detect(catalog: [item], searchPaths: [directory.path])
+        var installation = try XCTUnwrap(results[item.id])
+        XCTAssertEqual(installation.status, .incomplete)
+        XCTAssertFalse(installation.isSystemInstalled)
+        XCTAssertTrue(installation.requiresCLI)
+        XCTAssertEqual(installation.adapter?.path, adapterURL.standardizedFileURL.path)
+        XCTAssertNil(installation.cli)
+
+        let cliURL = try makeFile(in: directory, named: "pi", executable: true)
+        results = SystemAgentProbe.detect(catalog: [item], searchPaths: [directory.path])
+        installation = try XCTUnwrap(results[item.id])
+        XCTAssertEqual(installation.status, .installed)
+        XCTAssertTrue(installation.isSystemInstalled)
+        XCTAssertEqual(installation.adapter?.path, adapterURL.standardizedFileURL.path)
+        XCTAssertEqual(installation.cli?.path, cliURL.standardizedFileURL.path)
     }
 
     func testDetectReportsCLIOnlyWhenAdapterIsMissing() throws {
@@ -191,6 +213,8 @@ final class SystemAgentProbeTests: XCTestCase {
         let opencode = try XCTUnwrap(LibraryCatalog.find("acp-opencode"))
         let cline = try XCTUnwrap(LibraryCatalog.find("acp-cline"))
         let qwen = try XCTUnwrap(LibraryCatalog.find("acp-qwen"))
+        let codewhale = try XCTUnwrap(LibraryCatalog.find("acp-codewhale"))
+        let hermes = try XCTUnwrap(LibraryCatalog.find("acp-hermes"))
 
         XCTAssertEqual(claude.systemLaunchArguments, [])
         XCTAssertEqual(codex.systemLaunchArguments, [])
@@ -199,6 +223,8 @@ final class SystemAgentProbeTests: XCTestCase {
         XCTAssertEqual(opencode.systemLaunchArguments, ["acp"])
         XCTAssertEqual(cline.systemLaunchArguments, ["--acp"])
         XCTAssertEqual(qwen.systemLaunchArguments, ["--acp"])
+        XCTAssertEqual(codewhale.systemLaunchArguments, ["serve", "--acp"])
+        XCTAssertEqual(hermes.systemLaunchArguments, [])
 
         XCTAssertEqual(LibraryCatalog.find("mcp-github")?.systemAdapterExecutables, [])
         XCTAssertEqual(LibraryCatalog.find("doc-acp-intro")?.systemAdapterExecutables, [])

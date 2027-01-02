@@ -15,7 +15,7 @@ enum TopoNodeMetrics {
     static let statsMaxWidth: CGFloat = cardWidth - horizontalPadding * 2
 }
 
-/// 左侧调用方节点卡片：显示名称与调用次数，仅悬停高亮、不可点击。
+/// 左侧调用方节点卡片：Agent 调用方显示名称与调用次数，外部 MCP 客户端显示客户端名称；仅悬停高亮、不可点击。
 struct TopoCallerNode: View {
     /// 调用方聚合数据。
     let caller: TopologyGraph.Caller
@@ -25,6 +25,17 @@ struct TopoCallerNode: View {
     @State private var hovering = false
 
     var body: some View {
+        ZStack {
+            cardContent
+                .offset(y: hovering ? -1 : 0)
+        }
+        .animation(PGMotion.quick, value: hovering)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+    }
+
+    /// 卡片视觉内容；悬停位移只作用于视觉层，外层命中区域保持固定。
+    private var cardContent: some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(PGTheme.topoFill2)
@@ -66,9 +77,6 @@ struct TopoCallerNode: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .shadow(color: hovering ? PGTheme.topoShadowHover : PGTheme.topoShadowXS, radius: hovering ? 6 : 1, x: 0, y: hovering ? 3 : 0.5)
-        .offset(y: hovering ? -1 : 0)
-        .animation(PGMotion.quick, value: hovering)
-        .onHover { hovering = $0 }
     }
 }
 
@@ -80,6 +88,18 @@ struct TopoHubNode: View {
     @State private var hovering = false
 
     var body: some View {
+        ZStack {
+            cardContent
+                .offset(y: hovering ? -1 : 0)
+        }
+        .animation(PGMotion.quick, value: hovering)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help(PGI18n.t("single_gateway_all_inter_agent_calls_route_through_polygat"))
+    }
+
+    /// 卡片视觉内容；悬停位移只作用于视觉层，外层命中区域保持固定。
+    private var cardContent: some View {
         VStack(alignment: .leading, spacing: 2) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(PGTheme.accent)
@@ -131,10 +151,6 @@ struct TopoHubNode: View {
                 .padding(-3)
         )
         .shadow(color: hovering ? PGTheme.topoShadowHover : PGTheme.topoShadowXS, radius: hovering ? 6 : 1, x: 0, y: hovering ? 3 : 0.5)
-        .offset(y: hovering ? -1 : 0)
-        .animation(PGMotion.quick, value: hovering)
-        .onHover { hovering = $0 }
-        .help(PGI18n.t("single_gateway_all_inter_agent_calls_route_through_polygat"))
     }
 }
 
@@ -156,7 +172,21 @@ struct TopoAgentNode: View {
 
     var body: some View {
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 4) {
+            cardContent
+                .offset(y: hovering ? -1 : 0)
+                .animation(PGMotion.quick, value: hovering)
+        }
+        .buttonStyle(.plain)
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onHover { hovering = $0 }
+        .help(agent.name)
+        .onAppear { updateBreathing(running: agent.running > 0) }
+        .onChange(of: agent.running > 0) { _, isRunning in updateBreathing(running: isRunning) }
+    }
+
+    /// 卡片视觉内容；悬停位移只作用于视觉层，外层命中区域保持固定。
+    private var cardContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(agent.name)
                         .font(.system(size: 12.5, weight: .semibold))
@@ -235,14 +265,6 @@ struct TopoAgentNode: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .shadow(color: hovering ? PGTheme.topoShadowHover : PGTheme.topoShadowXS, radius: hovering ? 6 : 1, x: 0, y: hovering ? 3 : 0.5)
-            .offset(y: hovering ? -1 : 0)
-            .animation(PGMotion.quick, value: hovering)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(agent.name)
-        .onAppear { updateBreathing(running: agent.running > 0) }
-        .onChange(of: agent.running > 0) { _, isRunning in updateBreathing(running: isRunning) }
     }
 
     // MARK: Styling

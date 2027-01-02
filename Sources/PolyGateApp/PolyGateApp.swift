@@ -13,6 +13,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static var appearanceHandler: (@MainActor () -> Void)?
     /// 启动完成后安装 macOS 菜单栏图标与拓扑面板的回调。
     private static var menuBarHandler: (@MainActor () -> Void)?
+    /// 主窗口被关闭后重新打开它的回调，由 SwiftUI 的 `openWindow` 动作注册。
+    private static var reopenMainWindowHandler: (@MainActor () -> Void)?
+    /// 主场景标识与标题；窗口查找始终优先使用标识。
+    static let mainWindowID = "main"
+    static let mainWindowTitle = "PolyGate"
     /// 退出收尾是否已在进行：阻止退出挂起期间的重复请求再次执行收尾或重复回复系统。
     private static var isTerminating = false
 
@@ -32,6 +37,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarHandler = handler
     }
 
+    /// 注册由 SwiftUI `openWindow` 支撑的主窗口重开回调。
+    static func setReopenMainWindowHandler(_ handler: @escaping @MainActor () -> Void) {
+        reopenMainWindowHandler = handler
+    }
+
+    /// 将主窗口置前并激活应用；主窗口已关闭时通过已注册的 SwiftUI 动作重建，而不是依赖可能不存在的标题。
+    static func presentMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let mainWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == mainWindowID }) {
+            mainWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let reopenMainWindowHandler {
+            reopenMainWindowHandler()
+        }
+    }
+
     /// 启动完成后将应用置为常规前台应用并激活，随后尽力完成一次性的窗口尺寸迁移。
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -45,15 +67,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyInitialWindowSizeIfNeeded(attempts: Int = 0) {
         let key = "PolyGate.initialWindowFrameApplied"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
-        let mainWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" })
-            ?? NSApp.windows.first(where: { $0.title == "PolyGate" })
+        let mainWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == Self.mainWindowID })
+            ?? NSApp.windows.first(where: { $0.title == Self.mainWindowTitle })
             ?? NSApp.windows.first(where: {
                 $0.isVisible && $0.level == .normal && $0.contentView != nil
             })
         guard let window = mainWindow else {
             guard attempts < 25 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                self?.applyInitialWindowSizeIfNeeded(attempts: attempts + 1)
+                MainActor.assumeIsolated {
+                    self?.applyInitialWindowSizeIfNeeded(attempts: attempts + 1)
+                }
             }
             return
         }
@@ -85,9 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 无可见窗口时用户点击 Dock 图标重新显示主窗口；总是允许系统处理重开事件。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
-            let mainWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" })
-                ?? NSApp.windows.first(where: { $0.title == "PolyGate" })
-            mainWindow?.makeKeyAndOrderFront(nil)
+            Self.presentMainWindow()
         }
         return true
     }
@@ -120,9 +142,10 @@ struct PolyGateApp: App {
     }
 
     var body: some Scene {
-        Window("PolyGate", id: "main") {
+        Window(AppDelegate.mainWindowTitle, id: AppDelegate.mainWindowID) {
             RootView(model: container.appModel)
                 .frame(minWidth: 1040, minHeight: 680)
+                .background(MainWindowReopenRegistrar())
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 760)
@@ -130,5 +153,22 @@ struct PolyGateApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
+    }
+}
+
+/// 隐藏注册器：把 SwiftUI 的 `openWindow` 动作交给 `AppDelegate`，使主窗口关闭后仍可通过菜单栏或 Dock 重开。
+@MainActor
+private struct MainWindowReopenRegistrar: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onAppear {
+                AppDelegate.setReopenMainWindowHandler {
+                    openWindow(id: AppDelegate.mainWindowID)
+                }
+            }
     }
 }

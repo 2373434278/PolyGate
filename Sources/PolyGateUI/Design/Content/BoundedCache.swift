@@ -5,10 +5,18 @@ struct BoundedCache<Key: Hashable, Value> {
     private struct Entry {
         let value: Value
         let cost: Int
+        let token: Int
+    }
+
+    private struct OrderSlot {
+        let key: Key
+        let token: Int
     }
 
     private var entries: [Key: Entry] = [:]
-    private var order: [Key] = []
+    private var order: [OrderSlot] = []
+    private var head = 0
+    private var nextToken = 0
     private var totalCost = 0
     /// 最多保留的条目数；为 0 时不缓存任何条目。
     let maxEntries: Int
@@ -34,18 +42,27 @@ struct BoundedCache<Key: Hashable, Value> {
         guard maxEntries > 0, cost >= 0, cost <= maxCost else { return }
         if let existing = entries[key] {
             totalCost -= existing.cost
-            entries[key] = Entry(value: value, cost: cost)
+            entries[key] = Entry(value: value, cost: cost, token: existing.token)
             totalCost += cost
         } else {
-            entries[key] = Entry(value: value, cost: cost)
-            order.append(key)
+            nextToken += 1
+            entries[key] = Entry(value: value, cost: cost, token: nextToken)
+            order.append(OrderSlot(key: key, token: nextToken))
             totalCost += cost
         }
         while entries.count > maxEntries || totalCost > maxCost {
-            guard !order.isEmpty else { break }
-            let oldest = order.removeFirst()
-            if let removed = entries.removeValue(forKey: oldest) {
+            while head < order.count, entries[order[head].key]?.token != order[head].token {
+                head += 1
+            }
+            guard head < order.count else { break }
+            let oldest = order[head]
+            head += 1
+            if let removed = entries.removeValue(forKey: oldest.key) {
                 totalCost -= removed.cost
+            }
+            if head > 64, head * 2 >= order.count {
+                order.removeFirst(head)
+                head = 0
             }
         }
     }
@@ -57,6 +74,8 @@ struct BoundedCache<Key: Hashable, Value> {
     mutating func removeAll() {
         entries.removeAll()
         order.removeAll()
+        head = 0
+        nextToken = 0
         totalCost = 0
     }
 }

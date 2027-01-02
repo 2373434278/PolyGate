@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PolyGateAdapters
 import PolyGateCore
 import PolyGateDomain
@@ -28,6 +29,7 @@ private enum RuntimeSwitchError: LocalizedError {
     }
 }
 
+
 /// 唯一 Composition Root：读取配置 → 构造 Registry/ConfigStore → 构造 TokenVault、EventBus、
 /// PermissionBroker、AgentSessionFactory、InvocationCoordinator、InvokeAgent → MCPServerHost →
 /// AppModel（先订阅 EventBus）→ GatewayHost.start。
@@ -38,20 +40,36 @@ final class AppContainer {
     let appModel: AppModel
     /// 配置存储，与 `appModel` 共用同一数据目录；损坏配置的恢复也通过它执行。
     private let configStore: ConfigStore
+    /// 调用历史存储；跨配置热重载/运行时替换复用同一实例（单写者 + 缓存）。
+    private let callHistoryStore: JSONLCallHistoryStore
+    /// 更新后启动确认端口；仅更新脚本注入环境变量且版本匹配时写入确认标记。
+    private let startupConfirmation: any UpdateStartupConfirmationWriting
     /// 当前已安装并可用的运行时依赖图；构造失败或首次启动完成前为 `nil`。
     private var runtime: AppRuntime?
     /// 首次启动的异步 bootstrap 任务。持有引用仅为在容器生命周期内保持任务存活，不主动取消。
     private var bootstrapTask: Task<Void, Never>?
     /// 运行时切换或更新安装闸门持有期间为 true，拒绝并发恢复、配置或限额切换。
-    private var isSwitchingRuntime = false
+    fileprivate var isSwitchingRuntime = false
+    /// 托管运行时/插件独占变更许可持有期间为 true；独立于切换标记，避免被其他路径误清除。
+    fileprivate var isRuntimeMutationHeld = false
+    /// 是否存在任何运行时独占锁（切换中或托管变更许可持有中）。
+    fileprivate var isRuntimeLocked: Bool { isSwitchingRuntime || isRuntimeMutationHeld }
     /// 更新安装闸门探活期间为 true；仅用于阻止并发运行时段切换，不对外表示为运行时切换。
-    private var isAcquiringInstallGate = false
+    fileprivate var isAcquiringInstallGate = false
     /// 更新安装流程是否已持有协调器准入闸门；仅在持有时才允许释放。
     private var updateInstallGateHeld = false
+    /// 当前闸门租约的身份，防止已丢弃租约的迟到异步释放误开新租约的闸门。
+    private var activeInstallLeaseID: UUID?
     /// 当前生效的更新安装租约弱引用；调用方丢弃结果时租约自动归还闸门。
     private weak var activeInstallLease: UpdateInstallLease?
+    /// 托管运行时/插件状态切换的独占准入闸门。
+    private let runtimeMutationGate: RuntimeMutationGateController
+    /// 托管 Bun 运行时与插件协调器；跨配置热重载保持单例。
+    private let managedRuntimeCoordinator: ManagedRuntimeCoordinator
     /// 首次 bootstrap 尚未结束（含损坏配置恢复前）时为 true，更新安装闸门返回 false。
-    private var isBootstrapping = true
+    fileprivate var isBootstrapping = true
+    /// 本次进程是否已尝试写入更新启动确认标记；用于避免恢复流程重复写入陈旧标记。
+    private var startupUpdateConfirmationAttempted = false
     /// 配置目录变化监听器；首次启动或恢复成功后创建。
     private var configWatcher: ConfigDirectoryWatcher?
     /// 配置目录变化防抖检查任务。
@@ -72,6 +90,31 @@ final class AppContainer {
         let dataDirectory = AppPaths.prepareDataDirectory()
         let store = ConfigStore(dataDirectory: dataDirectory)
         self.configStore = store
+        let mutationGate = RuntimeMutationGateController()
+        self.runtimeMutationGate = mutationGate
+        let managedPaths = ManagedRuntimePaths(dataDirectory: dataDirectory)
+        let pluginCacheMutex = CancellableAsyncMutex()
+        let managedCoordinator = ManagedRuntimeCoordinator(
+            plan: .current,
+            hostArchitecture: HostArchitecture(),
+            installer: BunRuntimeInstaller(
+                resumeCacheDirectory: managedPaths.resumeDownloadCacheURL
+            ),
+            runtimeStore: BunRuntimeFileStore(paths: managedPaths),
+            pluginStore: BunRuntimeFileStore(paths: managedPaths),
+            materializer: BunPluginMaterializer(cacheMutex: pluginCacheMutex),
+            packageSecurityChecker: NPMPackageSecurityClient(),
+            marketplaceClient: PluginMarketplaceClient(
+                endpoint: PluginMarketplaceClient.configuredEndpoint(),
+                trustedKeys: PluginMarketplaceClient.configuredTrustedKeys(),
+                cacheURL: managedPaths.marketplaceCacheURL
+            ),
+            runtimeUpdater: GitHubBunRuntimeUpdateClient(),
+            builtinCatalog: Self.loadBuiltinPluginCatalog(),
+            acquireMutationGate: { await mutationGate.acquire() }
+        )
+        self.managedRuntimeCoordinator = managedCoordinator
+        self.callHistoryStore = JSONLCallHistoryStore(dataDirectory: dataDirectory)
         let agentsDirectory = dataDirectory.appendingPathComponent("agents", isDirectory: true)
         let libraryStore = LibraryStore(
             onlineFetcher: LibraryOnlineFetcher(),
@@ -79,14 +122,29 @@ final class AppContainer {
             systemProbe: SystemAgentDetector(agentsDirectory: agentsDirectory)
         )
         let updateService = GitHubAppUpdater(dataDirectory: dataDirectory)
+        self.startupConfirmation = UpdateStartupConfirmation(
+            currentVersion: updateService.currentVersion,
+            dataDirectory: dataDirectory
+        )
         let model = AppModel(
             configProvider: store,
             dataDirectoryPath: store.dataDirectory.path,
             homeDirectoryPath: FileManager.default.homeDirectoryForCurrentUser.path,
             libraryStore: libraryStore,
-            updateService: updateService
+            updateService: updateService,
+            managedRuntimeService: managedCoordinator
         )
         self.appModel = model
+        mutationGate.isHostWorkBlocked = { [weak self] in
+            guard let self else { return true }
+            return self.isBootstrapping || self.isAcquiringInstallGate
+        }
+        mutationGate.isHostRuntimeLocked = { [weak self] in
+            self?.isRuntimeLocked ?? true
+        }
+        mutationGate.onMutationHoldChanged = { [weak self] held in
+            self?.isRuntimeMutationHeld = held
+        }
         model.updateInstallGate = { [weak self] in
             await self?.canInstallUpdateNow() ?? .blocked
         }
@@ -118,31 +176,107 @@ final class AppContainer {
         menuBarController = controller
     }
 
+    /// 热重载路径读取配置后在后台刷新 last-good，避免在主线程同步写盘与 fsync。
+    private func loadExistingConfigurationForHotReload() throws -> GatewayConfig {
+        let config = try configStore.loadExistingConfiguration()
+        let store = configStore
+        _ = Task.detached(priority: .utility) {
+            store.refreshLastGoodSnapshot()
+        }
+        return config
+    }
+
     /// 解析登录 shell 的 PATH，依次构造运行时、安装运行时并启动 `AppModel`。
     /// 配置损坏时写入可恢复的 `FatalBanner`（`canRecover: true`），其他错误（含旧网关未释放）
     /// 写入不可恢复横幅；均不抛出。启动失败后 `runtime` 保持为 `nil`，网关不会监听。
     private func bootstrap() async {
         let loginPath = await Self.resolveLoginPath()
+        var recoveryNotices: [FileRecoveryNotice] = []
         do {
-            let runtime = try await makeRuntime(loginPath: loginPath)
-            try await install(runtime)
+            let loaded = try configStore.loadOrCreateWithRecovery()
+            if let notice = loaded.notice {
+                recoveryNotices.append(notice)
+            }
+            let assembly = try await makeRuntime(
+                loginPath: loginPath,
+                config: loaded.config,
+                recoveryPolicy: .recoverLastGood
+            )
+            recoveryNotices.append(contentsOf: assembly.notices)
+            try await install(assembly.runtime)
             await appModel.start()
             startConfigWatcher()
+            applyRecoveryNotices(recoveryNotices)
         } catch let error as ConfigStoreError where error.isCorrupt {
             appModel.fatalBanner = FatalBanner(
                 fileName: error.fileName ?? "config.json",
-                message: error.localizedDescription,
+                message: fatalMessage(error, notices: recoveryNotices),
                 canRecover: true
             )
         } catch {
             appModel.fatalBanner = FatalBanner(
                 fileName: (error as? ConfigStoreError)?.fileName ?? "config.json",
-                message: error.localizedDescription,
+                message: fatalMessage(error, notices: recoveryNotices),
                 canRecover: false
             )
         }
         isBootstrapping = false
+        if appModel.fatalBanner == nil {
+            await confirmStartupUpdateIfRequested()
+        }
         await appModel.updateController.start()
+        await appModel.startRuntimeController()
+    }
+
+    /// 完成更新后启动确认：仅当本次启动已达可用终态（无致命横幅）时写入确认标记，
+    /// 并等待安装脚本写回结果，随后由更新控制器按既有逻辑展示“已更新到 vX”或阻断失败版本。
+    /// 确认错误只记录脱敏日志，不阻断本次启动；有致命横幅时保持未确认，让安装脚本超时回滚。
+    private func confirmStartupUpdateIfRequested() async {
+        guard !startupUpdateConfirmationAttempted else { return }
+        let confirmedVersion: AppVersion?
+        do {
+            confirmedVersion = try startupConfirmation.confirmIfRequested()
+        } catch {
+            Self.runtimeLogger.error(
+                "更新启动确认失败：\(SensitiveText.errorDescription(error), privacy: .public)"
+            )
+            confirmedVersion = nil
+        }
+        guard let confirmedVersion else { return }
+        // 仅在成功确认后置位，允许瞬时写入失败时在恢复路径重试。
+        startupUpdateConfirmationAttempted = true
+        await appModel.updateController.waitForInstallResult(
+            of: confirmedVersion,
+            timeout: .seconds(2)
+        )
+        // 首次启动时由随后的 start() 读取结果；恢复默认路径中 start() 已执行过，需立即消费。
+        await appModel.updateController.applyInstallResultIfAvailable()
+    }
+
+    /// 把启动期 last-good 恢复提示映射为语言无关的源文案；由视图层按当前语言本地化。
+    private func recoveryNoticesText(_ notices: [FileRecoveryNotice]) -> String {
+        notices.map { notice -> String in
+            let key = notice.file == .config ? "config_recovered_last_good" : "agents_recovered_last_good"
+            return PGI18n.source(key) + notice.backupFileName
+        }.joined(separator: "\n")
+    }
+
+    /// 致命横幅文案：保留已发生的 last-good 恢复提示，避免后续错误将其丢弃。
+    private func fatalMessage(_ error: any Error, notices: [FileRecoveryNotice]) -> String {
+        let reason = SensitiveText.errorDescription(error)
+        let recovery = recoveryNoticesText(notices)
+        return recovery.isEmpty ? reason : recovery + "\n" + reason
+    }
+
+    /// 把启动期 last-good 恢复提示映射为可关闭的错误横幅；多条提示用换行分隔，并与已有横幅合并。
+    private func applyRecoveryNotices(_ notices: [FileRecoveryNotice]) {
+        let joined = recoveryNoticesText(notices)
+        guard !joined.isEmpty else { return }
+        if let existing = appModel.errorBanner, !existing.isEmpty {
+            appModel.errorBanner = existing + "\n" + joined
+        } else {
+            appModel.errorBanner = joined
+        }
     }
 
     /// 查询安全退出并安装更新的可用性：引导中或切换中返回 `.busy`；
@@ -154,7 +288,7 @@ final class AppContainer {
             guard let activeInstallLease else { return .busy }
             return .available(activeInstallLease)
         }
-        guard !isSwitchingRuntime, !isAcquiringInstallGate else { return .busy }
+        guard !isRuntimeLocked, !isAcquiringInstallGate else { return .busy }
         guard let runtime else {
             guard appModel.fatalBanner == nil else { return .blocked }
             // 启动失败且无未恢复横幅时没有活动调用；仍记录占用状态并发出租约，
@@ -180,20 +314,24 @@ final class AppContainer {
 
     /// 创建本次安装的唯一准入租约并标记闸门已持有；容器只弱引用租约，调用方丢弃结果时自动归还。
     private func acquireInstallLease() -> UpdateInstallAvailability {
+        let leaseID = UUID()
         let lease = UpdateInstallLease { [weak self] in
             guard let self else { return }
-            await self.releaseUpdateInstallGate()
+            await self.releaseUpdateInstallGate(leaseID: leaseID)
         }
         activeInstallLease = lease
+        activeInstallLeaseID = leaseID
         updateInstallGateHeld = true
         return .available(lease)
     }
 
     /// 安装未能完成、取消或租约被丢弃时恢复运行时准入与切换权限。
-    private func releaseUpdateInstallGate() async {
-        guard updateInstallGateHeld else { return }
+    /// 只有仍持有闸门的当前租约能归还，旧租约的迟到释放会被忽略。
+    private func releaseUpdateInstallGate(leaseID: UUID) async {
+        guard updateInstallGateHeld, activeInstallLeaseID == leaseID else { return }
         updateInstallGateHeld = false
         activeInstallLease = nil
+        activeInstallLeaseID = nil
         let heldRuntime = runtime
         if let heldRuntime {
             await heldRuntime.coordinator.endRuntimeSwitch()
@@ -204,7 +342,7 @@ final class AppContainer {
 
     /// 「恢复默认」：把损坏文件改名为 `<name>.corrupt-<timestamp>`，写默认值，重建运行时并启动网关。
     private func recover(model: AppModel, fileName: String?) async {
-        guard !isSwitchingRuntime, !isAcquiringInstallGate else { return }
+        guard !isRuntimeLocked, !isAcquiringInstallGate else { return }
         isSwitchingRuntime = true
         defer { isSwitchingRuntime = false }
         do {
@@ -220,16 +358,17 @@ final class AppContainer {
             model.fatalBanner = nil
             await model.start()
             startConfigWatcher()
+            await confirmStartupUpdateIfRequested()
         } catch let error as ConfigStoreError where error.isCorrupt {
             model.fatalBanner = FatalBanner(
                 fileName: error.fileName ?? "config.json",
-                message: error.localizedDescription,
+                message: SensitiveText.errorDescription(error),
                 canRecover: true
             )
         } catch {
             model.fatalBanner = FatalBanner(
                 fileName: (error as? ConfigStoreError)?.fileName ?? "config.json",
-                message: error.localizedDescription,
+                message: SensitiveText.errorDescription(error),
                 canRecover: false
             )
         }
@@ -244,7 +383,7 @@ final class AppContainer {
             }
             try? await Task.sleep(for: .milliseconds(10))
         }
-        guard !isSwitchingRuntime, let runtime else { return PGI18n.source("runtime_not_ready_yet") }
+        guard !isRuntimeLocked, let runtime else { return PGI18n.source("runtime_not_ready_yet") }
         isSwitchingRuntime = true
         defer {
             isSwitchingRuntime = false
@@ -256,12 +395,12 @@ final class AppContainer {
         }
         do {
             let loginPath = await Self.resolveLoginPath()
-            let config = try configStore.loadExistingConfiguration()
+            let config = try loadExistingConfigurationForHotReload()
             try await switchRuntime(to: config, loginPath: loginPath, autoStartGateway: nil)
             clearConfigSyncFailureBanner()
             return nil
         } catch {
-            return error.localizedDescription
+            return SensitiveText.errorDescription(error)
         }
     }
 
@@ -277,7 +416,7 @@ final class AppContainer {
             configWatcher = watcher
             scheduleConfigSyncCheck()
         } catch {
-            appModel.errorBanner = PGI18n.source("config_watch_failed") + error.localizedDescription
+            appModel.errorBanner = PGI18n.source("config_watch_failed") + SensitiveText.errorDescription(error)
         }
     }
 
@@ -311,14 +450,14 @@ final class AppContainer {
     /// 处理配置目录变化：重读并校验 `config.json`，非法内容拒绝应用并显示横幅；
     /// 有进行中调用时排队等待全部结束后再应用外部配置；最后同步 `agents.json`。
     private func processConfigDirectoryChange() async {
-        guard !isSwitchingRuntime, !isAcquiringInstallGate else {
+        guard !isRuntimeLocked, !isAcquiringInstallGate else {
             scheduleConfigSyncCheck()
             return
         }
         guard runtime != nil, appModel.fatalBanner == nil else { return }
         let latest: GatewayConfig
         do {
-            latest = try configStore.loadExistingConfiguration()
+            latest = try loadExistingConfigurationForHotReload()
         } catch {
             await handleConfigLoadFailure(error)
             return
@@ -329,15 +468,15 @@ final class AppContainer {
             pendingConfigDrainTask = nil
         } else {
             let activeCount = await runtime?.coordinator.activeInvocationCount() ?? 0
-            guard !isSwitchingRuntime, !isAcquiringInstallGate, appModel.fatalBanner == nil else {
-                if isSwitchingRuntime || isAcquiringInstallGate {
+            guard !isRuntimeLocked, !isAcquiringInstallGate, appModel.fatalBanner == nil else {
+                if isRuntimeLocked || isAcquiringInstallGate {
                     scheduleConfigSyncCheck()
                 }
                 return
             }
             let refreshed: GatewayConfig
             do {
-                refreshed = try configStore.loadExistingConfiguration()
+                refreshed = try loadExistingConfigurationForHotReload()
             } catch {
                 await handleConfigLoadFailure(error)
                 return
@@ -360,7 +499,7 @@ final class AppContainer {
         pendingConfigDrainTask?.cancel()
         pendingConfigDrainTask = nil
         await appModel.syncAgentsFromDisk()
-        appModel.errorBanner = PGI18n.source("config_sync_failed") + error.localizedDescription
+        appModel.errorBanner = PGI18n.source("config_sync_failed") + SensitiveText.errorDescription(error)
     }
 
     /// 仅在当前横幅属于配置同步错误时清除，保留无关错误。
@@ -408,12 +547,12 @@ final class AppContainer {
             }
             let latest: GatewayConfig
             do {
-                latest = try self.configStore.loadExistingConfiguration()
+                latest = try self.loadExistingConfigurationForHotReload()
             } catch {
                 guard !Task.isCancelled else { return }
                 await self.appModel.syncAgentsFromDisk()
                 guard !Task.isCancelled else { return }
-                self.appModel.errorBanner = PGI18n.source("config_sync_failed") + error.localizedDescription
+                self.appModel.errorBanner = PGI18n.source("config_sync_failed") + SensitiveText.errorDescription(error)
                 return
             }
             guard !Task.isCancelled else { return }
@@ -427,8 +566,8 @@ final class AppContainer {
 
     /// 应用外部 `config.json` 变更：重建运行时并保持网关原有运行状态；失败保留旧运行时并显示横幅。
     private func applyExternalConfig(_ config: GatewayConfig) async {
-        guard !isSwitchingRuntime, !isAcquiringInstallGate, appModel.fatalBanner == nil, appModel.config != config else {
-            if isSwitchingRuntime || isAcquiringInstallGate {
+        guard !isRuntimeLocked, !isAcquiringInstallGate, appModel.fatalBanner == nil, appModel.config != config else {
+            if isRuntimeLocked || isAcquiringInstallGate {
                 scheduleConfigSyncCheck()
             }
             return
@@ -448,7 +587,7 @@ final class AppContainer {
         } catch is RuntimeSwitchError {
             queuePendingConfig()
         } catch {
-            appModel.errorBanner = PGI18n.source("config_sync_failed") + error.localizedDescription
+            appModel.errorBanner = PGI18n.source("config_sync_failed") + SensitiveText.errorDescription(error)
         }
     }
 
@@ -476,7 +615,7 @@ final class AppContainer {
             } else {
                 wasRunning = false
             }
-            let newRuntime = try await makeRuntime(loginPath: loginPath, config: config)
+            let newRuntime = try await makeRuntime(loginPath: loginPath, config: config).runtime
             try await install(newRuntime)
             await oldCoordinator?.endRuntimeSwitch()
             await appModel.start(autoStartGateway: autoStartGateway ?? wasRunning)
@@ -495,9 +634,20 @@ final class AppContainer {
             async let stopGateway: Void = old.gateway.stop()
             async let stopCalls: Void = old.coordinator.shutdown(timeout: .seconds(3))
             _ = await (stopGateway, stopCalls)
-            try await ensureGatewayReleased(old.gateway)
+            do {
+                try await ensureGatewayReleased(old.gateway)
+            } catch let error as RuntimeInstallError {
+                // 旧运行时已停止而新运行时未能装入：保留旧运行时引用但显式报告失败状态，
+                // 避免界面仍显示为运行中。
+                let description = SensitiveText.errorDescription(error)
+                appModel.gatewayStatus = .failed(message: description)
+                appModel.gatewayFailureReason = description
+                appModel.errorBanner = description
+                throw error
+            }
         }
         self.runtime = runtime
+        runtimeMutationGate.activeCoordinator = runtime.coordinator
         appModel.install(runtime: runtime)
         let gateway = runtime.gateway
         let coordinator = runtime.coordinator
@@ -514,7 +664,11 @@ final class AppContainer {
         if await gateway.currentPort() == nil { return }
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
+            do {
+                try await Task.sleep(for: .milliseconds(50))
+            } catch {
+                throw CancellationError()
+            }
             if await gateway.currentPort() == nil { return }
         }
         if let port = await gateway.currentPort() {
@@ -532,18 +686,40 @@ final class AppContainer {
         }
     }
 
-    /// 启动/恢复入口：加载或创建配置后构造运行时依赖图。
+    /// 启动/恢复入口：加载或创建配置后构造运行时依赖图（严格模式，不启用 last-good 恢复）。
     private func makeRuntime(loginPath: String) async throws -> AppRuntime {
         let config = try configStore.loadOrCreate()
-        return try await makeRuntime(loginPath: loginPath, config: config)
+        return try await makeRuntime(loginPath: loginPath, config: config).runtime
+    }
+
+    private static let runtimeLogger = Logger(subsystem: "dev.polygate.app", category: "runtime")
+
+    /// 加载内置插件目录；资源异常时回退为空目录（远端市场仍可通过签名索引提供插件）。
+    /// - Returns: 内置插件索引。
+    private static func loadBuiltinPluginCatalog() -> PluginCatalogIndex {
+        do {
+            return try BuiltinPluginCatalogLoader.load()
+        } catch {
+            Self.runtimeLogger.error(
+                "内置插件目录加载失败，已回退为空目录：\(SensitiveText.errorDescription(error), privacy: .public)"
+            )
+            return PluginCatalogIndex(
+                generatedAt: "1970-01-01T00:00:00Z",
+                plugins: []
+            )
+        }
     }
 
     /// 构造完整运行时依赖图并返回 `AppRuntime`，不启动网关：使用给定配置 → 构造注册表 →
-    /// 构造 TokenVault（写入入口令牌）、EventBus、PermissionBroker、会话工厂、调用协调器、
-    /// `InvokeAgent`、`MCPServerHost`、鉴权器与 `GatewayHost`。配置损坏或注册表加载失败会抛出
+    /// 构造 TokenVault、EventBus、PermissionBroker、会话工厂、调用协调器与托管运行时协调器；
+    /// 组装 `InvokeAgent`、`MCPServerHost`、鉴权器与 `GatewayHost`。配置损坏或注册表加载失败会抛出
     /// `ConfigStoreError`，由调用方转成横幅；此方法不修改已安装的运行时。
-    private func makeRuntime(loginPath: String, config: GatewayConfig) async throws -> AppRuntime {
-        let registry = try JSONAgentRegistry(configStore: configStore)
+    private func makeRuntime(
+        loginPath: String,
+        config: GatewayConfig,
+        recoveryPolicy: AgentFileRecoveryPolicy = .strict
+    ) async throws -> RuntimeAssembly {
+        let registry = try JSONAgentRegistry(configStore: configStore, recoveryPolicy: recoveryPolicy)
         let limits = GatewayLimits(settings: config.limits)
 
         let tokenVault = TokenVault()
@@ -552,7 +728,11 @@ final class AppContainer {
         let eventBus = EventBus(historyLimit: limits.eventHistoryLimit)
         let endpoint = GatewayEndpoint()
         let permissionBroker = PermissionBroker(timeout: limits.permissionTimeout)
-        let sessionFactory = ACPAgentSessionFactory(limits: limits, loginPath: loginPath)
+        let sessionFactory = ACPAgentSessionFactory(
+            limits: limits,
+            loginPath: loginPath,
+            launchResolver: managedRuntimeCoordinator
+        )
         let coordinator = InvocationCoordinator(
             limits: limits,
             registry: registry,
@@ -560,7 +740,8 @@ final class AppContainer {
             tokenVault: tokenVault,
             events: eventBus,
             permissions: permissionBroker,
-            endpoint: endpoint
+            endpoint: endpoint,
+            history: callHistoryStore
         )
         let invokeAgent = InvokeAgent(registry: registry, coordinator: coordinator, limits: limits)
         let mcpHost = MCPServerHost(
@@ -576,17 +757,31 @@ final class AppContainer {
             endpoint: endpoint,
             events: eventBus
         )
-        return AppRuntime(
-            eventBus: eventBus,
-            coordinator: coordinator,
-            registry: registry,
-            permissionBroker: permissionBroker,
-            gateway: gateway,
-            invokeAgent: invokeAgent,
-            gatewayProbe: GatewayHTTPProbe(),
-            tokenVault: tokenVault,
-            limits: limits,
-            config: config
+        var notices: [FileRecoveryNotice] = []
+        if let notice = await registry.consumeStartupRecoveryNotice() {
+            notices.append(notice)
+        }
+        return RuntimeAssembly(
+            runtime: AppRuntime(
+                eventBus: eventBus,
+                coordinator: coordinator,
+                registry: registry,
+                permissionBroker: permissionBroker,
+                gateway: gateway,
+                invokeAgent: invokeAgent,
+                gatewayProbe: GatewayHTTPProbe(),
+                tokenVault: tokenVault,
+                history: callHistoryStore,
+                limits: limits,
+                config: config
+            ),
+            notices: notices
         )
     }
+}
+
+/// 运行时装配结果：供组合根在首次启动时读取 last-good 恢复提示。
+private struct RuntimeAssembly {
+    let runtime: AppRuntime
+    let notices: [FileRecoveryNotice]
 }

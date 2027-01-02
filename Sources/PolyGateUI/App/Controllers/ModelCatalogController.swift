@@ -143,6 +143,7 @@ public final class ModelCatalogController {
         loadTokens[trimmed] = token
         let cwd = homeDirectoryPath
         let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let result = await probe(trimmed, cwd)
             guard !Task.isCancelled else { return }
             self?.finishProbe(agentID: trimmed, result: result, token: token, generation: generation)
@@ -167,7 +168,7 @@ public final class ModelCatalogController {
             observedAgents[agentID] = (observedAgents[agentID] ?? AgentObservedInfo()).merging(info)
             loadErrors[agentID] = nil
         case .failure(let error):
-            loadErrors[agentID] = error.message
+            loadErrors[agentID] = SensitiveText.singleLineRedacted(error.message)
         }
     }
 

@@ -50,7 +50,6 @@ public struct RootView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .animation(PGMotion.bouncy, value: toast.id)
                 .allowsHitTesting(false)
                 .zIndex(3)
             }
@@ -60,6 +59,7 @@ public struct RootView: View {
         .animation(PGMotion.standard, value: model.selectedPage)
         .animation(PGMotion.standard, value: sidebarCollapsed)
         .animation(PGMotion.panel, value: model.focusInvocationID)
+        .animation(PGMotion.bouncy, value: model.toast?.id)
         .sheet(item: $model.invokeDraft) { draft in
             InvokeSheet(model: model, initial: draft)
         }
@@ -160,55 +160,23 @@ public struct RootView: View {
                 .frame(width: 1)
                 .ignoresSafeArea()
         }
-        .overlay(alignment: .topTrailing) {
-            if sidebarCollapsed {
-                sidebarToggle
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(PGTheme.cardRaised))
-                    .overlay(Circle().strokeBorder(PGTheme.borderStrong, lineWidth: 1))
-                    .shadow(color: PGTheme.topoShadowHover, radius: 4, x: 0, y: 1)
-                    .offset(x: 12, y: 34)
-            }
-        }
     }
 
-    private var brandLogo: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(PGTheme.brandGradient)
-            .frame(width: 28, height: 28)
-            .overlay(
-                BrandGlyph()
-                    .stroke(
-                        Color.white,
-                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
-                    )
-                    .frame(width: 17, height: 17)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
-            )
-            .shadow(color: PGTheme.accent.opacity(0.30), radius: 6, x: 0, y: 2)
-    }
-
+    /// 侧栏顶部行：保留原生交通灯区域，仅保留右侧折叠/展开切换按钮。
     private var brand: some View {
-        HStack(spacing: 8) {
-            // 原生交通灯按钮位于窗口左上角；预留 48pt 使品牌行与 52pt 顶栏同高对齐。
+        HStack(spacing: 0) {
+            // 原生交通灯按钮位于窗口左上角；预留 48pt 使首行与 52pt 顶栏同高对齐。
             Color.clear
                 .frame(width: 48, height: 1)
-            brandLogo
-            Text("PolyGate")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(PGTheme.sidebarText)
-                .lineLimit(1)
             Spacer(minLength: 0)
             sidebarToggle
         }
         .frame(height: 52)
     }
 
+    /// 折叠态顶部仅显示切换按钮，避免品牌图标占用窄栏空间。
     private var collapsedBrand: some View {
-        brandLogo
+        sidebarToggle
             .frame(maxWidth: .infinity)
     }
 
@@ -217,18 +185,19 @@ public struct RootView: View {
         let label = PGI18n.t(sidebarCollapsed ? "expand_sidebar" : "collapse_sidebar")
         return Button {
             withAnimation(PGMotion.standard) {
+                hoveredPage = nil
                 sidebarCollapsed.toggle()
             }
         } label: {
             Image(systemName: "sidebar.left")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(toggleHovered ? PGTheme.sidebarText : PGTheme.sidebarMuted)
-                .frame(width: 24, height: 24)
+                .font(.system(size: 16.5, weight: .medium))
+                .foregroundStyle(toggleHovered ? PGTheme.sidebarText : PGTheme.sidebarText.opacity(0.78))
+                .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(PGTheme.neutralSoft.opacity(toggleHovered ? 1 : 0))
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .help(label)
@@ -242,6 +211,7 @@ public struct RootView: View {
         VStack(alignment: .leading, spacing: 2) {
             if sidebarCollapsed {
                 sidebarButton(.pipeline)
+                sidebarButton(.history)
                 sidebarButton(.library)
                 Rectangle()
                     .fill(PGTheme.sidebarBorder)
@@ -253,6 +223,7 @@ public struct RootView: View {
             } else {
                 sectionLabel(PGI18n.t("workspace"), topPadding: 6)
                 sidebarButton(.pipeline)
+                sidebarButton(.history)
                 sidebarButton(.library)
                 sectionLabel(PGI18n.t("configure_section"), topPadding: 12)
                 sidebarButton(.agents)
@@ -360,6 +331,16 @@ public struct RootView: View {
                 .padding(.horizontal, 3.5)
                 .frame(minWidth: 15, minHeight: 15)
                 .background(Capsule().fill(isSelected ? Color.white.opacity(0.22) : PGTheme.neutralSoft))
+        case .history:
+            if model.callHistory.records.count > 0 {
+                Text("\(model.callHistory.records.count)")
+                    .font(.system(size: 9, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? Color.white : PGTheme.sidebarMuted)
+                    .padding(.horizontal, 3.5)
+                    .frame(minWidth: 15, minHeight: 15)
+                    .background(Capsule().fill(isSelected ? Color.white.opacity(0.22) : PGTheme.neutralSoft))
+            }
         case .agents:
             Text("\(model.agents.count)")
                 .font(.system(size: 9, weight: .semibold))
@@ -414,6 +395,13 @@ public struct RootView: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(isSelected ? Color.white.opacity(0.85) : PGTheme.sidebarMuted)
+        case .history:
+            if model.callHistory.records.count > 0 {
+                Text("\(model.callHistory.records.count)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : PGTheme.sidebarMuted)
+            }
         case .agents:
             Text("\(model.agents.count)")
                 .font(.system(size: 11.5, weight: .medium))
@@ -590,7 +578,7 @@ public struct RootView: View {
             }
             .buttonStyle(model.isGatewayRunning ? AnyButtonStyle(PGSoftButtonStyle(compact: true)) : AnyButtonStyle(PGPrimaryButtonStyle(compact: true)))
             .frame(minHeight: 28)
-            .disabled(model.isStartingGateway || model.fatalBanner != nil)
+            .disabled(model.isStartingGateway || model.isApplyingLimits || model.fatalBanner != nil)
             .animation(PGMotion.quick, value: model.isGatewayRunning)
 
             HStack(spacing: 2) {
@@ -633,13 +621,9 @@ public struct RootView: View {
         .animation(PGMotion.standard, value: model.activeInvocationCount)
     }
 
-    /// 并发徽标文案：以本地化模板替换当前计数与上限，避免动态正则写死默认上限 16。
+    /// 并发徽标文案：由本地化动态规则翻译中文源文案，计数与上限直接插值，不依赖模板占位文本。
     private var concurrencyBadgeText: String {
-        let template = PGI18n.t("concurrency_0_16")
-        return template.replacingOccurrences(
-            of: "0/16",
-            with: "\(model.activeInvocationCount)/\(model.limits.maxConcurrent)"
-        )
+        PGI18n.t("并发 \(model.activeInvocationCount)/\(model.limits.maxConcurrent)")
     }
 
     /// 当前页面内容；以 `selectedPage` 作为身份标识触发页面切换过渡。
@@ -649,8 +633,15 @@ public struct RootView: View {
             switch model.selectedPage {
             case .pipeline:
                 PipelineScreen(model: model)
+            case .history:
+                HistoryScreen(model: model)
             case .library:
-                LibraryScreen(store: model.libraryStore, agents: model.agents, actions: model.libraryActions)
+                LibraryScreen(
+                    store: model.libraryStore,
+                    agents: model.agents,
+                    actions: model.libraryActions,
+                    runtimeController: model.runtimeController
+                )
             case .agents:
                 AgentsScreen(model: model)
             case .settings:
@@ -693,25 +684,5 @@ public struct RootView: View {
         }
         .transition(.opacity)
         .zIndex(2)
-    }
-}
-
-/// 品牌标记：PolyGate 原型中的「闸门」线条图标（24×24 视窗，描边圆角端点）。
-private struct BrandGlyph: Shape {
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 24
-        let ox = rect.midX - 12 * scale
-        let oy = rect.midY - 12 * scale
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ox + x * scale, y: oy + y * scale)
-        }
-        var path = Path()
-        path.move(to: point(4, 7))
-        path.addLine(to: point(13, 7))
-        path.addCurve(to: point(13, 17), control1: point(15.761, 7), control2: point(15.761, 17))
-        path.addLine(to: point(8, 17))
-        path.move(to: point(4, 17))
-        path.addLine(to: point(20, 17))
-        return path
     }
 }

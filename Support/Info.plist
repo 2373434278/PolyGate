@@ -28,5 +28,9 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>PolyGateMarketplaceIndexURL</key>
+    <string></string>
+    <key>PolyGateMarketplaceTrustedKeys</key>
+    <dict/>
 </dict>
 </plist>

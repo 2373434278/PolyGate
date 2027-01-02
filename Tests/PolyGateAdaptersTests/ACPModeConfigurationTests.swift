@@ -448,6 +448,32 @@ final class ACPModeConfigurationTests: XCTestCase {
         XCTAssertEqual(direct, PermissionModePolicy(configID: "mode", modeID: "default", isSupported: true))
     }
 
+    func testPolicyAliasMatchingRejectsUnrelatedScopedAndBareNames() {
+        let unrelatedScopedGemini = PermissionModePolicy.policy(for: AgentConfig(
+            name: "Other", command: "npx",
+            arguments: ["-y", "@other/gemini-cli@latest", "--acp"],
+            environment: [:], enabled: true
+        ))
+        XCTAssertNil(unrelatedScopedGemini)
+
+        for command in ["gemini-cli", "kimi-code", "cli"] {
+            let bare = PermissionModePolicy.policy(for: AgentConfig(
+                name: "Other", command: command,
+                arguments: [],
+                environment: [:], enabled: true
+            ))
+            XCTAssertNil(bare, command)
+        }
+
+        let scopedKilocode = PermissionModePolicy.policy(for: AgentConfig(
+            name: "Kilo", command: "npx",
+            arguments: ["-y", "@kilocode/cli@7.8.32", "acp"],
+            environment: [:], enabled: true
+        ))
+        XCTAssertNotNil(scopedKilocode)
+        XCTAssertFalse(scopedKilocode?.isSupported ?? true)
+    }
+
     func testPolicyWithoutConfigIDSkipsModeOptionParsing() {
         let options: [[String: Any]] = [
             [
@@ -474,5 +500,46 @@ final class ACPModeConfigurationTests: XCTestCase {
 
         let unmapped = ACPModeConfigurationParser.parseModeConfiguration(from: options, policy: nil)
         XCTAssertEqual(unmapped?.configID, "mode")
+    }
+
+    func testParseModeConfigurationRejectsEmptyOptionList() {
+        let options: [[String: Any]] = [[
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "default",
+            "options": []
+        ]]
+        XCTAssertNil(ACPModeConfigurationParser.parseModeConfiguration(from: options, expectedConfigID: "mode"))
+    }
+
+    func testParseModelConfigPreservesObservedEmptyOptionsList() {
+        let result: [String: Any] = [
+            "configOptions": [[
+                "id": "model",
+                "name": "Model",
+                "type": "select",
+                "currentValue": "old-model",
+                "options": []
+            ]]
+        ]
+        let parsed = ACPModeConfigurationParser.parseModelConfig(result)
+        XCTAssertEqual(parsed?.info.models, [], "显式空 options 数组表示已观测且无可用模型，不能当作未观测 nil")
+        XCTAssertEqual(parsed?.info.modelOptions, [])
+    }
+
+    func testParseModelConfigLeavesMissingOptionsUnobserved() {
+        let result: [String: Any] = [
+            "configOptions": [[
+                "id": "model",
+                "name": "Model",
+                "type": "select",
+                "currentValue": "m"
+            ]]
+        ]
+        let parsed = ACPModeConfigurationParser.parseModelConfig(result)
+        XCTAssertNil(parsed?.info.models, "缺少 options 字段应视为未观测")
+        XCTAssertNil(parsed?.info.modelOptions)
     }
 }

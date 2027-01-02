@@ -13,11 +13,8 @@ public final class LibraryStore {
     public var category: LibraryCategory = .all
     /// 详情侧边表单打开的条目 id；nil 表示关闭。
     public var sheetItemID: String? = nil
-    /// 同步索引中（同步按钮置灰并显示进度）；仅内部与测试可写入。
-    public internal(set) var syncing: Bool {
-        get { syncController.syncing }
-        set { syncController.syncing = newValue }
-    }
+    /// 同步索引中（同步按钮置灰并显示进度）；由同步控制器独占维护。
+    public var syncing: Bool { syncController.syncing }
     /// 上次成功联网同步的时间；nil 表示本次启动后尚未同步。
     public var lastSyncAt: Date? { syncController.lastSyncAt }
     /// 上次同步时间文案（按当前界面语言实时取值）。
@@ -134,10 +131,15 @@ public final class LibraryStore {
         }
     }
 
-    /// 各分类计数（对应原型 `computeCounts`）。
-    public func counts(agents: [AgentConfig]) -> LibraryCounts {
-        var result = LibraryCounts(total: catalog.count)
-        for item in catalog {
+    /// 各分类计数（对应原型 `computeCounts`）；`excluding` 为被托管插件覆盖而隐藏的条目 id。
+    /// - Parameters:
+    ///   - agents: 当前 Agent 登记列表。
+    ///   - excluding: 需要从计数与总数中排除的目录条目 id。
+    /// - Returns: 分类计数快照。
+    public func counts(agents: [AgentConfig], excluding: Set<String> = []) -> LibraryCounts {
+        let visible = catalog.filter { !excluding.contains($0.id) }
+        var result = LibraryCounts(total: visible.count)
+        for item in visible {
             switch item.kind {
             case .acp: result.acp += 1
             case .mcp: result.mcp += 1
@@ -151,9 +153,15 @@ public final class LibraryStore {
     // MARK: - 筛选
 
     /// 分类 + 搜索过滤后的资源（保持目录顺序，对应原型 `filterResources`）。
-    public func filteredItems(agents: [AgentConfig]) -> [LibraryItem] {
+    /// `.plugins` 分类的插件条目由 `LibraryScreen` 的插件市场视图单独渲染，此处返回空数组。
+    /// - Parameters:
+    ///   - agents: 当前 Agent 登记列表。
+    ///   - excluding: 需要隐藏的目录条目 id。
+    /// - Returns: 过滤后的资源列表。
+    public func filteredItems(agents: [AgentConfig], excluding: Set<String> = []) -> [LibraryItem] {
         let tokens = LibraryCatalog.tokens(for: query)
         return catalog.filter { item in
+            if excluding.contains(item.id) { return false }
             switch category {
             case .all:
                 break
@@ -163,6 +171,8 @@ public final class LibraryStore {
                 if item.kind != .acp { return false }
             case .mcp:
                 if item.kind != .mcp { return false }
+            case .plugins:
+                return false
             case .doc:
                 if item.kind != .doc { return false }
             }
@@ -250,7 +260,7 @@ public final class LibraryStore {
 
     /// 把在线发布信息合并进目录，返回字段确有变化的条目 id（保持目录顺序）。
     ///
-    /// 仅处理目录中已存在的 id。`version`、`installCommand`、`mcpConfigJSON` 为空字符串时忽略；`agentArgs` 与 `note` 仅在发布信息为 `nil` 时保留原值（允许替换为空）。最终条目与合并前相等时不计入返回值。本方法不校验发布来源、包签名或安装命令安全性，调用方需保证输入来自预期抓取流程；`syncOnlineIndex` 仅过滤已知 id 与 `failedIDs`。
+    /// 仅处理目录中已存在的 id。`version`、`installCommand`、`mcpConfigJSON` 为空字符串时忽略；`agentArgs` 与 `note` 仅在发布信息为 `nil` 时保留原值（允许替换为空）。版本不符合 `normalizedReleaseVersion` 或源码构建条目（`sourceBuildSpec != nil`）无法按最终 `version` 重建 `installCommand` 时跳过该条，避免半更新状态。最终条目与合并前相等时不计入返回值。本方法不校验发布来源、包签名或安装命令安全性，调用方需保证输入来自预期抓取流程；`syncOnlineIndex` 仅过滤已知 id 与 `failedIDs`。
     @discardableResult
     public func applyOnlineReleases(_ releases: [String: LibraryOnlineRelease]) -> [String] {
         var updatedIDs: [String] = []
@@ -258,6 +268,7 @@ public final class LibraryStore {
             guard let release = releases[catalog[index].id] else { continue }
             var candidate = catalog[index]
             if let version = release.version, !version.isEmpty {
+                guard LibraryCatalog.normalizedReleaseVersion(version) != nil else { continue }
                 candidate.version = version
             }
             if let command = release.installCommand, !command.isEmpty {
@@ -272,6 +283,12 @@ public final class LibraryStore {
             if let note = release.note {
                 candidate.note = note
             }
+            if candidate.sourceBuildSpec != nil {
+                guard let command = LibraryCatalog.sourceBuildInstallCommand(version: candidate.version) else {
+                    continue
+                }
+                candidate.installCommand = command
+            }
             guard candidate != catalog[index] else { continue }
             catalog[index] = candidate
             updatedIDs.append(candidate.id)
@@ -281,7 +298,7 @@ public final class LibraryStore {
 
     /// 首次进入页面时探测一次；已有结果时跳过（强制刷新走 `detectSystemAgents(force:)`）。
     ///
-    /// 并发调用不会并行执行探测：若已有探测进行中，本调用会挂起等待其结束后再按 `force` 决定是否重新探测（因此 `force == true` 的并发调用可能串行再跑一轮）。任务取消会立即结束等待并跳过本轮（含 `force` 重探测），不再被挂起的探测长期占用。探测会读取 `catalog` 快照；注入 `systemSearchPaths` 时同步查找，否则后台读取登录 shell PATH。结果通过 `applySystemInstallations` 应用并刷新 `lastSystemDetection`。
+    /// 并发调用不会并行执行探测：若已有探测进行中，本调用会挂起等待其结束后再按 `force` 决定是否重新探测（因此 `force == true` 的并发调用可能串行再跑一轮）。任务取消会立即结束等待并跳过本轮（含 `force` 重探测），不再被挂起的探测长期占用。探测会读取 `catalog` 快照；注入 `systemSearchPaths` 时同步查找，否则后台读取登录 shell PATH。已开始的探测若被取消，禁止应用其空结果（`detectInSystem` 取消时返回空字典，套用会误判为“全部未安装”），但 `defer` 仍会翻转 `isDetectingSystemAgents` 并唤醒并发等待者。
     public func detectSystemAgents(force: Bool = false) async {
         while isDetectingSystemAgents {
             if Task.isCancelled { return }
@@ -301,8 +318,8 @@ public final class LibraryStore {
             installations = systemProbe.detect(catalog: entries, searchPaths: systemSearchPaths)
         } else {
             installations = await systemProbe.detectInSystem(catalog: entries)
-            if Task.isCancelled { return }
         }
+        if Task.isCancelled { return }
         applySystemInstallations(installations)
     }
 
@@ -314,11 +331,13 @@ public final class LibraryStore {
     }
 
     /// 等待进行中的探测结束；等待期间任务被取消时立即恢复，避免挂起的探测长期占用已取消任务。
+    ///
+    /// 登记 continuation 前重新检查取消状态与 `isDetectingSystemAgents`，避免探测在存储 continuation 之前已经结束（或已被取消）而丢失唤醒、导致等待者永久挂起。
     private func waitForSystemDetection() async {
         let waiterID = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if Task.isCancelled {
+                if Task.isCancelled || !isDetectingSystemAgents {
                     continuation.resume()
                     return
                 }

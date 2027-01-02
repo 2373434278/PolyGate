@@ -20,6 +20,8 @@ public actor PermissionBroker: PermissionResolving {
     private var settledIDs: Set<String> = []
     private var settledOrder: [String] = []
     private let earlyLimit = 256
+    /// 已解决 permission id 的去重上限：仅保证最近该数量的 id 迟到 resolve 为空操作。
+    private let settledLimit = 1024
     private let timeout: Duration
 
     /// 创建权限等待 Broker。
@@ -137,7 +139,7 @@ public actor PermissionBroker: PermissionResolving {
     private func markSettled(_ permissionID: String) {
         guard settledIDs.insert(permissionID).inserted else { return }
         settledOrder.append(permissionID)
-        while settledOrder.count > earlyLimit {
+        while settledOrder.count > settledLimit {
             settledIDs.remove(settledOrder.removeFirst())
         }
     }
@@ -152,7 +154,9 @@ public actor PermissionBroker: PermissionResolving {
     public func cancel(invocationID: String) async {
         guard let ids = idsByInvocation.removeValue(forKey: invocationID) else { return }
         for id in ids {
-            await resolve(permissionID: id, resolution: .cancelled)
+            // 仅按注册时 token 取消本调用仍持有的等待，避免误伤同名新请求或写入预解决缓存。
+            guard let token = pending[id]?.token else { continue }
+            await resolve(permissionID: id, resolution: .cancelled, expectedToken: token)
         }
     }
 

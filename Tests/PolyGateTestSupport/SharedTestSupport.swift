@@ -44,6 +44,15 @@ public actor FakeAgentRegistry: AgentRegistry {
         }
     }
 
+    @discardableResult
+    public func setEnabled(id: String, enabled: Bool) async throws -> AgentConfig {
+        guard let index = configs.firstIndex(where: { $0.id == id }) else {
+            throw AgentRegistryError.notFound(id)
+        }
+        configs[index].enabled = enabled
+        return configs[index]
+    }
+
     public func remove(id: String) async throws {
         configs.removeAll { $0.id == id }
     }

@@ -15,7 +15,24 @@ public final class AppModel {
     /// 网关失败的详细原因；成功启动或停止时清空。
     public var gatewayFailureReason: String?
     /// 已注册的 Agent 列表，按名称、id 排序（`refreshAgents` 后更新）。
-    public var agents: [AgentConfig] = []
+    public var agents: [AgentConfig] = [] {
+        didSet {
+            if agents != oldValue {
+                agentNameCache = nil
+                visibleRowsCacheRevision = nil
+            }
+        }
+    }
+    /// Agent id → 名称缓存；由 `agents` 变更时失效，避免渲染循环内反复线性扫描。
+    @ObservationIgnored var agentNameCache: [String: String]?
+    /// `rows` 每次被替换时递增，用于派生结果缓存的键。
+    @ObservationIgnored var rowsRevision = 0
+    /// 最近一次 `visibleRows` 计算对应的 `rowsRevision`。
+    @ObservationIgnored var visibleRowsCacheRevision: Int?
+    /// 最近一次 `visibleRows` 计算结果；筛选输入或 `rows` 变化时失效。
+    @ObservationIgnored var visibleRowsCacheValue: [PipelineRow] = []
+    /// 历史刷新请求序号；仅最新一次刷新可以结束 loading 或写入结果。
+    @ObservationIgnored var historyRefreshSequence = 0
     /// 当前生效的网关配置；运行时未装配时为 nil。
     public var config: GatewayConfig?
     /// 设置页端口输入框草稿；「保存并启动」时校验并写回配置。
@@ -62,7 +79,7 @@ public final class AppModel {
         get { modelCatalog.observedAgents }
         set { modelCatalog.mergeObservedAgents(newValue) }
     }
-    /// 正在探测模型列表的 Agent（含尚未完成首次探测的启用 Agent，见 `isLoadingModels`）。
+    /// 正在探测模型列表的 Agent（仅含探测任务进行中的 Agent，见 `ModelCatalogController.loadingAgents`）。
     public var modelLoadingAgents: Set<String> { modelCatalog.loadingAgents }
     /// 最近一次模型探测失败原因（Agent id → 可读错误）。
     public var modelLoadErrors: [String: String] { modelCatalog.loadErrors }
@@ -84,11 +101,17 @@ public final class AppModel {
     /// 管道视图模式（拓扑图 / 列表等）。
     public var pipeViewMode: PipelineViewMode = .topo
     /// 管道搜索框文本（按 Agent 名、提示词、调用 ID、路径匹配）。
-    public var pipeSearchText: String = ""
+    public var pipeSearchText: String = "" {
+        didSet { if pipeSearchText != oldValue { visibleRowsCacheRevision = nil } }
+    }
     /// 管道状态筛选条件。
-    public var pipeStateFilter: InvocationFilter = .all
+    public var pipeStateFilter: InvocationFilter = .all {
+        didSet { if pipeStateFilter != oldValue { visibleRowsCacheRevision = nil } }
+    }
     /// 管道按目标 Agent 筛选；nil 表示不筛选。
-    public var pipeAgentFilter: String?
+    public var pipeAgentFilter: String? {
+        didSet { if pipeAgentFilter != oldValue { visibleRowsCacheRevision = nil } }
+    }
     /// 被预检拦截的调用草稿记录（最新在前，最多保留 8 条）。
     public var precheckRejects: [PrecheckReject] {
         get { invokeFlow.precheckRejects }
@@ -128,6 +151,8 @@ public final class AppModel {
     }
     /// 联网资源库状态（搜索、分类、详情表、MCP 接入清单）。
     public let libraryStore: LibraryStore
+    /// 调用历史页状态：已加载记录、筛选条件与选中项。
+    public let callHistory = CallHistoryController()
 
     // MARK: - 非观察依赖与内部状态
 
@@ -138,6 +163,8 @@ public final class AppModel {
     @ObservationIgnored public let configProvider: any GatewayConfigurationProviding
     /// 更新服务（查询 GitHub 正式版、下载校验与安装辅助），由组合根注入。
     @ObservationIgnored private let updateService: any AppUpdateServicing
+    /// 托管 Bun 运行时服务；由组合根注入，测试可省略。
+    @ObservationIgnored private let managedRuntimeService: (any ManagedRuntimeServicing)?
     /// 应用数据目录路径（供资源库、恢复流程等使用）。
     @ObservationIgnored public let dataDirectoryPath: String
     /// 默认工作目录（模型探测与发起调用草稿使用）。
@@ -181,6 +208,75 @@ public final class AppModel {
             showToast: { [weak self] text, kind in self?.showToast(text, kind: kind) }
         )
     }()
+    /// 托管运行时界面控制器；组合根注入服务后创建，否则为 nil。
+    @ObservationIgnored public private(set) lazy var runtimeController: PluginRuntimeController? = {
+        guard let service = self.managedRuntimeService else { return nil }
+        let hooks = PluginAgentBindingHooks(
+            listAgents: { [weak self] in self?.agents ?? [] },
+            bindAgent: { [weak self] manifest in
+                guard let self else { throw AgentEditError.notReady }
+                if let existing = self.agents.first(where: {
+                    $0.pluginID == manifest.id
+                        || ($0.libraryId == manifest.id
+                            && $0.command.hasPrefix(AgentConfig.pluginCommandSentinelPrefix))
+                }) {
+                    var updated = existing
+                    updated.command = AgentConfig.pluginCommandSentinel(for: manifest.id)
+                    updated.enabled = true
+                    updated.icon = manifest.icon ?? existing.icon
+                    updated.libraryId = manifest.id
+                    updated.pluginID = manifest.id
+                    if updated != existing {
+                        guard !self.hasActiveInvocation(agentID: existing.id) else {
+                            throw AgentEditError.activeInvocation
+                        }
+                        try await self.updateAgent(updated)
+                    }
+                    return updated
+                }
+                return try await self.addAgent(
+                    name: manifest.name,
+                    command: AgentConfig.pluginCommandSentinel(for: manifest.id),
+                    arguments: [],
+                    enabled: true,
+                    icon: manifest.icon,
+                    libraryId: manifest.id,
+                    pluginID: manifest.id
+                )
+            },
+            unbindAgents: { [weak self] pluginID in
+                guard let self else { throw AgentEditError.notReady }
+                let bound = self.agents.filter {
+                    $0.pluginID == pluginID
+                        || ($0.libraryId == pluginID
+                            && $0.command.hasPrefix(AgentConfig.pluginCommandSentinelPrefix))
+                }
+                if bound.contains(where: { self.hasActiveInvocation(agentID: $0.id) }) {
+                    throw AgentEditError.activeInvocation
+                }
+                for agent in bound {
+                    try await self.deleteAgent(id: agent.id)
+                }
+            },
+            openInvokeDraft: { [weak self] agentID in
+                self?.openInvokeDraft(targetAgentID: agentID)
+            }
+        )
+        return PluginRuntimeController(
+            service: service,
+            showToast: { [weak self] text, kind in self?.showToast(text, kind: kind) },
+            agentHooks: hooks
+        )
+    }()
+    /// 启动托管运行时控制器并订阅快照流；未注入服务时为空操作。
+    public func startRuntimeController() async {
+        await runtimeController?.start()
+    }
+
+    /// 取消托管运行时快照订阅；运行时重建或退出时调用。
+    public func stopRuntimeController() {
+        runtimeController?.stop()
+    }
     /// 自动更新控制器（版本检查、暂存、等待空闲、安装重启与自动调度）。
     @ObservationIgnored public lazy var updateController: UpdateController = {
         UpdateController(
@@ -236,6 +332,8 @@ public final class AppModel {
     @ObservationIgnored var agentRefreshSequence = 0
     /// `install` 后异步刷新 Agents 与 Token 审计的任务。
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// 调用历史刷新任务；运行时切换或退出时取消。
+    @ObservationIgnored var historyRefreshTask: Task<Void, Never>?
     /// 进行中的真实调用任务（任务 ID → 任务），`install`/`shutdown` 时取消。
     @ObservationIgnored private var invokeTasks: [UUID: Task<Void, Never>] = [:]
     /// 资源库动作控制器（安装、卸载、同步、调用、复制）；初始化末尾装配。
@@ -264,10 +362,12 @@ public final class AppModel {
         textFlushInterval: Duration = .milliseconds(50),
         defaults: UserDefaults = .standard,
         libraryStore: LibraryStore,
-        updateService: any AppUpdateServicing
+        updateService: any AppUpdateServicing,
+        managedRuntimeService: (any ManagedRuntimeServicing)? = nil
     ) {
         self.configProvider = configProvider
         self.updateService = updateService
+        self.managedRuntimeService = managedRuntimeService
         self.dataDirectoryPath = dataDirectoryPath
         self.homeDirectoryPath = homeDirectoryPath
         self.modelCatalog = ModelCatalogController(homeDirectoryPath: homeDirectoryPath)
@@ -309,6 +409,9 @@ public final class AppModel {
             openInvokeDraft: { [weak self] agentID in self?.openInvokeDraft(targetAgentID: agentID) },
             showToast: { [weak self] text, kind in self?.showToast(text, kind: kind) }
         )
+        if runtime != nil {
+            scheduleHistoryRefresh()
+        }
     }
 
     // MARK: - 界面偏好（主题 / 语言）
@@ -404,23 +507,24 @@ public final class AppModel {
             return
         }
         guard let runtime else { return }
+        let generation = runtimeGeneration
         let oldLabel = snapshot.model ?? PGI18n.t("not_reported")
         let newLabel = choice.model?.name ?? target
         do {
             _ = try await runtime.coordinator.switchModel(invocationID: invocationID, modelID: target)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, runtimeGeneration == generation else { return }
             showToast(PGI18n.t("已为「\(agentName(snapshot.targetAgentID))」切换模型：\(oldLabel) → \(newLabel)"), kind: .success)
         } catch let error as GatewayError {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, runtimeGeneration == generation else { return }
             switch error.code {
             case .invalidArgument, .modelUnavailable:
-                showToast(error.message, kind: .warning)
+                showToast(SensitiveText.singleLineRedacted(error.message), kind: .warning)
             default:
-                showToast(error.message, kind: .error)
+                showToast(SensitiveText.singleLineRedacted(error.message), kind: .error)
             }
         } catch {
-            guard !Task.isCancelled else { return }
-            showToast(error.localizedDescription, kind: .error)
+            guard !Task.isCancelled, runtimeGeneration == generation else { return }
+            showToast(SensitiveText.errorDescription(error), kind: .error)
         }
     }
 
@@ -440,6 +544,8 @@ public final class AppModel {
         textFlushTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        historyRefreshTask?.cancel()
+        historyRefreshTask = nil
         libraryActionsController?.cancelSync()
         for task in invokeTasks.values { task.cancel() }
         invokeTasks = [:]
@@ -457,6 +563,7 @@ public final class AppModel {
         self.store = PipelineProjection()
         self.snapshots = [:]
         self.rows = []
+        self.rowsRevision += 1
         self.timelines = [:]
         self.pendingPermissions = []
         self.clearFinishedEnabled = false
@@ -479,6 +586,7 @@ public final class AppModel {
         self.contextUsage = [:]
         self.tokenAudits = []
         self.agentStats = [:]
+        self.callHistory.reset()
         self.countedTerminalIDs = []
         self.didAutoSelect = false
         self.pendingSelectInvocationID = nil
@@ -496,6 +604,7 @@ public final class AppModel {
             guard !Task.isCancelled, self.runtimeGeneration == generation else { return }
             self.refreshTask = nil
         }
+        scheduleHistoryRefresh()
     }
 
     /// 先订阅 EventBus（快照 + 实时流），再按需启动网关。
@@ -505,10 +614,18 @@ public final class AppModel {
         let generation = runtimeGeneration
         didStart = true
         await refreshAgents()
-        guard !Task.isCancelled, runtimeGeneration == generation else { return }
+        if Task.isCancelled {
+            didStart = false
+            return
+        }
+        guard runtimeGeneration == generation else { return }
         // 先订阅再启动：先取快照与游标，再接实时流，避免丢事件
         let subscription = await runtime.eventBus.subscribe()
-        guard !Task.isCancelled, runtimeGeneration == generation else { return }
+        if Task.isCancelled {
+            didStart = false
+            return
+        }
+        guard runtimeGeneration == generation else { return }
         for event in subscription.snapshot {
             guard runtimeGeneration == generation else { return }
             ingest(event)
@@ -534,7 +651,10 @@ public final class AppModel {
         textFlushTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        historyRefreshTask?.cancel()
+        historyRefreshTask = nil
         libraryActionsController?.cancelSync()
+        stopRuntimeController()
         for task in invokeTasks.values { task.cancel() }
         invokeTasks = [:]
         runtimeGeneration += 1
@@ -673,14 +793,15 @@ public final class AppModel {
             } catch let error as GatewayError {
                 await MainActor.run {
                     guard let self, !Task.isCancelled, self.runtimeGeneration == generation else { return }
-                    self.errorBanner = "\(targetID)：\(error.code.rawValue): \(error.message)"
+                    self.errorBanner = "\(targetID)：\(error.code.rawValue): \(SensitiveText.singleLineRedacted(error.message))"
                     self.showToast(PGI18n.t("调用失败：\(error.code.rawValue)"), kind: .error)
                 }
             } catch {
                 await MainActor.run {
                     guard let self, !Task.isCancelled, self.runtimeGeneration == generation else { return }
-                    self.errorBanner = error.localizedDescription
-                    self.showToast(error.localizedDescription, kind: .error)
+                    let description = SensitiveText.errorDescription(error)
+                    self.errorBanner = description
+                    self.showToast(description, kind: .error)
                 }
             }
         }

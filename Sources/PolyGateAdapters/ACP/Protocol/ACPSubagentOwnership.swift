@@ -13,8 +13,11 @@ struct ACPSubagentOwnership: Equatable, Sendable {
     /// child sessionId -> immediate parent sessionId。
     private(set) var parents: [String: String] = [:]
 
+    /// 设置根会话 id；当根会话变化时清空由旧根建立的全部子会话声明。
     mutating func setRootSessionID(_ id: String) {
+        guard rootSessionID != id else { return }
         rootSessionID = id
+        parents.removeAll()
     }
 
     func isDeclaredChild(_ id: String) -> Bool {
@@ -25,7 +28,8 @@ struct ACPSubagentOwnership: Equatable, Sendable {
     /// - Returns: `nil` 表示引用了未声明的子会话（协议违规）。
     func owner(forOuterSessionID raw: String?) -> Owner? {
         guard let raw, !raw.isEmpty else { return .root }
-        guard let root = rootSessionID else { return .root }
+        // 根会话尚未建立时无法校验非空外层会话 id，按未声明子会话拒绝。
+        guard let root = rootSessionID else { return nil }
         if raw == root { return .root }
         if parents[raw] != nil { return .child(raw) }
         return nil
@@ -41,33 +45,42 @@ struct ACPSubagentOwnership: Equatable, Sendable {
         }
     }
 
+    /// 声明校验结果：合法时携带父会话 id，非法时携带协议违规文案。
+    private enum DeclarationValidation {
+        /// 声明合法，关联到指定父会话。
+        case valid(parentID: String)
+        /// 声明非法，携带协议违规文案。
+        case invalid(String)
+    }
+
     /// 仅校验声明是否合法，不修改所有权（供映射前预检，避免映射失败后残留声明）。
     func declarationError(childID: String, parentOwner: Owner) -> String? {
-        validateDeclaration(childID: childID, parentOwner: parentOwner).error
+        if case .invalid(let error) = validateDeclaration(childID: childID, parentOwner: parentOwner) {
+            return error
+        }
+        return nil
     }
 
     /// 校验并声明（或确认已存在）一个子会话；返回协议违规文案，nil 表示成功。
     mutating func declareSubagent(childID: String, parentOwner: Owner) -> String? {
-        let result = validateDeclaration(childID: childID, parentOwner: parentOwner)
-        if let error = result.error {
+        switch validateDeclaration(childID: childID, parentOwner: parentOwner) {
+        case .invalid(let error):
             return error
+        case .valid(let parentID):
+            parents[childID] = parentID
+            return nil
         }
-        guard let parentID = result.parentID else {
-            return "subagent_update 缺少 sessionId"
-        }
-        parents[childID] = parentID
-        return nil
     }
 
     private func validateDeclaration(
         childID: String,
         parentOwner: Owner
-    ) -> (parentID: String?, error: String?) {
+    ) -> DeclarationValidation {
         guard let root = rootSessionID else {
-            return (nil, "subagent_update 在 session/new 之前到达")
+            return .invalid("subagent_update 在 session/new 之前到达")
         }
         guard !childID.isEmpty else {
-            return (nil, "subagent_update 缺少 sessionId")
+            return .invalid("subagent_update 缺少 sessionId")
         }
         let parentID: String
         switch parentOwner {
@@ -77,26 +90,26 @@ struct ACPSubagentOwnership: Equatable, Sendable {
             parentID = id
         }
         if childID == parentID {
-            return (nil, "subagent_update 不能声明自指子会话")
+            return .invalid("subagent_update 不能声明自指子会话")
         }
         if childID == root {
-            return (nil, "subagent_update 不能将根会话声明为子会话")
+            return .invalid("subagent_update 不能将根会话声明为子会话")
         }
         if !(parentOwner == .root), parents[parentID] == nil {
-            return (nil, "session/update 引用了未声明的子会话：\(parentID)")
+            return .invalid("session/update 引用了未声明的子会话：\(parentID)")
         }
         var cursor: String? = parentID
         var seen: Set<String> = []
         while let current = cursor {
             if current == childID {
-                return (nil, "subagent_update 不能形成子会话环")
+                return .invalid("subagent_update 不能形成子会话环")
             }
             guard seen.insert(current).inserted else { break }
             cursor = parents[current]
         }
         if let existing = parents[childID], existing != parentID {
-            return (nil, "subagent_update 不能移动已有子会话")
+            return .invalid("subagent_update 不能移动已有子会话")
         }
-        return (parentID, nil)
+        return .valid(parentID: parentID)
     }
 }

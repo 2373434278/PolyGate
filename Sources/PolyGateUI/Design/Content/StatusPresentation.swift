@@ -5,7 +5,7 @@ import PolyGateDomain
 
 /// 调用状态的语义色调分组，供主色与浅底色共用同一份映射。
 private enum PipelineStatusTone {
-    case running, waiting, success, danger
+    case running, waiting, success, danger, neutral
 
     var color: Color {
         switch self {
@@ -13,6 +13,7 @@ private enum PipelineStatusTone {
         case .waiting: return PGTheme.waiting
         case .success: return PGTheme.success
         case .danger: return PGTheme.danger
+        case .neutral: return PGTheme.muted
         }
     }
 
@@ -22,6 +23,7 @@ private enum PipelineStatusTone {
         case .waiting: return PGTheme.waitingSoft
         case .success: return PGTheme.successSoft
         case .danger: return PGTheme.dangerSoft
+        case .neutral: return PGTheme.neutralSoft
         }
     }
 }
@@ -34,17 +36,19 @@ private func pipelineStatusTone(_ state: InvocationState) -> PipelineStatusTone 
         return .waiting
     case .completed:
         return .success
-    case .failed, .cancelled:
+    case .failed:
         return .danger
+    case .cancelled:
+        return .neutral
     }
 }
 
-/// 调用状态对应的主色（运行/等待/成功/危险）。
+/// 调用状态对应的主色（运行/等待/成功/危险/中性）。
 func pipelineStatusColor(_ state: InvocationState) -> Color {
     pipelineStatusTone(state).color
 }
 
-/// 调用状态对应的浅底色，用于徽标与标签背景。
+/// 调用状态对应的浅底色，用于徽标与标签背景（取消为中性底色）。
 func pipelineStatusSoftColor(_ state: InvocationState) -> Color {
     pipelineStatusTone(state).softColor
 }
@@ -83,6 +87,10 @@ func localizedErrorTitle(_ code: GatewayErrorCode) -> String {
     case .targetExited: return PGI18n.t("target_process_exited")
     case .protocolError: return PGI18n.t("protocol_error")
     case .agentError: return PGI18n.t("agent_error")
+    case .runtimeNotInstalled: return PGI18n.t("runtime_not_installed")
+    case .pluginNotInstalled: return PGI18n.t("plugin_not_installed")
+    case .pluginIntegrityFailed: return PGI18n.t("plugin_integrity_failed")
+    case .pluginIncompatible: return PGI18n.t("plugin_incompatible")
     }
 }
 

@@ -32,8 +32,8 @@ struct PGCodeBlock: View {
     @State private var display: DisplayContent? = nil
 
     /// 计算展示文本与语言：显式 `json` 或未指定语言但能成功美化时返回格式化后的 JSON，否则原样返回。
-    @MainActor
-    private func resolvedDisplay(_ text: String, language: String?) -> (text: String, language: String?) {
+    /// 纯函数，不访问视图状态，可在后台任务中执行。
+    private nonisolated static func resolvedDisplay(_ text: String, language: String?) -> (text: String, language: String?) {
         if let language {
             if language.lowercased() == "json", JSONTextFormatter.looksLikeJSON(text),
                let pretty = JSONTextFormatter.pretty(text) {
@@ -57,15 +57,16 @@ struct PGCodeBlock: View {
 
     var body: some View {
         let content = currentContent
+        let highlightDebounce: UInt64 = (display?.source == text && display?.language == language) ? 0 : 120_000_000
         ZStack(alignment: .topTrailing) {
             ViewThatFits(in: .vertical) {
                 ScrollView(.horizontal, showsIndicators: true) {
-                    codeText(content)
+                    codeText(content, debounceNanoseconds: highlightDebounce)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 ScrollView(.vertical, showsIndicators: true) {
                     ScrollView(.horizontal, showsIndicators: true) {
-                        codeText(content)
+                        codeText(content, debounceNanoseconds: highlightDebounce)
                     }
                 }
             }
@@ -92,23 +93,28 @@ struct PGCodeBlock: View {
             // 流式更新期间先展示原文；停顿后再格式化完整 JSON，避免每个增量都同步解析。
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled else { return }
-            let rendered = resolvedDisplay(text, language: language)
+            let snapshotText = text
+            let snapshotLanguage = language
+            let rendered = await Task.detached(priority: .userInitiated) {
+                Self.resolvedDisplay(snapshotText, language: snapshotLanguage)
+            }.value
             guard !Task.isCancelled else { return }
             display = DisplayContent(
-                source: text,
-                language: language,
+                source: snapshotText,
+                language: snapshotLanguage,
                 rendered: rendered.text,
                 renderedLanguage: rendered.language
             )
         }
     }
 
-    private func codeText(_ content: (text: String, language: String?)) -> some View {
+    private func codeText(_ content: (text: String, language: String?), debounceNanoseconds: UInt64) -> some View {
         HighlightedCodeText(
             text: content.text,
             language: content.language,
             darkSurface: !light,
-            baseColor: light ? PGTheme.softCaption : PGTheme.codeText
+            baseColor: light ? PGTheme.softCaption : PGTheme.codeText,
+            debounceNanoseconds: debounceNanoseconds
         )
         .padding(11)
     }
